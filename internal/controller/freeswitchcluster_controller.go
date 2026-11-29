@@ -619,6 +619,13 @@ func (r *FreeswitchClusterReconciler) syncDispatcher(ctx context.Context, fsc *s
 		at := metav1.NewTime(t)
 		status.DispatcherUpdatedAt = &at
 	}
+	return r.reloadDispatcher(ctx, fleet, cfg, status, notifier, notifierErr, content)
+}
+
+// reloadDispatcher asks Kamailio to reload the list just written, once reloadDelaySeconds have passed since it
+// changed. It returns how long to wait before trying again, or zero once the reload is done or none is due.
+func (r *FreeswitchClusterReconciler) reloadDispatcher(ctx context.Context, fleet fleetRef, cfg settings, status *sipv1alpha1.FreeswitchClusterStatus, notifier DispatcherNotifier, notifierErr error, content string) (time.Duration, error) {
+	log := logf.FromContext(ctx)
 
 	// Without a Kamailio to notify, no reload is ever due. Every return below leaves the status saying whether
 	// one still is, and a reload that fails is retried, which sets the gauge again.
