@@ -32,9 +32,9 @@ calls:
     expect:
       status: 200
       tonesHeard: [1000]
-      # Silent from the node going dark until the call is recovered on the spare: the node's lease lapsing (10 to 15 s
-      # after it goes dark), failAfterSeconds (5 s), the pod's start there and the wait for its profiles. A call whose
-      # audio never came back would be silent on to its hangup, 45 s after the recovery.
+      # Silent from the node going dark until the call is recovered on the spare: the member found Failed (4 to 6 s
+      # with kind's fast detection), the pod's start there and the wait for its profiles (about 11 to 17 s in all on
+      # kind). A call whose audio never came back would be silent on to its hangup, 45 s after the recovery.
       maxAudioGapMs: 45000
       endedBy: local
       backend:
@@ -80,9 +80,10 @@ actions:
     afterAnswered: a
     afterMs: 10000
     blackoutNodeOf: {of: a, forMs: 120000}
-  # The operator finds the node lost once its lease lapses, 10 to 15 s after it goes dark, before the node lifecycle
-  # controller marks it NotReady (up to 50 s on kind); then failAfterSeconds (5 s), then a pod start on the spare.
-  # Waiting for NotReady would take longer than this allows.
+  # The operator finds the node lost once its lease lapses (1.25 to 3.75 s after it goes dark with kind's 10 s leases)
+  # and its SIP goes unanswered (2 to 3 s), well before the node lifecycle controller marks it NotReady (up to 50 s on
+  # kind); then failAfterSeconds (2 s), then a pod start on the spare. Waiting for NotReady would take longer than
+  # this allows, and a cluster with the default 40 s leases still fits (up to 20 s, then the start).
   - waitFailover: {of: a, timeoutMs: 45000}
   - expectRecovered: a
   # Long enough after recovery for audio both ways to show, well inside the media timeout (60 s).

@@ -67,6 +67,10 @@ spec:
     # The third edge node is the spare a Failed member's pod moves to (sipbench's node-lost-mid-call takes a
     # member's node dark and waits for it).
     mode: Automatic
+    # Fast detection, with the kubelets' 10 s leases (kind-config.yaml): a lost node is failed over 4 to 6 s after it
+    # goes dark (docs/freeswitch-fleet.md, "How fast a lost node is failed over", gives what it costs).
+    failAfterSeconds: 2
+    sipProbe: {periodSeconds: 1, timeoutSeconds: 1, failureThreshold: 2}
   dispatcher:
     setID: 1
     configMapName: edge-dispatcher
