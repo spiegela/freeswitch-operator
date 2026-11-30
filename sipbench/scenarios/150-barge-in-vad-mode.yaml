@@ -13,7 +13,7 @@ description: >
   (each detector hears only its own side), and with the agent detecting the edge sends none. Either detector does:
   Silero (the fleet's default here) or WebRTC's, which a caller's X-Barge-In-VAD-Engine picks. WebRTC's call has a
   silent agent: that detector takes a steady tone for voice, so against the tone the agent detector would fire.
-requires: [mock]
+requires: [mock, barge-in-relay]  # the relay is the exporter beside FreeSWITCH: kind has it, compose does not
 backend:
   routes:
     talk:

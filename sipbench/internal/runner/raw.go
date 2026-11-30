@@ -48,7 +48,7 @@ func (r *Runner) rawExchange(ctx context.Context, x scenario.Raw, bench string) 
 		res.Error = err.Error()
 		return res, []string{err.Error()}
 	}
-	dest := r.dest(x.At)
+	dest := rawEdge(r.dest(x.At), x.Port)
 	conn, err := rawsip.Dial(ctx, res.Transport, dest)
 	if err != nil {
 		return fail(fmt.Errorf("connecting to %s: %w", dest, err))
@@ -284,4 +284,16 @@ func rawChecks(e scenario.RawExpect, req *rawsip.Message, reqErr error, got []ra
 		}
 	}
 	return out
+}
+
+// rawEdge is where a raw message goes: the edge, or another port on its host.
+func rawEdge(edge string, port int) string {
+	if port == 0 {
+		return edge
+	}
+	host, _, err := net.SplitHostPort(edge)
+	if err != nil {
+		host = edge
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }

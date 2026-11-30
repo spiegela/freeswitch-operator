@@ -37,6 +37,9 @@
   <!-- The fallback a caller hears when the backend can't take the call: a tone, then hang up. -->
   <X-PRE-PROCESS cmd="exec-set" data="fallback_tone_hz=/bin/sh /usr/local/freeswitch/conf/bin/env.sh FALLBACK_TONE_HZ 1400"/>
   <X-PRE-PROCESS cmd="exec-set" data="fallback_tone_ms=/bin/sh /usr/local/freeswitch/conf/bin/env.sh FALLBACK_TONE_MS 3000"/>
+  <!-- auth-messages on both profiles: a SIP MESSAGE must authenticate (true, the default). Compose sets false so the
+       bench reaches the chat protocol selector (scenario raw-message-api-proto); an edge never should. -->
+  <X-PRE-PROCESS cmd="exec-set" data="auth_messages=/bin/sh /usr/local/freeswitch/conf/bin/env.sh AUTH_MESSAGES true"/>
 
   <!-- Barge-in voice detection: who decides the caller is talking over the agent. "livekit" (the default) leaves it to
        the agent behind LiveKit SIP, and the edge only says so (X-Barge-In-VAD on the backend leg). "freeswitch" has

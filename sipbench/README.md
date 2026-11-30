@@ -104,30 +104,19 @@ runner's transfer target, which answers any call.
 
 ## Results
 
-All scenarios on FreeSWITCH 1.10.10 (`drachtio/drachtio-freeswitch-mrf:0.9.6`, arm64), three consecutive runs:
+On the project's FreeSWITCH 1.11.4 (`images/freeswitch`, git 795228a): amd64 by CI at commit ddb4704, arm64 locally on this change:
 
-| Scenario | Area | Result |
-|---|---|---|
-| basic-two-way | basic | pass |
-| backend-hangup | basic | pass |
-| cancel | basic | pass |
-| echo | basic | pass |
-| busy-fallback (486) | failures | pass |
-| decline-fallback (603) | failures | pass |
-| no-answer-fallback | failures | pass |
-| unreachable-fallback | failures | pass |
-| header-passthrough | headers | pass |
-| blind-transfer | transfers | pass |
-| dtmf-both-ways | dtmf | pass |
-| codec-pcmu | codecs | pass |
-| codec-pcma | codecs | pass |
-| codec-g722 | codecs | **skip**: needs `codec:g722`; neither this FreeSWITCH image nor the runner has G.722 |
-| admission-limit | admission | pass |
-| options | health | pass |
+| Run | Architecture | Passed | Failed | Skipped |
+|---|---|---:|---:|---:|
+| Through Kamailio on kind, 3-node `FreeswitchCluster` ([report card](report-card/README.md), CI) | amd64 | 63 of 66 | 0 | 3 |
+| Compose, one FreeSWITCH ([report card](report-card/README.md), CI) | amd64 | 37 of 66 | 1 | 28 |
+| Compose, one FreeSWITCH, three consecutive runs (local) | arm64 | 37 of 66 | 0 | 29 |
 
-On kind, through Kamailio: the same, except that `admission-limit` skips. It changes one FreeSWITCH node's
-limit over the event socket, and through a proxy the runner can't know which node takes the call. `options` is
-then answered by Kamailio.
+The amd64 compose failure was `barge-in-vad-mode`: it needs the exporter's relay, which compose doesn't run, and now
+skips there (`barge-in-relay`). It failed the same way on drachtio's build. `raw-message-api-proto`, added after
+these runs, passes in compose on arm64. Skips are scenarios whose capabilities a run lacks; the report card names
+each one's reason. The kind bench wasn't re-run on arm64. The three runs on drachtio's FreeSWITCH 1.10.10
+(`drachtio/drachtio-freeswitch-mrf:0.9.6`) are in this file's history, at commit ddb4704.
 
 ## Bench conventions
 
@@ -224,7 +213,9 @@ can act on the FreeswitchCluster under test, `netem` when the runner may impair 
 needs `NET_ADMIN`; compose and the kind Job provide both), `sip-trace` when the edge address is a SIP node's
 own address, not a Service VIP, so a call can keep all its SIP on one socket (see Impairments below), and
 `address-pool` when the FreeswitchCluster under test draws its external address from a SIPAddressPool,
-`spare-node` when the fleet has an edge node it doesn't use, holding no pool address of its own (see
+`chat-unauthenticated` when the edge is one FreeSWITCH whose profiles take SIP MESSAGE without authentication
+(`AUTH_MESSAGES=false`; compose), `barge-in-relay` when an exporter runs beside each FreeSWITCH node to relay its barge-in detections to the
+backend as SIP INFO (a fleet with `spec.metrics`; compose has none), `spare-node` when the fleet has an edge node it doesn't use, holding no pool address of its own (see
 `moveFreeswitchOf` below; the kind Job offers it: two FreeSWITCH nodes on three edge nodes), `call-recovery`,
 added with `-fleet` when the FreeswitchCluster's `spec.env` sets `TRACK_CALLS=true` and a `CORE_DB_DSN` and its
 `spec.recovery` is set, so its calls survive a crash in a shared recovery table and come back when FreeSWITCH
@@ -286,7 +277,8 @@ Placeholders: `{{edge}}`, `{{local}}`, `{{localHost}}`, `{{localPort}}`, `{{tran
 `{{callId}}`, `{{tag}}`, `{{bench}}`, `{{len}}`; any other is an error. Over UDP the message is resent at 500 ms,
 1 s and 2 s while nothing has come back, from an unconnected socket, since the edge may answer from another
 address than the one it was sent to. An INVITE answered 2xx is acknowledged and hung up (`hangupAfterMs`, default
-500), and the BYE must get 200; a non-2xx is acknowledged. Messages are written in our own words, never copied from
+500), and the BYE must get 200; a non-2xx is acknowledged. `port: 5080` sends a message to another port on the
+edge's host (a FreeSWITCH node's other profile), and `{{edge}}` names that address. Messages are written in our own words, never copied from
 the RFC 4475 or ETSI texts.
 
 ### Actions: driving the fleet during a scenario
@@ -488,7 +480,9 @@ A minimal SBC, deliberately small enough to read in one sitting:
   `X-Barge-In-VAD-Engine`; both are `mod_speech_detect`'s, which is loaded for it. See [barge-in](../docs/barge-in.md).
 - **Variables** come from the environment at start through `X-PRE-PROCESS cmd="exec-set"` (`bin/env.sh`):
   `BACKEND_HOST`, `LIVEKIT_HOST`, `TRANSFER_HOST`, `UNREACHABLE_HOST`, `RING_TIMEOUT`, `FALLBACK_TONE_HZ`,
-  `FALLBACK_TONE_MS`, `ESL_LISTEN_IP`, `BARGE_IN_VAD`, `BARGE_IN_VAD_ENGINE`, `BARGE_IN_ECHO_CANCEL`.
+  `FALLBACK_TONE_MS`, `ESL_LISTEN_IP`, `BARGE_IN_VAD`, `BARGE_IN_VAD_ENGINE`, `BARGE_IN_ECHO_CANCEL`, `AUTH_MESSAGES`
+  (`auth-messages` on both profiles, `true` by default; compose sets `false` so a MESSAGE reaches the chat protocol
+  selector, for `message-api-proto`).
 - **External address.** `ext-rtp-ip` on `trunks` comes from
   `/etc/freeswitch-operator/podinfo/external-address` (override the path with `FS_EXTERNAL_ADDRESS_FILE`), or this
   host's first IPv4 address when the file is absent (`bin/podinfo.sh`; dual-stack hosts may list IPv6 first). With a

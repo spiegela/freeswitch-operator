@@ -74,3 +74,19 @@ func TestURIOf(t *testing.T) {
 		}
 	}
 }
+
+func TestRawEdge(t *testing.T) {
+	for _, c := range []struct {
+		edge string
+		port int
+		want string
+	}{
+		{"freeswitch:5060", 0, "freeswitch:5060"},
+		{"freeswitch:5060", 5080, "freeswitch:5080"},
+		{"[fd00::1]:5060", 5080, "[fd00::1]:5080"},
+	} {
+		if got := rawEdge(c.edge, c.port); got != c.want {
+			t.Errorf("rawEdge(%q, %d) = %q, want %q", c.edge, c.port, got, c.want)
+		}
+	}
+}

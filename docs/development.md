@@ -89,12 +89,40 @@ to the edge nodes. The Go builds keep their module and build caches in BuildKit 
 between runs (main saves them, pull requests restore main's), so a pull request compiles only what it changed. kind's
 kubelets sync every 10 s, so its Kamailios reload a changed dispatcher list after 20 s, not 75.
 
+## FreeSWITCH's build, and what leaving drachtio's cost
+
+[`images/freeswitch-base`](../images/freeswitch-base/Dockerfile) builds stock FreeSWITCH v1.11.4 from SignalWire's
+source. Until #35 the edge ran drachtio's `drachtio/drachtio-freeswitch-mrf:0.9.6` (FreeSWITCH 1.10.10), which carried
+patches of its own. drachtio never published the recipe for 0.9.6; the comparison below is against its last public
+one ([docker-drachtio-freeswitch-mrf](https://github.com/drachtio/docker-drachtio-freeswitch-mrf), archived 2024,
+`files/`), checked against v1.11.4's source, not 0.9.6's binaries.
+
+None of its patches touch mod_sofia, the core database's recovery code or sofia-sip, so what the edge relies on there
+is stock in both builds:
+
+- **`track-calls` and `sofia recover` on PostgreSQL:** unchanged (`sofia_glue_recover`,
+  `switch_core_recovery_recover`; the core database only gained ODBC return-code fixes since 1.10.10).
+- **HEP capture (`sip-capture`, `capture-server`):** unchanged; sofia-sip 1.13.19's HEPv3 sender only gained an
+  optional `bufsize=` parameter.
+- **`sip-options-respond-503-on-busy`:** unchanged with it on, as `trunks.xml` sets it. (1.11.4 answers 200 when
+  busy with it off.)
+
+What the move dropped:
+
+- **RTP flush (`switch_rtp.c`).** drachtio disabled the packet drain in `do_flush()`; stock FreeSWITCH discards queued
+  inbound RTP on a flush. Not seen to matter for a relaying edge: the bench's audio checks pass on both builds.
+- **JSON event trimming (`switch_event.c`)**, for jambonz. The exporter subscribes to plain events, so nothing here.
+- **`mod_opusfile` forced to 48 kHz.** Ogg Opus files now play at their own rate. The edge plays none.
+- `mod_avmd`, `mod_httapi` and `mod_conference` patches: modules the edge doesn't load. The RED frame cap
+  (`switch_core_media.c`) is upstream in 1.11.4.
+
 ## The report card
 
 [`sipbench/report-card`](../sipbench/report-card/README.md) records the latest release's bench runs: through Kamailio
 on kind, and against one FreeSWITCH in compose. After each push to `main`, the
 [report card workflow](../.github/workflows/report-card.yml) runs both benches, regenerates the card and opens a pull
-request into `dev` with it. To make one locally, on a cluster that `make kind-up kind-deploy` has set up:
+request into `main` with it. That needs the repository's Actions setting "Allow GitHub Actions to create and
+approve pull requests"; without it the workflow still pushes the card's branch (`report-card/<commit>`). To make one locally, on a cluster that `make kind-up kind-deploy` has set up:
 
 ```sh
 make report-card-run   # run both benches, save their JSON reports in sipbench/report-card, write the card
