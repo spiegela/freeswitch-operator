@@ -451,7 +451,7 @@ type recoveryTimes struct{ started, profiles, done time.Time }
 // Unix milliseconds or empty. A hook from before the times were written has none.
 func parseRecoveryTimes(line string) recoveryTimes {
 	var rt recoveryTimes
-	for _, f := range strings.Fields(line) {
+	for f := range strings.FieldsSeq(line) {
 		k, v, _ := strings.Cut(f, "=")
 		ms, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {

@@ -35,8 +35,9 @@ func TestFailoverPhasesAndAudioBack(t *testing.T) {
 	}
 	calls := []scenario.Call{call, other}
 
-	var names []string
-	for _, p := range tl.failoverPhases(calls, results) {
+	phases := tl.failoverPhases(calls, results)
+	names := make([]string, 0, len(phases))
+	for _, p := range phases {
 		names = append(names, fmt.Sprintf("%.1f %s", p.At.Sub(t0).Seconds(), p.Name))
 	}
 	want := []string{

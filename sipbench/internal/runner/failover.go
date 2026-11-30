@@ -109,7 +109,8 @@ const outageGap = time.Second
 
 // hadOutage reports whether any tone went missing, at either end, for outageGap or longer.
 func hadOutage(cr CallResult) bool {
-	gaps := []map[string]int{cr.AudioGapsMs}
+	gaps := make([]map[string]int, 0, 1+len(cr.Backend))
+	gaps = append(gaps, cr.AudioGapsMs)
 	for _, b := range cr.Backend {
 		gaps = append(gaps, b.AudioGapsMs)
 	}

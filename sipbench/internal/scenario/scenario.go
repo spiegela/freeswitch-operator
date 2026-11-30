@@ -747,9 +747,6 @@ func (s *Scenario) Validate() error {
 	if err := s.validateActions(ids); err != nil {
 		return err
 	}
-	if err := s.validateAudioBack(); err != nil {
-		return err
-	}
 	if s.addressesFromFleet() && !slices.Contains(s.Requires, "fleet") {
 		return fmt.Errorf("scenario %q checks media addresses against the fleet, so it must require fleet", s.Name)
 	}
@@ -1073,7 +1070,7 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 	if fleet && !slices.Contains(s.Requires, "fleet") {
 		return fmt.Errorf("scenario %q acts on the fleet, so it must require fleet", s.Name)
 	}
-	return nil
+	return s.validateAudioBack()
 }
 
 // NeedsFleet reports whether the scenario needs the runner's fleet: an action acts on it, or a call's media
