@@ -164,7 +164,8 @@ start its pod on a spare.** Every fleet gets the health report, with `spec.failo
   15 s by default. The node lifecycle controller waits its `node-monitor-grace-period` (40 to 50 s, and fixed on a
   managed control plane like EKS) before it marks the node NotReady, which counts too. A shorter kubelet
   `nodeLeaseDurationSeconds` on the edge nodes (on EKS, in the node group's kubelet configuration) shortens the
-  lease's grace with it: 7.5 s for 20 s. The operator needs `list` and `watch` on leases, and after a restart counts
+  lease's grace with it: 3.75 s for 10 s (see [how fast a lost node is failed over](#how-fast-a-lost-node-is-failed-over)).
+  The operator needs `list` and `watch` on leases, and after a restart counts
   each lease as renewed when it first sees it.
 - **Only a pod that has been ready counts as `NotReady`** (the operator marks it `sip.instruments.com/first-ready`),
   and readiness doesn't count while the node is lost (that would be the node's loss twice).
@@ -247,6 +248,48 @@ recovered them (70 s on kind). Without those they are lost: FreeSWITCH ends them
 timeout, and nothing tells the backend. New calls go elsewhere meanwhile, within Kamailio's 5 s failover at first.
 [Call tracking](call-tracking.md#failover-what-tracking-is-for-and-whats-left) has the details, and when media
 survives a move.
+
+### How fast a lost node is failed over
+
+A member whose node goes dark is `Failed` once both signals count, plus `failAfterSeconds`:
+
+- `NodeLost` counts one and a half renew intervals (3/8 of `nodeLeaseDurationSeconds`) after the lease's last
+  renewal, which came up to one renew interval (a quarter) before the node went dark.
+- `SIPUnreachable` counts once `failureThreshold` probes in a row go unanswered: about `failureThreshold - 1` probe
+  periods plus a timeout after the node went dark, and up to a period more.
+
+| Setting | Default | Fast (kind) |
+| --- | --- | --- |
+| kubelet `nodeLeaseDurationSeconds`, on the edge nodes | 40 (renewed every 10 s) | 10 (every 2.5 s) |
+| `spec.failover.sipProbe` | period 2 s, timeout 2 s, threshold 3 | period 1 s, timeout 1 s, threshold 2 |
+| `spec.failover.failAfterSeconds` | 5 | 2 |
+| `NodeLost` counts, after the node goes dark | 5 to 15 s | 1.25 to 3.75 s |
+| `SIPUnreachable` counts | 6 to 8 s | 2 to 3 s |
+| The failover starts | 11 to 20 s | 4 to 6 s |
+
+The fence and the delete then take under a second. The rest of a call's silence is the replacement starting on the
+spare: about 5 s for the moved address to be bound there and 5 to 8 s for FreeSWITCH to start and run every SIP
+profile, after which `sofia recover` brings the audio back within a fraction of a second. On kind (sipbench's
+`node-lost-mid-call` and `node-blip-mid-call`, one run each) the audio came back 26 to 31 s after the node went dark
+with the default settings, and 11 to 17 s after with the fast ones, the failover starting 5 s after.
+
+What the fast settings cost:
+
+- **False failovers.** A member is failed over once its kubelet's lease and its SIP have both gone unanswered for
+  the time in the table: a network partition between its node and the control plane and operator does it as surely
+  as a dead node. With the fast settings a partition of about 4 to 6 s fails the node over: it is fenced (until
+  someone unfences it), and its calls move to the spare with a gap of their own (recovered with `spec.recovery`, lost
+  without it). A shorter blip does nothing, and `signalsRequired: 2` keeps either observer alone from failing a node
+  over. Only one member fails over at a time, so a partition that cuts off several nodes moves one of them.
+- **API server writes.** Each edge kubelet writes its Lease four times as often: every 2.5 s, which is small for an
+  edge pool of tens of nodes. Leave the other node groups at the default.
+- **Probe traffic and reach.** The operator sends each member an OPTIONS every second, and a 1 s timeout needs a
+  round trip from the operator's pods to the edge's SIP port well under a second (it retransmits at 500 ms).
+- The node lifecycle controller is unaffected: it still marks the node NotReady after its own
+  `node-monitor-grace-period`.
+
+On EKS, `nodeLeaseDurationSeconds` goes in the edge node group's kubelet configuration (on AL2023,
+`spec.kubelet.config` of nodeadm's `NodeConfig`). On kind, [`deploy/kind`](../deploy/kind/) sets the fast settings.
 
 ## Configuration from ConfigMaps
 

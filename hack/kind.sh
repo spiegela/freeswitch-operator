@@ -160,9 +160,24 @@ nodes_unmasqueraded() {
   done
 }
 
+# A cluster made before kind-config.yaml set the kubelets' syncFrequency and nodeLeaseDurationSeconds gets them here,
+# each kubelet restarted once (its pods keep running). Idempotent.
+kubelet_settings() {
+  local node
+  for node in $("$KIND" get nodes --name "$CLUSTER"); do
+    docker exec "$node" sh -c '
+      f=/var/lib/kubelet/config.yaml
+      grep -q "^nodeLeaseDurationSeconds: 10$" "$f" && grep -q "^syncFrequency: 10s$" "$f" && exit 0
+      sed -i -e "/^nodeLeaseDurationSeconds:/d" -e "/^syncFrequency:/d" "$f"
+      printf "syncFrequency: 10s\nnodeLeaseDurationSeconds: 10\n" >> "$f"
+      systemctl restart kubelet && echo "set the kubelet settings on $(hostname)"'
+  done
+}
+
 deploy() {
   make -C "$ROOT" kustomize >/dev/null
   nodes_unmasqueraded
+  kubelet_settings
   images
   load_images
   tidy_images
