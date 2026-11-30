@@ -100,7 +100,7 @@ var _ = Describe("SIPAddressPool controller", func() {
 		Expect(k8sClient.Create(ctx, fsPod(w.ns, "edge-1", b, "r1"))).To(Succeed())
 
 		res, pool := reconcilePool(w)
-		Expect(res.RequeueAfter).To(Equal(poolConfirm))
+		Expect(res.RequeueAfter).To(Equal(poolBound))
 		Expect(w.fake.CallLog()).To(ConsistOf("bind eipalloc-"+fmt.Sprint(poolCounter)+"0 "+a, "bind eipalloc-"+fmt.Sprint(poolCounter)+"1 "+b))
 		Expect(pool.Status.Datapath).To(Equal(sipv1alpha1.AddressDatapathNAT))
 		Expect(pool.Status.Fencing).To(Equal(sipv1alpha1.AddressFencingAuthoritative))
