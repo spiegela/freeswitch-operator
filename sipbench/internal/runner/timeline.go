@@ -78,6 +78,14 @@ type timeline struct {
 	// run since. Their calls may still be in the shared recovery table, where a later run's recover would count them.
 	unrecovered []crashedPod
 
+	// For the failover breakdown (failoverPhases): when the last node taken dark went dark, at the earliest; what
+	// the last waitFailover saw of the operator's record and the replacement's start; and the times of the last
+	// recovery on start expectRecovered read.
+	darkAt    time.Time
+	failover  *fleet.Failover
+	podTimes  fleet.PodTimes
+	recovered recoveryTimes
+
 	mu       sync.Mutex
 	log      []string
 	failures []string
@@ -435,8 +443,35 @@ func parseRecovered(out string) (int, error) {
 	return 0, fmt.Errorf("unexpected answer %q", strings.TrimSpace(out))
 }
 
-// recoveredFile is where the operator's recovery on start (spec.recovery) writes what it did, one line: sofia
-// recover's answer, or why it recovered nothing ("skipped: ..."). It is on a volume the pod keeps across restarts, and
+// recoveryTimes are when the recovery on start began (the postStart hook, as FreeSWITCH started), found its SIP
+// profiles all running, and finished; zero for one it didn't write.
+type recoveryTimes struct{ started, profiles, done time.Time }
+
+// parseRecoveryTimes reads the second line of the recovered file: "started=<ms> profiles=<ms> done=<ms>", each in
+// Unix milliseconds or empty. A hook from before the times were written has none.
+func parseRecoveryTimes(line string) recoveryTimes {
+	var rt recoveryTimes
+	for _, f := range strings.Fields(line) {
+		k, v, _ := strings.Cut(f, "=")
+		ms, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			continue
+		}
+		at := time.UnixMilli(ms)
+		switch k {
+		case "started":
+			rt.started = at
+		case "profiles":
+			rt.profiles = at
+		case "done":
+			rt.done = at
+		}
+	}
+	return rt
+}
+
+// recoveredFile is where the operator's recovery on start (spec.recovery) writes what it did: a line with sofia
+// recover's answer, or why it recovered nothing ("skipped: ..."), then a line of times (parseRecoveryTimes). It is on a volume the pod keeps across restarts, and
 // each start of FreeSWITCH removes the last start's before it waits. The operator's constant of the same name
 // (internal/controller/scripts.go).
 const recoveredFile = "/run/freeswitch-operator/recovered"
@@ -497,6 +532,11 @@ func (t *timeline) expectRecovered(ctx context.Context, call string) (string, er
 		case <-time.After(pollEvery):
 		}
 	}
+	out, times, _ := strings.Cut(out, "\n")
+	rt := parseRecoveryTimes(times)
+	t.mu.Lock()
+	t.recovered = rt
+	t.mu.Unlock()
 	if strings.HasPrefix(out, "skipped:") {
 		return "", fmt.Errorf("the recovery on start in %s didn't run: %s", m.Pod, strings.TrimPrefix(out, "skipped: "))
 	}
@@ -752,8 +792,12 @@ func (t *timeline) blackout(ctx context.Context, b *scenario.Blackout) (string, 
 		case <-time.After(pollEvery):
 		}
 	}
-	// StartedAt is to the second, so allow for one more before counting the node dark.
+	// StartedAt is to the second, so allow for one more before counting the node dark; the breakdown counts from the
+	// earliest it could have gone dark, so no phase looks shorter than it was.
 	dark := st.StartedAt.Add(fleet.BlackoutDelay + time.Second)
+	t.mu.Lock()
+	t.darkAt = st.StartedAt.Add(fleet.BlackoutDelay)
+	t.mu.Unlock()
 	bp.until = dark.Add(d)
 	select {
 	case <-time.After(time.Until(dark)):
@@ -805,8 +849,30 @@ func (t *timeline) waitFailover(ctx context.Context, w *scenario.WaitFailoverOf)
 		}
 		return "", fmt.Errorf("pod %s (call %s) not failed over from %s: it is %s: %w", m.Pod, w.Of, m.Node, where, err)
 	}
+	t.seeFailover(ctx, m.Pod)
 	return fmt.Sprintf("pod %s (call %s) failed over from %s to %s, taking calls %s after the wait began",
 		m.Pod, w.Of, m.Node, cur.Node, time.Since(start).Round(time.Second)), nil
+}
+
+// seeFailover keeps, for the breakdown, the operator's record of pod's failover and its replacement's start. What it
+// can't read is noted and left out: the breakdown is a measurement, and expect.audioBack fails without the record.
+func (t *timeline) seeFailover(ctx context.Context, pod string) {
+	s, err := t.r.cfg.Fleet.Status(ctx)
+	if err != nil {
+		t.note("reading the failover record of %s: %v", pod, err)
+		return
+	}
+	if s.LastFailover == nil || s.LastFailover.Pod != pod {
+		t.note("the fleet's last failover isn't of %s: no breakdown", pod)
+		return
+	}
+	pt, err := t.r.cfg.Fleet.PodTimes(ctx, pod)
+	if err != nil {
+		t.note("reading when %s's replacement started: %v", pod, err)
+	}
+	t.mu.Lock()
+	t.failover, t.podTimes = s.LastFailover, pt
+	t.mu.Unlock()
 }
 
 // activeElsewhere waits until a pod of m's name takes calls on another node than m's. It returns the pod as last

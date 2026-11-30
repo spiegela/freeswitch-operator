@@ -60,7 +60,8 @@ status:
       state: Active                 # Starting | Active | Draining
       health:                       # Healthy | Suspect | Failed, and the signals failing now
         state: Healthy
-  lastFailover: {}                  # pod, node, trigger, reason, startedAt, completedAt, replacementNode
+  lastFailover: {}                  # pod, node, trigger, reason, signalsSince, failedAt, startedAt, podDeletedAt,
+                                    # completedAt, replacementNode
   currentRevision: edge-7c9d…
   updateRevision: edge-7c9d…
   conditions: []

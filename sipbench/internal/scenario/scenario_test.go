@@ -198,6 +198,14 @@ func TestParseErrors(t *testing.T) {
 		"media address name":       "name: x\ncalls: [{id: a, to: b, expect: {status: 200, mediaAddress: edge.example}}]",
 		"media address pool":       "name: x\nrequires: [fleet]\ncalls: [{id: a, to: b, expect: {status: 200, mediaAddress: pool}}]",
 		"media address unrequired": "name: x\ncalls: [{id: a, to: b, expect: {status: 200, mediaAddress: fleet}}]",
+		"audio back no failover": "name: x\nrequires: [fleet]\ncalls: [{id: a, to: b, expect: {status: 200, tonesHeard: [1000], " +
+			"audioBack: {afterFailoverMs: 5000}}}]\nactions: [{hangup: a}]",
+		"audio back no dark": "name: x\nrequires: [fleet]\ncalls: [{id: a, to: b, expect: {status: 200, tonesHeard: [1000], " +
+			"audioBack: {afterDarkMs: 5000}}}]\nactions: [{waitFailover: {of: a}}]",
+		"audio back no tones": "name: x\nrequires: [fleet]\ncalls: [{id: a, to: b, expect: {status: 200, " +
+			"audioBack: {afterFailoverMs: 5000}}}]\nactions: [{waitFailover: {of: a}}]",
+		"audio back no bound": "name: x\nrequires: [fleet]\ncalls: [{id: a, to: b, expect: {status: 200, tonesHeard: [1000], " +
+			"audioBack: {}}}]\nactions: [{waitFailover: {of: a}}]",
 		"reorder alone": "name: x\nrequires: [netem]\ncalls: [{id: a, to: b, expect: {status: 200}}]\n" +
 			"impairments: [{link: carrier-edge, direction: both, traffic: rtp, reorder: 5%}]",
 	}

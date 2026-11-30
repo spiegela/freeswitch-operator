@@ -59,8 +59,10 @@ type Call struct {
 	// AudioGapsMs is, for each tone heard, the longest it went missing once it had started, up to the call's end
 	// (see tone.Detector.MaxGapsUntil).
 	AudioGapsMs map[string]int `json:"audioGapsMs,omitempty"`
-	Digits      string         `json:"digits"`
-	MediaFrames int64          `json:"mediaFrames"`
+	// AudioBackAt is, for each tone heard, when it came back after its longest gap.
+	AudioBackAt map[string]time.Time `json:"audioBackAt,omitempty"`
+	Digits      string               `json:"digits"`
+	MediaFrames int64                `json:"mediaFrames"`
 
 	Refer *ReferResult `json:"refer,omitempty"`
 	// Infos are the INFO requests received in the call's dialog, other than keypad tones, in arrival order.
@@ -101,6 +103,7 @@ func (l *live) snapshot() Call {
 	maps.Copy(c.Headers, l.call.Headers)
 	c.TonesHeard = append([]float64{}, l.call.TonesHeard...)
 	c.AudioGapsMs = maps.Clone(l.call.AudioGapsMs)
+	c.AudioBackAt = maps.Clone(l.call.AudioBackAt)
 	c.Errors = append([]string(nil), l.call.Errors...)
 	c.Infos = append([]Info(nil), l.call.Infos...)
 	if l.call.Refer != nil {
@@ -309,6 +312,7 @@ func Handle( //nolint:gocyclo // one dispatch over every script step; splitting 
 			c.Codec = eng.Codec()
 			c.TonesHeard = eng.Heard(MinToneFrames)
 			c.AudioGapsMs = eng.MaxGapsMs(now)
+			c.AudioBackAt = eng.AudioBackAt(now)
 			c.Digits = eng.Digits()
 			c.MediaFrames = eng.FramesReceived()
 		}

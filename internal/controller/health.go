@@ -331,6 +331,8 @@ type failoverDecision struct {
 	resume bool
 	// err is why the target's failover failed, once it has been tried.
 	err error
+	// signalsSince and failedAt time an automatic failover's member (see FailoverRecord); zero for any other.
+	signalsSince, failedAt time.Time
 }
 
 // failoverInProgress reports whether the fleet's last failover is still waiting for its replacement. It waits for as
@@ -413,6 +415,12 @@ func decideFailover(verdicts []verdict, mode sipv1alpha1.FailoverMode, last *sip
 	})
 	c := candidates[0]
 	d.target, d.trigger, d.reason = c.pod, sipv1alpha1.FailoverTriggerAutomatic, signalSummary(c.health.Signals)
+	d.failedAt = c.failedAt
+	for _, s := range c.health.Signals {
+		if s.Counted && (d.signalsSince.IsZero() || s.Since.Time.Before(d.signalsSince)) {
+			d.signalsSince = s.Since.Time
+		}
+	}
 	for _, other := range candidates[1:] {
 		d.held[other.pod.Name] = "failing over " + c.pod.Name + " first; one member at a time"
 	}

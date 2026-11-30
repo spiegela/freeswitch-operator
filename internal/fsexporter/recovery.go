@@ -11,7 +11,7 @@ import (
 
 // RecoveryCollector reports what the operator's recovery on start (spec.recovery) did the last time FreeSWITCH
 // started in this pod, from the one line its hook writes to File: sofia recover's answer, or why it recovered
-// nothing ("skipped: ..."). Until this start's recovery has finished (or with no recovery at all) there is no file
+// nothing ("skipped: ..."), on its first line. Until this start's recovery has finished (or with no recovery at all) there is no file
 // and nothing is reported.
 type RecoveryCollector struct {
 	File string
@@ -40,7 +40,8 @@ func (c *RecoveryCollector) Collect(ch chan<- prometheus.Metric) {
 	if err != nil {
 		return
 	}
-	line := strings.TrimSpace(string(b))
+	// The first line is what the recovery did; a second has its times, for the bench.
+	line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
 	if line == "" {
 		return
 	}

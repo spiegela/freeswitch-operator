@@ -317,6 +317,17 @@ func TestDecideFailover(t *testing.T) {
 		t.Errorf("automatic: %+v", d)
 	}
 
+	// Timed from the earliest counted signal; one not counted doesn't time it.
+	timed := failedVerdict(hpod("edge-1", "b"), t0)
+	timed.health.Signals = []sipv1alpha1.HealthSignal{
+		{Type: sipv1alpha1.SignalNodeLost, Counted: true, Since: metav1.NewTime(t0.Add(-20 * time.Second))},
+		{Type: sipv1alpha1.SignalNotReady, Counted: false, Since: metav1.NewTime(t0.Add(-time.Hour))},
+		{Type: sipv1alpha1.SignalSIPUnreachable, Counted: true, Since: metav1.NewTime(t0.Add(-8 * time.Second))},
+	}
+	if d = decideFailover([]verdict{timed}, auto, nil); !d.signalsSince.Equal(t0.Add(-20*time.Second)) || !d.failedAt.Equal(t0) {
+		t.Errorf("timing: signalsSince %v failedAt %v", d.signalsSince, d.failedAt)
+	}
+
 	// Two Failed: the earlier first, the other held.
 	d = decideFailover([]verdict{failedVerdict(hpod("edge-1", "b"), t0), failedVerdict(hpod("edge-2", "c"), t0.Add(-time.Second))}, auto, nil)
 	if d.target == nil || d.target.Name != "edge-2" || !strings.Contains(d.held["edge-1"], "one member at a time") {
@@ -665,7 +676,8 @@ func TestFailoverErrorKeepsStatus(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "node patch refused") {
 		t.Fatalf("err %v", err)
 	}
-	if status.LastFailover == nil || status.LastFailover.Pod != "edge-0" || status.LastFailover.CompletedAt != nil {
+	if status.LastFailover == nil || status.LastFailover.Pod != "edge-0" || status.LastFailover.CompletedAt != nil ||
+		status.LastFailover.PodDeletedAt != nil {
 		t.Errorf("record %+v", status.LastFailover)
 	}
 	if h := status.Members[0].Health; h == nil || !strings.Contains(h.Message, "failover failed, retrying") {
@@ -795,6 +807,13 @@ func TestManualFailoverKeepsCallsWithRecovery(t *testing.T) {
 			}
 			if graceful := graces[0] == nil; graceful != tc.keepCalls || (!graceful && *graces[0] != 0) {
 				t.Errorf("grace period %v, want graceful %v", graces[0], tc.keepCalls)
+			}
+			deletedAt := t0
+			if tc.keepCalls {
+				deletedAt = t0.Add(keepCallsSettle)
+			}
+			if rec := status.LastFailover; rec == nil || rec.PodDeletedAt == nil || !rec.PodDeletedAt.Equal(&metav1.Time{Time: deletedAt}) {
+				t.Errorf("record %+v, want podDeletedAt %v", rec, deletedAt)
 			}
 		})
 	}

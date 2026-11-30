@@ -50,6 +50,8 @@ type fakeFleet struct {
 	// failovers are the pods the runner asked the operator to fail over; each comes back on spare, as one deleted
 	// at once does, having recovered its calls.
 	failovers []string
+	// podTimes are what PodTimes reports, by pod.
+	podTimes map[string]fleet.PodTimes
 }
 
 type fakeBlackout struct {
@@ -71,6 +73,12 @@ func newFakeFleet() *fakeFleet {
 }
 
 func (f *fakeFleet) Name() string { return "telephony/edge" }
+
+func (f *fakeFleet) PodTimes(_ context.Context, pod string) (fleet.PodTimes, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.podTimes[pod], nil
+}
 
 func (f *fakeFleet) Status(context.Context) (fleet.Status, error) {
 	f.mu.Lock()
@@ -524,7 +532,7 @@ func TestTimelineCrashesAndRecovers(t *testing.T) {
 	}
 	f := newFakeFleet()
 	f.external = map[string]string{"edge-0": "192.0.2.10"}
-	f.recoverOut = "Recovered 2 call(s)\n"
+	f.recoverOut = "Recovered 2 call(s)\nstarted=1000 profiles=2000 done=2500\n" // with the hook's times line
 	r := withFleet(startMock(t, longRoute), f)
 	res := runScenario(t, r, crashRecoverScenario)
 	want := []string{"edge-0: fs_cli -x fsctl crash", "edge-0: " + readRecoveredCmd}

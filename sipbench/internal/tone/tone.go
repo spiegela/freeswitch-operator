@@ -92,7 +92,9 @@ type Detector struct {
 	last   map[float64]time.Time
 	first  map[float64]time.Time
 	maxGap map[float64]time.Duration
-	now    func() time.Time
+	// maxGapEnd is when the longest gap ended: the frame that brought the tone back.
+	maxGapEnd map[float64]time.Time
+	now       func() time.Time
 }
 
 // NewDetector listens for freqs. A frame counts for a frequency when at least threshold of its energy sits
@@ -106,6 +108,7 @@ func NewDetector(freqs []float64) *Detector {
 		last:      map[float64]time.Time{},
 		first:     map[float64]time.Time{},
 		maxGap:    map[float64]time.Duration{},
+		maxGapEnd: map[float64]time.Time{},
 		now:       time.Now,
 	}
 }
@@ -123,7 +126,7 @@ func (d *Detector) Feed(samples []int16) {
 				if Ratio(frame, f) >= d.threshold {
 					d.frames[f]++
 					if last, ok := d.last[f]; ok && now.Sub(last) > d.maxGap[f] {
-						d.maxGap[f] = now.Sub(last)
+						d.maxGap[f], d.maxGapEnd[f] = now.Sub(last), now
 					}
 					d.last[f] = now
 					if _, ok := d.first[f]; !ok {
@@ -169,6 +172,22 @@ func (d *Detector) MaxGapsUntil(end time.Time) map[float64]time.Duration {
 		if tail := end.Sub(last); !end.IsZero() && tail > out[f] {
 			out[f] = tail
 		}
+	}
+	return out
+}
+
+// BackAfterLongestGap returns, for each tone heard, when it came back after its longest gap (as MaxGapsUntil(end)
+// measures it): when its audio returned after an outage. A tone with no gap, or whose longest gap is the one it never
+// came back from before end, has none.
+func (d *Detector) BackAfterLongestGap(end time.Time) map[float64]time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := map[float64]time.Time{}
+	for f, at := range d.maxGapEnd {
+		if tail := end.Sub(d.last[f]); !end.IsZero() && tail > d.maxGap[f] {
+			continue
+		}
+		out[f] = at
 	}
 	return out
 }

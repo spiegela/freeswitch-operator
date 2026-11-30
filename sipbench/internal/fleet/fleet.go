@@ -45,6 +45,10 @@ const ClusterLabel = "sip.instruments.com/cluster"
 // import it.
 const FreeswitchContainer = "freeswitch"
 
+// waitForAddressContainer is the init container that holds a fleet pod until its external address is bound. The
+// operator's own name; the bench doesn't import it.
+const waitForAddressContainer = "wait-for-address"
+
 // ExternalAddressAnnotation is where the operator records the address a FreeSWITCH pod advertises to far ends
 // (its SIPAddressPool's binding, or the node's address). The operator's own constant; the bench doesn't import it.
 const ExternalAddressAnnotation = "sip.instruments.com/external-address"
@@ -74,6 +78,36 @@ type Status struct {
 	Members         []Member
 	// Proxies are the KamailioClusters that dispatch to the fleet.
 	Proxies []Proxy
+	// LastFailover is the operator's record of the fleet's latest failover, if any.
+	LastFailover *Failover
+}
+
+// Failover is the operator's record of a failover (its status.lastFailover), to the second. A time it didn't record
+// is zero.
+type Failover struct {
+	Pod          string    `json:"pod"`
+	PodUID       string    `json:"podUID"`
+	Node         string    `json:"node"`
+	SignalsSince time.Time `json:"signalsSince"`
+	FailedAt     time.Time `json:"failedAt"`
+	StartedAt    time.Time `json:"startedAt"`
+	PodDeletedAt time.Time `json:"podDeletedAt"`
+	CompletedAt  time.Time `json:"completedAt"`
+}
+
+// PodTimes is when a pod reached each step of its start, to the second, as Kubernetes records it. A step it hasn't
+// reached is zero.
+type PodTimes struct {
+	UID     string
+	Created time.Time
+	// Scheduled is when it was bound to a node.
+	Scheduled time.Time
+	// AddressReady is when its wait-for-address init container finished: the pod's external address was bound.
+	AddressReady time.Time
+	// Started is when its FreeSWITCH container last started running.
+	Started time.Time
+	// Ready is when it last turned ready.
+	Ready time.Time
 }
 
 // Proxy is a KamailioCluster that dispatches to the fleet, as its status shows it.
@@ -165,6 +199,8 @@ type Fleet interface {
 	// Exec runs a command in one of a pod's containers and returns what it printed (stdout, then stderr). A
 	// command that exits non-zero, or whose container dies under it, is an error, with the output so far.
 	Exec(ctx context.Context, pod, container string, cmd ...string) (string, error)
+	// PodTimes reports when a pod was created, scheduled, started and turned ready.
+	PodTimes(ctx context.Context, pod string) (PodTimes, error)
 	// Container reports on one of a pod's containers. A pod that is gone reads as a stopped container.
 	Container(ctx context.Context, pod, container string) (ContainerState, error)
 	// RecoversCalls reports whether the fleet keeps its calls in a shared recovery table and recovers them when
@@ -258,12 +294,13 @@ func (k *kube) Status(ctx context.Context) (Status, error) {
 			Replicas *int32 `json:"replicas"`
 		} `json:"spec"`
 		Status struct {
-			ObservedGeneration int64    `json:"observedGeneration"`
-			ReadyReplicas      int32    `json:"readyReplicas"`
-			UpdatedReplicas    int32    `json:"updatedReplicas"`
-			CurrentRevision    string   `json:"currentRevision"`
-			UpdateRevision     string   `json:"updateRevision"`
-			Members            []Member `json:"members"`
+			ObservedGeneration int64     `json:"observedGeneration"`
+			ReadyReplicas      int32     `json:"readyReplicas"`
+			UpdatedReplicas    int32     `json:"updatedReplicas"`
+			CurrentRevision    string    `json:"currentRevision"`
+			UpdateRevision     string    `json:"updateRevision"`
+			Members            []Member  `json:"members"`
+			LastFailover       *Failover `json:"lastFailover"`
 		} `json:"status"`
 	}
 	if err := json.Unmarshal(b, &obj); err != nil {
@@ -278,6 +315,7 @@ func (k *kube) Status(ctx context.Context) (Status, error) {
 		CurrentRevision:    obj.Status.CurrentRevision,
 		UpdateRevision:     obj.Status.UpdateRevision,
 		Members:            obj.Status.Members,
+		LastFailover:       obj.Status.LastFailover,
 	}
 	if obj.Spec.Replicas != nil {
 		s.Want = *obj.Spec.Replicas
@@ -654,6 +692,34 @@ func (k *kube) RecoversCalls(ctx context.Context) (bool, error) {
 		}
 	}
 	return track && dsn, nil
+}
+
+func (k *kube) PodTimes(ctx context.Context, pod string) (PodTimes, error) {
+	p, err := k.core.CoreV1().Pods(k.ns).Get(ctx, pod, metav1.GetOptions{})
+	if err != nil {
+		return PodTimes{}, err
+	}
+	pt := PodTimes{UID: string(p.UID), Created: p.CreationTimestamp.Time}
+	for _, c := range p.Status.Conditions {
+		switch {
+		case c.Status != corev1.ConditionTrue:
+		case c.Type == corev1.PodScheduled:
+			pt.Scheduled = c.LastTransitionTime.Time
+		case c.Type == corev1.PodReady:
+			pt.Ready = c.LastTransitionTime.Time
+		}
+	}
+	for _, c := range p.Status.InitContainerStatuses {
+		if c.Name == waitForAddressContainer && c.State.Terminated != nil {
+			pt.AddressReady = c.State.Terminated.FinishedAt.Time
+		}
+	}
+	for _, c := range p.Status.ContainerStatuses {
+		if c.Name == FreeswitchContainer && c.State.Running != nil {
+			pt.Started = c.State.Running.StartedAt.Time
+		}
+	}
+	return pt, nil
 }
 
 func (k *kube) Container(ctx context.Context, pod, container string) (ContainerState, error) {
