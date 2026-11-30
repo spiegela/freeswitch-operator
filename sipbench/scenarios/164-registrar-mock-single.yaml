@@ -1,0 +1,77 @@
+name: registrar-mock-single
+area: peers
+description: >
+  The registrar mock that rejects a second contact, called straight (no edge): with the runner's transfer target
+  registered, a registration from another contact is refused (403) while the first refreshes, and a call goes to
+  the first. Moving a registration between Kamailio pods (remove the old contact before adding the new) is tested
+  against it.
+requires: [mock]
+backend:
+  routes:
+    "+15555550123":
+      registrar: {mode: single, ringMs: 2000}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+raw:
+  - id: register-first
+    at: mock
+    message: |
+      REGISTER sip:{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:+15555550123@{{edge}}>;tag={{tag}}
+      To: <sip:+15555550123@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 REGISTER
+      Contact: <sip:target@{{target}}>
+      Expires: 60
+      X-Sipbench-Call: {{bench}}
+      Content-Length: 0
+    expect:
+      status: 200
+      headers: {Contact: "target"}
+  - id: register-second
+    at: mock
+    message: |
+      REGISTER sip:{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:+15555550123@{{edge}}>;tag={{tag}}
+      To: <sip:+15555550123@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 REGISTER
+      Contact: <sip:nobody@{{localHost}}:9>
+      Expires: 60
+      X-Sipbench-Call: {{bench}}
+      Content-Length: 0
+    expect:
+      status: 403
+  - id: refresh-first
+    at: mock
+    message: |
+      REGISTER sip:{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:+15555550123@{{edge}}>;tag={{tag}}
+      To: <sip:+15555550123@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 REGISTER
+      Contact: <sip:target@{{target}}>
+      Expires: 60
+      X-Sipbench-Call: {{bench}}
+      Content-Length: 0
+    expect:
+      status: 200
+      headers: {Contact: "target"}
+calls:
+  - id: a
+    at: mock
+    to: "+15555550123"
+    steps:
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      tonesHeard: [1000]
+      target: {answered: true}

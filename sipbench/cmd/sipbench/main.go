@@ -123,6 +123,8 @@ func run(args []string) (int, error) {
 	edge := fs.String("edge", env("SIPBENCH_EDGE", "freeswitch:5060"), "edge SIP address (host:port) the far end calls")
 	mockURL := fs.String("mock", env("SIPBENCH_MOCK", "http://mockbackend:8080"),
 		"mock backend control API; empty if the backend is not the mock")
+	mockSIP := fs.String("mock-sip", env("SIPBENCH_MOCK_SIP", ""),
+		"mock backend SIP address (host:port) for scenarios that call it directly; default -mock's host, port 5060")
 	lkAgent := fs.String("lkagent", env("SIPBENCH_LKAGENT", ""),
 		"stand-in LiveKit agent's API (cmd/lkagent); adds the livekit capability. Empty: livekit scenarios skip")
 	eslAddr := fs.String("esl", env("SIPBENCH_ESL", "freeswitch:8021"),
@@ -217,7 +219,7 @@ func run(args []string) (int, error) {
 	defer stop()
 
 	r := runner.New(runner.Config{
-		Edge: *edge, MockURL: *mockURL, LKAgentURL: *lkAgent, ESL: *eslAddr, ESLPassword: *eslPass,
+		Edge: *edge, MockURL: *mockURL, MockSIP: *mockSIP, LKAgentURL: *lkAgent, ESL: *eslAddr, ESLPassword: *eslPass,
 		TargetListen: *target, Caps: capSet, Fleet: fl, BlackoutImage: *blackoutImage,
 		PrometheusURL: strings.TrimRight(*prom, "/"), Log: log,
 	})

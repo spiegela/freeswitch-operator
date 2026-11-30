@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -58,11 +59,18 @@ func startMock(t *testing.T, cfgYAML string) *Runner {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sipSrv, err := sipgo.NewServer(ua)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sipSrv.OnRegister(srv.HandleRegister)
 	dg := diago.NewDiago(ua,
+		diago.WithServer(sipSrv),
 		diago.WithTransport(diago.Transport{Transport: "udp", BindHost: "127.0.0.1", BindPort: port}),
 		diago.WithMediaConfig(diago.MediaConfig{Codecs: []media.Codec{media.CodecAudioUlaw, media.CodecAudioAlaw, media.CodecTelephoneEvent8000}}),
 		diago.WithLogger(log),
 	)
+	srv.Diago = dg
 	if err := dg.ServeBackground(ctx, srv.HandleCall); err != nil {
 		t.Fatal(err)
 	}
@@ -72,9 +80,11 @@ func startMock(t *testing.T, cfgYAML string) *Runner {
 	r := New(Config{
 		Edge:    fmt.Sprintf("127.0.0.1:%d", port),
 		MockURL: hs.URL,
+		MockSIP: fmt.Sprintf("127.0.0.1:%d", port),
 		Caps:    map[string]bool{"mock": true, "sip-trace": true},
 		Log:     log,
-		// No transfer target and no event socket: those need an edge.
+		// The transfer target answers the registrar mocks' calls; no event socket, which needs an edge.
+		TargetListen:   fmt.Sprintf("127.0.0.1:%d", freeUDPPort(t)),
 		CallerBindHost: "127.0.0.1",
 	})
 	if err := r.Start(ctx); err != nil {
@@ -214,4 +224,25 @@ calls: [{id: a, to: agent, expect: {status: 200}}]
 			t.Errorf("got %s %q, want skip", res.Status, res.Reason)
 		}
 	})
+}
+
+// The peer mocks' scenarios call the mock straight, so they run here as on a bench.
+func TestPeerMockScenarios(t *testing.T) {
+	r := startMock(t, testRoutes)
+	files, err := filepath.Glob("../../scenarios/16[0-4]-*.yaml")
+	if err != nil || len(files) != 5 {
+		t.Fatalf("peer mock scenarios: %v %v", files, err)
+	}
+	for _, f := range files {
+		s, err := scenario.Load(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(s.Name, func(t *testing.T) {
+			t.Parallel()
+			if res := r.Run(context.Background(), s); res.Status != "pass" {
+				t.Errorf("%s %s\n  %s", res.Status, res.Reason, strings.Join(res.Failures, "\n  "))
+			}
+		})
+	}
 }

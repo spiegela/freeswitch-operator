@@ -83,6 +83,12 @@ func run() error {
 		return err
 	}
 	defer func() { _ = ua.Close() }()
+	// diago answers calls; REGISTERs go to the registrar routes on the same socket.
+	sipSrv, err := sipgo.NewServer(ua)
+	if err != nil {
+		return err
+	}
+	sipSrv.OnRegister(srv.HandleRegister)
 	tr := diago.Transport{Transport: "udp", BindHost: host, BindPort: port}
 	if *externalHost != "" {
 		tr.ExternalHost = *externalHost
@@ -94,7 +100,9 @@ func run() error {
 		}}),
 		diago.WithLogger(log),
 		diago.WithServerRequestMiddleware(uas.InfoMiddleware(srv.Store(), log)),
+		diago.WithServer(sipSrv),
 	)
+	srv.Diago = dg
 	if err := dg.ServeBackground(ctx, srv.HandleCall); err != nil {
 		return fmt.Errorf("sip: %w", err)
 	}

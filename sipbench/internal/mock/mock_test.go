@@ -28,6 +28,9 @@ func TestConfigErrors(t *testing.T) {
 		"default missing": "defaultRoute: nope\nroutes: {}",
 		"empty route":     "routes: {a: {steps: []}}",
 		"reject not last": "routes: {a: {steps: [{reject: {code: 486}}, {answer: {}}]}}",
+		"challenge code":  "routes: {a: {steps: [{answer: {}}], challenge: {code: 403, realm: r, username: u, password: p}}}",
+		"challenge creds": "routes: {a: {steps: [{answer: {}}], challenge: {realm: r}}}",
+		"registrar mode":  "routes: {a: {steps: [{answer: {}}], registrar: {mode: every}}}",
 	}
 	for name, y := range cases {
 		if _, err := ParseConfig([]byte(y)); err == nil {

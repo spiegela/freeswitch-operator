@@ -4,6 +4,7 @@
 package mock
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,22 +31,46 @@ type Config struct {
 	DefaultRoute string `yaml:"defaultRoute,omitempty" json:"defaultRoute,omitempty"`
 	// HoldMs is how long an answered call stays up after its script ends, waiting for the other end.
 	HoldMs int `yaml:"holdMs,omitempty" json:"holdMs,omitempty"`
-	// Routes maps the called user (the Request-URI user part) to a script.
+	// Routes maps the called user (the Request-URI user part) to a script. A route named "*" takes the users no
+	// other route names.
 	Routes map[string]Route `yaml:"routes" json:"routes"`
 }
 
-// Route is the script for calls to one user.
+// Route is the script for calls to one user, and how the user behaves as a peer (see peer.go).
 type Route struct {
 	Steps []script.Step `yaml:"steps" json:"steps"`
+	// Require refuses calls whose Request-URI the peer wouldn't take.
+	Require *Require `yaml:"require,omitempty" json:"require,omitempty"`
+	// Challenge asks for digest credentials on every call and registration without them.
+	Challenge *Challenge `yaml:"challenge,omitempty" json:"challenge,omitempty"`
+	// Registrar keeps registrations for the user and sends its calls on to them; Steps then run on the caller's
+	// leg once a contact has answered.
+	Registrar *Registrar `yaml:"registrar,omitempty" json:"registrar,omitempty"`
 }
 
-// Validate checks every route's script.
+// Validate checks the route's script and peer settings.
+func (r Route) Validate() error {
+	if len(r.Steps) == 0 {
+		return fmt.Errorf("no steps")
+	}
+	if err := script.Validate(r.Steps, true); err != nil {
+		return err
+	}
+	if r.Challenge != nil {
+		if err := r.Challenge.validate(); err != nil {
+			return err
+		}
+	}
+	if r.Registrar != nil {
+		return r.Registrar.validate()
+	}
+	return nil
+}
+
+// Validate checks every route.
 func (c *Config) Validate() error {
 	for name, r := range c.Routes {
-		if len(r.Steps) == 0 {
-			return fmt.Errorf("route %q has no steps", name)
-		}
-		if err := script.Validate(r.Steps, true); err != nil {
+		if err := r.Validate(); err != nil {
 			return fmt.Errorf("route %q: %w", name, err)
 		}
 	}
@@ -107,6 +132,15 @@ type Server struct {
 	cfg *Config
 	// runs holds route overrides per run (see uas.RunOf), so concurrent runners don't see each other's.
 	runs map[string]map[string]Route
+	// bindings are registrar routes' registrations, by run and user.
+	bindings map[string]map[string][]binding
+	// challenged counts the challenges sent per Call-ID, for the record of the call that then gets through.
+	// shortcut: a call never retried leaves its count here until /reset; bound it if the mock ever runs for long
+	// under real traffic.
+	challenged map[string]int
+
+	// Diago places the calls registrar routes send on to their contacts. Set it before serving.
+	Diago *diago.Diago
 }
 
 // NewServer starts from cfg; POST /reset returns to it.
@@ -114,7 +148,8 @@ func NewServer(cfg *Config, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{log: log, initial: cfg.clone(), cfg: cfg.clone(), store: &uas.Store{}, runs: map[string]map[string]Route{}}
+	return &Server{log: log, initial: cfg.clone(), cfg: cfg.clone(), store: &uas.Store{}, runs: map[string]map[string]Route{},
+		bindings: map[string]map[string][]binding{}, challenged: map[string]int{}}
 }
 
 // Store exposes the call records.
@@ -126,15 +161,20 @@ func (s *Server) config() *Config {
 	return s.cfg
 }
 
-// route picks the route for a call to user in run: the run's own routes first, then the config's.
+// route picks the route for a call to user in run: the run's own routes first, then the config's, then the same
+// for "*".
 func (s *Server) route(run, user string) (*Config, Route, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if r, ok := s.runs[run][user]; ok && run != "" {
-		return s.cfg, r, true
+	for _, name := range []string{user, "*"} {
+		if r, ok := s.runs[run][name]; ok && run != "" {
+			return s.cfg, r, true
+		}
+		if r, ok := s.cfg.Routes[name]; ok {
+			return s.cfg, r, true
+		}
 	}
-	r, ok := s.cfg.Routes[user]
-	return s.cfg, r, ok
+	return s.cfg, Route{}, false
 }
 
 // HandleCall answers one call. Pass it to diago's Serve.
@@ -149,13 +189,49 @@ func (s *Server) HandleCall(d *diago.DialogServerSession) {
 	if !ok && cfg.DefaultRoute != "" {
 		name, route, ok = cfg.DefaultRoute, cfg.Routes[cfg.DefaultRoute], true
 	}
-	steps := route.Steps
+	reject := func(code int, reason string) []script.Step {
+		return []script.Step{{Reject: &script.Reject{Code: code, Reason: reason}}}
+	}
+	steps, refused := route.Steps, true
 	if !ok {
 		name = ""
-		steps = []script.Step{{Reject: &script.Reject{Code: 404, Reason: "No such route"}}}
+		steps = reject(404, "No such route")
+	} else if code, reason := route.Require.check(d.InviteRequest.Recipient); code != 0 {
+		steps = reject(code, reason)
+	} else {
+		refused = false
+	}
+	callID := d.InviteRequest.CallID().Value()
+	if ch := route.Challenge; ch != nil {
+		if !ch.authorized(d.InviteRequest) {
+			// No record: the call is the INVITE that comes back with credentials.
+			code, reason, h := ch.ask()
+			_ = d.Respond(code, reason, nil, h)
+			s.mu.Lock()
+			s.challenged[callID]++
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.mu.Lock()
+	challenged := s.challenged[callID]
+	delete(s.challenged, callID)
+	s.mu.Unlock()
+	if route.Registrar != nil && !refused {
+		leg := s.deliver(d, run, user, route.Registrar)
+		if leg == nil {
+			steps = reject(480, "Temporarily Unavailable: no contact took the call")
+		} else {
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = uas.HangupClient(ctx, leg)
+				_ = leg.Close()
+			}()
+		}
 	}
 	hold := time.Duration(cfg.HoldMs) * time.Millisecond
-	uas.Handle(d, name, steps, s.store, uas.Options{DetectHz: cfg.DetectHz, Hold: hold, Log: s.log})
+	uas.Handle(d, name, steps, s.store, uas.Options{DetectHz: cfg.DetectHz, Hold: hold, Log: s.log, Challenged: challenged})
 }
 
 // Handler is the control API:
@@ -184,6 +260,8 @@ func (s *Server) Handler() http.Handler {
 		s.mu.Lock()
 		s.cfg = s.initial.clone()
 		s.runs = map[string]map[string]Route{}
+		s.bindings = map[string]map[string][]binding{}
+		s.challenged = map[string]int{}
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -214,6 +292,7 @@ func (s *Server) Handler() http.Handler {
 		s.store.DeleteRun(run)
 		s.mu.Lock()
 		delete(s.runs, run)
+		delete(s.bindings, run)
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})

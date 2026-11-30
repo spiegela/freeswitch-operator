@@ -51,6 +51,9 @@ type Call struct {
 	// EndedBy is "local" (this end hung up), "remote" (the other end did), or "" while the call is up.
 	EndedBy string `json:"endedBy,omitempty"`
 
+	// Challenged is how many times this end challenged the call for credentials before it got through.
+	Challenged int `json:"challenged,omitempty"`
+
 	// Source is where the INVITE came from (host:port): the edge node that sent the call here.
 	Source string `json:"source,omitempty"`
 
@@ -165,6 +168,8 @@ type Options struct {
 	// Hold is how long to keep an answered call up after the script ends, waiting for the other end to hang up.
 	Hold time.Duration
 	Log  *slog.Logger
+	// Challenged is recorded as the call's Challenged.
+	Challenged int
 }
 
 // Handle answers d by running steps, recording everything into store. It returns when the call has ended.
@@ -194,6 +199,7 @@ func Handle( //nolint:gocyclo // one dispatch over every script step; splitting 
 		RequestURI: req.Recipient.String(),
 		Headers:    headers,
 		Source:     req.Source(),
+		Challenged: opts.Challenged,
 		StartedAt:  time.Now(),
 		TonesHeard: []float64{},
 	})

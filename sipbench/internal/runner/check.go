@@ -137,6 +137,9 @@ func end(name string, calls []uas.Call, e scenario.EndExpect) []string {
 	if e.EndedBy != "" && c.EndedBy != e.EndedBy {
 		out = append(out, fmt.Sprintf("%s ended by %q, want %q", name, c.EndedBy, e.EndedBy))
 	}
+	if e.Challenged != nil && c.Challenged != *e.Challenged {
+		out = append(out, fmt.Sprintf("%s challenged the call %d times, want %d", name, c.Challenged, *e.Challenged))
+	}
 	if e.ReferAccepted != nil {
 		got := c.Refer != nil && c.Refer.Accepted
 		if got != *e.ReferAccepted {

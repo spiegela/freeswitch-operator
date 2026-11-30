@@ -1,0 +1,79 @@
+name: peer-mock-challenge
+area: peers
+description: >
+  The challenging peer mock, called straight (no edge): it asks for digest credentials on every call, as a user
+  agent does (401, WWW-Authenticate) or as a proxy does (407, Proxy-Authenticate), and on every registration. A call
+  that answers with the right credentials gets through, once challenged; one without them, or with the wrong
+  password, is refused. The edge answering a peer's challenge itself is tested against it.
+requires: [mock]
+backend:
+  routes:
+    ua-auth:
+      challenge: {code: 401, realm: carrier.test, username: edge, password: s3cret}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+    proxy-auth:
+      challenge: {code: 407, realm: carrier.test, username: edge, password: s3cret}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+    "+15555550123":
+      challenge: {realm: carrier.test, username: edge, password: s3cret}
+      registrar: {mode: all}
+      steps:
+        - answer: {}
+raw:
+  - id: register-without-credentials
+    at: mock
+    message: |
+      REGISTER sip:{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:+15555550123@{{edge}}>;tag={{tag}}
+      To: <sip:+15555550123@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 REGISTER
+      Contact: <sip:edge@{{local}}>
+      Expires: 60
+      X-Sipbench-Call: {{bench}}
+      Content-Length: 0
+    expect:
+      status: 401
+      headers: {WWW-Authenticate: realm="carrier.test"}
+calls:
+  - id: ua-challenge
+    at: mock
+    to: ua-auth
+    auth: {username: edge, password: s3cret}
+    steps:
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      tonesHeard: [1000]
+      backend: {answered: true, challenged: 1}
+  - id: proxy-challenge
+    at: mock
+    to: proxy-auth
+    auth: {username: edge, password: s3cret}
+    steps:
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      tonesHeard: [1000]
+      backend: {answered: true, challenged: 1}
+  - id: no-credentials
+    at: mock
+    to: ua-auth
+    expect:
+      status: 401
+      backend: {calls: 0}
+  - id: wrong-password
+    at: mock
+    to: proxy-auth
+    auth: {username: edge, password: wrong}
+    expect:
+      status: 407
+      backend: {calls: 0}

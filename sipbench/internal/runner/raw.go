@@ -48,16 +48,20 @@ func (r *Runner) rawExchange(ctx context.Context, x scenario.Raw, bench string) 
 		res.Error = err.Error()
 		return res, []string{err.Error()}
 	}
-	conn, err := rawsip.Dial(ctx, res.Transport, r.cfg.Edge)
+	dest := r.dest(x.At)
+	conn, err := rawsip.Dial(ctx, res.Transport, dest)
 	if err != nil {
-		return fail(fmt.Errorf("connecting to the edge: %w", err))
+		return fail(fmt.Errorf("connecting to %s: %w", dest, err))
 	}
 	defer func() { _ = conn.Close() }()
 	host, port, _ := net.SplitHostPort(conn.Local())
 	vars := map[string]string{
-		"edge": r.cfg.Edge, "local": conn.Local(), "localHost": host, "localPort": port,
+		"edge": dest, "local": conn.Local(), "localHost": host, "localPort": port,
 		"transport": strings.ToUpper(res.Transport), "branch": "z9hG4bK" + rawsip.Token(8),
 		"callId": rawsip.Token(8) + "@sipbench", "tag": rawsip.Token(4), "bench": bench,
+	}
+	if _, tport, err := net.SplitHostPort(r.cfg.TargetListen); err == nil {
+		vars["target"] = net.JoinHostPort(host, tport)
 	}
 	msg, err := rawsip.Fill(x.Message, vars, !x.KeepLineEnds)
 	if err != nil {

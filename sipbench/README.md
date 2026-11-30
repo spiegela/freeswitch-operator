@@ -62,12 +62,45 @@ the [conformance record](conformance/README.md) the scenarios check. `sipbench r
 runs' JSON reports; `make report-card-run` at the repository root runs both benches and writes it, and CI does the
 same after every release.
 
-Each of `-edge`, `-mock`, `-esl`, `-esl-password`, `-target`, `-caps`, `-run` and `-json` takes its default from
+Each of `-edge`, `-mock`, `-mock-sip`, `-esl`, `-esl-password`, `-target`, `-caps`, `-run` and `-json` takes its default from
 `SIPBENCH_<FLAG>` (`SIPBENCH_ESL_PASSWORD` for `-esl-password`). `-json -` writes the report to stdout and the
 summary to stderr. A variable set to the empty string counts as set,
 so `SIPBENCH_ESL=""` turns the event socket off rather than falling back to `freeswitch:8021`.
 
 Set `SIPBENCH_SIP_DEBUG=true` with `-log-level debug` to log every SIP message the runner sends and receives. The mock backend does the same with `MOCK_SIP_DEBUG=true` (`kubectl -n telephony set env deploy/mockbackend MOCK_SIP_DEBUG=true`).
+
+## Peer mocks
+
+A mock route can stand in for a peer (a carrier, a PBX) instead of a backend. The peer features at the edge are
+tested against these; scenarios 160–164 show each one on its own, called straight with `at: mock` (no edge).
+
+```yaml
+backend:
+  routes:
+    "*":                                    # "*" takes every user no other route names
+      require: {host: carrier.test, e164: true}   # else 404 (host) or 484 (not E.164)
+      steps: [{answer: {}}]
+    proxy-auth:
+      challenge: {code: 407, realm: carrier.test, username: edge, password: s3cret}  # 401 (default) or 407
+      steps: [{answer: {}}]
+    "+15555550123":
+      registrar: {mode: all, ringMs: 2000}  # all | latest | single
+      steps: [{answer: {}}]                 # run on the caller's leg once a contact answers
+```
+
+- **require** refuses a Request-URI the peer wouldn't take.
+- **challenge** asks for digest credentials on every INVITE and REGISTER without valid ones. The mock records how
+  many challenges a call needed (`backend: {challenged: 1}`); the challenged INVITEs aren't legs of their own. A
+  call answers a challenge with `auth: {username, password}`.
+- **registrar** keeps the REGISTERs for its user, and sends a call to that user on to the registered contacts:
+  `all` keeps every contact and tries each in the order they registered (`ringMs` each, default 10 s) until one
+  answers; `latest` keeps only the newest; `single` refuses a second contact with 403 while the first is
+  registered. Registrations are kept per run when the REGISTER carries `X-Sipbench-Call`, and for every run
+  otherwise.
+
+`at: mock` on a call or raw message sends it to the mock's SIP address (`-mock-sip`, by default `-mock`'s host on
+port 5060) instead of the edge; in a raw message `{{edge}}` is then the mock's address, and `{{target}}` is the
+runner's transfer target, which answers any call.
 
 ## Results
 

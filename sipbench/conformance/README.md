@@ -30,7 +30,7 @@ cases:
     ref: "7.2.10"                     # the source's own identifier
     title: DTMF RFC 2833, carrier A to B, G.711   # our paraphrase
     area: dtmf                        # see the list below
-    component: edge                   # what is under test: edge | proxy (Kamailio) | freeswitch | operator
+    component: edge                   # what is under test: edge | proxy (Kamailio) | freeswitch | operator | bench (its own stand-ins)
     expect: >                         # what our edge should do, in our words
       Digits sent as telephone-events reach the backend with the same digits and durations within 40 ms.
     status: covered                   # covered | partial | planned | not-applicable
