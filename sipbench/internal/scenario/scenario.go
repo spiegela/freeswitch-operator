@@ -353,6 +353,9 @@ type Raw struct {
 	Transport string `yaml:"transport,omitempty"`
 	// At is where the message is sent: edge (default) or mock (AtMock); {{edge}} is then the mock's address.
 	At string `yaml:"at,omitempty"`
+	// Port sends the message to this port on At's host instead of its own: another profile of a FreeSWITCH node,
+	// say. {{edge}} names the same address.
+	Port int `yaml:"port,omitempty"`
 	// Message is the message as sent, after placeholders are filled in: {{edge}} (the edge's host:port as the
 	// runner reaches it), {{local}} / {{localHost}} / {{localPort}} (the runner's end of the connection),
 	// {{transport}} (UDP or TCP, for Via), {{branch}} (a fresh z9hG4bK branch), {{callId}}, {{tag}}, {{bench}}
@@ -998,6 +1001,9 @@ func (s *Scenario) validateRaw() error {
 		case "", "udp", "tcp":
 		default:
 			return fmt.Errorf("raw %q: transport must be udp or tcp", x.ID)
+		}
+		if x.Port < 0 || x.Port > 65535 {
+			return fmt.Errorf("raw %q: port must be 1 to 65535", x.ID)
 		}
 		e := x.Expect
 		if e.Status == 0 && !e.NoResponse && !e.Closed {

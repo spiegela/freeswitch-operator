@@ -297,6 +297,18 @@ cases:
     status: covered
     scenarios: [barge-in-livekit]
 
+  - id: sb-raw-message-api-proto
+    ref: raw-message-api-proto
+    title: A MESSAGE to the api chat protocol runs no command (CVE-2026-116779)
+    area: security
+    component: freeswitch
+    expect: >
+      With chat on, MESSAGE authentication off and enable-chat-api-proto unset, a MESSAGE to api+version sent
+      straight to a node's trunks and backend profiles gets 403 on both, and no API command runs: FreeSWITCH 1.11.3
+      and later refuse it on their own.
+    status: covered
+    scenarios: [raw-message-api-proto]
+
   - id: sb-silent-node-stays-in-rotation
     ref: silent-node-stays-in-rotation
     title: A request every node discards doesn't take the nodes out of rotation

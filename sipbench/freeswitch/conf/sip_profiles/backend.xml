@@ -21,6 +21,8 @@
     <param name="sip-port" value="5080"/>
     <param name="apply-inbound-acl" value="bench"/>
     <param name="auth-calls" value="false"/>
+    <!-- vars.xml. enable-chat-api-proto stays unset: FreeSWITCH 1.11.3+ then refuses a MESSAGE to api+<command>. -->
+    <param name="auth-messages" value="$${auth_messages}"/>
     <param name="inbound-codec-prefs" value="$${global_codec_prefs}"/>
     <param name="outbound-codec-prefs" value="$${outbound_codec_prefs}"/>
     <param name="inbound-codec-negotiation" value="generous"/>

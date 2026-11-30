@@ -29,6 +29,7 @@ services:
       RING_TIMEOUT: "6"
       FALLBACK_TONE_HZ: "1400"
       FALLBACK_TONE_MS: "3000"
+      AUTH_MESSAGES: "false"   # raw-message-api-proto: a MESSAGE reaches the chat protocol selector
     healthcheck:
       test: ["CMD-SHELL", "/usr/local/freeswitch/bin/fs_cli -x 'sofia status' | grep -q 'trunks.*RUNNING'"]
       interval: 2s
@@ -61,7 +62,7 @@ services:
       SIPBENCH_MOCK: http://mockbackend:8080
       SIPBENCH_ESL: freeswitch:8021
       SIPBENCH_TARGET: 0.0.0.0:5090
-      SIPBENCH_CAPS: mock,esl,codec:pcmu,codec:pcma,netem,sip-trace
+      SIPBENCH_CAPS: mock,esl,codec:pcmu,codec:pcma,netem,sip-trace,chat-unauthenticated
     volumes:
       - ./scenarios:/bench/scenarios:ro
       - ./reports:/bench/reports

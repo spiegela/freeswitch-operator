@@ -1,0 +1,40 @@
+name: raw-message-api-proto
+area: security
+description: >
+  FreeSWITCH 1.11.3 and later close CVE-2026-116779 on their own: a SIP MESSAGE whose To user is api+<command>
+  would run <command> as an API command, and a profile now refuses it with 403 unless enable-chat-api-proto is
+  set, which the edge's profiles leave unset. This runs with chat on and MESSAGE authentication off
+  (AUTH_MESSAGES=false), the case of a sender with credentials, so the refusal is the version's and not the auth
+  check's. A MESSAGE to api+version, sent straight to the node's trunks profile and to its backend profile (5080),
+  gets 403 on both: FreeSWITCH answers 403 only from that check, which returns before any API command runs.
+requires: [chat-unauthenticated]
+raw:
+  - id: trunks
+    message: |
+      MESSAGE sip:api+version@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:api+version@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 MESSAGE
+      Content-Type: text/plain
+      Content-Length: {{len}}
+
+      version
+    expect: {status: 403}
+  - id: backend
+    port: 5080
+    message: |
+      MESSAGE sip:api+version@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:api+version@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 MESSAGE
+      Content-Type: text/plain
+      Content-Length: {{len}}
+
+      version
+    expect: {status: 403}

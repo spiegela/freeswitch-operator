@@ -1,7 +1,7 @@
 name: Report card
 
 # After each release (a push to main), run sipbench through Kamailio on kind and against one FreeSWITCH in compose,
-# regenerate sipbench/report-card from both runs, and open a pull request into dev with the result. It also runs
+# regenerate sipbench/report-card from both runs, and open a pull request into main with the result. It also runs
 # from the Actions tab. Opening the pull request needs "Allow GitHub Actions to create and approve pull requests"
 # in the repository's Actions settings.
 on:
@@ -89,7 +89,7 @@ jobs:
       - name: Write the report card
         run: make report-card
 
-      - name: Open a pull request into dev
+      - name: Open a pull request into main
         env:
           GH_TOKEN: ${{ github.token }}
           KIND_OUTCOME: ${{ steps.kind.outcome }}
@@ -109,7 +109,7 @@ jobs:
           git push -q "https://x-access-token:${GH_TOKEN}@${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}.git" \
             "HEAD:refs/heads/${branch}"
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          gh pr create --base dev --head "$branch" \
+          gh pr create --base main --head "$branch" \
             --title "Update the sipbench report card for ${short}" \
             --body "$(printf '%s\n\n%s\n%s\n\n%s\n' \
               "The report card workflow ran sipbench after \`${short}\` reached main ([run](${run_url}))." \
