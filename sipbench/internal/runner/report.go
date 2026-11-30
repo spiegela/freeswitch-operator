@@ -44,6 +44,7 @@ func (r *Report) WriteSummary(w io.Writer) {
 		for _, f := range res.Failures {
 			_, _ = fmt.Fprintf(w, "        - %s\n", f)
 		}
+		writePhases(w, res.Phases)
 	}
 	_, _ = fmt.Fprintf(w, "\n%d passed, %d failed, %d skipped\n", r.Pass, r.Fail, r.Skip)
 }
@@ -111,4 +112,19 @@ func (r *Report) WriteJUnit(w io.Writer) error {
 	}
 	_, err := io.WriteString(w, "\n")
 	return err
+}
+
+// writePhases writes a failover's breakdown: each phase's time from the first, and from the one before.
+func writePhases(w io.Writer, phases []Phase) {
+	if len(phases) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(w, "        failover:")
+	for i, p := range phases {
+		prev := p.At
+		if i > 0 {
+			prev = phases[i-1].At
+		}
+		_, _ = fmt.Fprintf(w, "        %+7.1fs %+6.1fs  %s\n", p.At.Sub(phases[0].At).Seconds(), p.At.Sub(prev).Seconds(), p.Name)
+	}
 }

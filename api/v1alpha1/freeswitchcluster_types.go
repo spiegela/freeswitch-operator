@@ -623,8 +623,19 @@ type FailoverRecord struct {
 	// reason gives the signals or the request behind the failover.
 	// +optional
 	Reason string `json:"reason,omitempty"`
-	// startedAt is when the operator fenced the node and deleted the pod.
+	// signalsSince is, for an automatic failover, when the earliest of the counted signals behind it began: for
+	// NodeLost the node's last lease renewal, for SIPUnreachable the first probe that failed.
+	// +optional
+	SignalsSince *metav1.Time `json:"signalsSince,omitempty"`
+	// failedAt is, for an automatic failover, when the member became Failed: its signals counted for
+	// failAfterSeconds.
+	// +optional
+	FailedAt *metav1.Time `json:"failedAt,omitempty"`
+	// startedAt is when the operator decided to fail the member over and recorded it, before fencing the node.
 	StartedAt metav1.Time `json:"startedAt"`
+	// podDeletedAt is when the operator had fenced the node and deleted the pod.
+	// +optional
+	PodDeletedAt *metav1.Time `json:"podDeletedAt,omitempty"`
 	// completedAt is when the replacement pod became ready, or when the fleet was scaled down past the pod.
 	// +optional
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`

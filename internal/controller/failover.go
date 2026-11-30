@@ -99,6 +99,7 @@ func (r *FreeswitchClusterReconciler) carryOut(ctx context.Context, fsc *sipv1al
 		rec := &sipv1alpha1.FailoverRecord{
 			Pod: t.Name, PodUID: string(t.UID), Node: t.Spec.NodeName, Trigger: d.trigger,
 			Reason: truncate(d.reason, 1024), StartedAt: metav1.NewTime(now),
+			SignalsSince: optionalTime(d.signalsSince), FailedAt: optionalTime(d.failedAt),
 		}
 		switch err := r.persistFailover(ctx, fsc, rec); {
 		case apierrors.IsConflict(err):
@@ -131,6 +132,9 @@ func (r *FreeswitchClusterReconciler) carryOut(ctx context.Context, fsc *sipv1al
 		r.event(fsc, corev1.EventTypeWarning, "FailoverFailed", "Failover", "could not fail over %s (retrying): %v", t.Name, err)
 		d.err = fmt.Errorf("failing over %s: %w", t.Name, err)
 		return 0
+	}
+	if deleted && status.LastFailover != nil && status.LastFailover.PodDeletedAt == nil {
+		status.LastFailover.PodDeletedAt = ptr.To(metav1.NewTime(r.now()))
 	}
 	what := "deleted the pod to start it on another node"
 	if keepCalls {
@@ -431,6 +435,14 @@ func signalList(signals []sipv1alpha1.HealthSignal) string {
 	}
 	slices.Sort(parts)
 	return strings.Join(parts, "; ")
+}
+
+// optionalTime is t, or nil when it is zero.
+func optionalTime(t time.Time) *metav1.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return ptr.To(metav1.NewTime(t))
 }
 
 func truncate(s string, n int) string {

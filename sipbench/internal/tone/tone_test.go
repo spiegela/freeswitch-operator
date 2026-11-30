@@ -110,6 +110,41 @@ func TestDetectorMaxGaps(t *testing.T) {
 	}
 }
 
+// The tone is back, after its longest gap, at the frame that ended it: unless it never came back before the end.
+func TestDetectorBackAfterLongestGap(t *testing.T) {
+	d := NewDetector([]float64{1000})
+	clock := time.Unix(0, 0)
+	d.now = func() time.Time { return clock }
+	g := NewGenerator(1000, 8000)
+	frame := make([]int16, FrameSamples)
+	feed := func(n int) {
+		for range n {
+			g.Frame(frame)
+			d.Feed(frame)
+			clock = clock.Add(20 * time.Millisecond)
+		}
+	}
+	feed(50)
+	clock = clock.Add(300 * time.Millisecond)
+	feed(50)
+	clock = clock.Add(5 * time.Second) // the outage
+	back := clock
+	feed(50)
+	end := clock
+	if got := d.BackAfterLongestGap(end)[1000]; !got.Equal(back) {
+		t.Fatalf("back at %v, want %v", got, back)
+	}
+	if got := d.BackAfterLongestGap(time.Time{})[1000]; !got.Equal(back) {
+		t.Fatalf("with no end: back at %v, want %v", got, back)
+	}
+	if _, ok := d.BackAfterLongestGap(end.Add(time.Minute))[1000]; ok {
+		t.Fatal("a tone silent for its last minute never came back from its longest gap")
+	}
+	if _, ok := d.BackAfterLongestGap(end)[600]; ok {
+		t.Fatal("a tone never heard isn't back")
+	}
+}
+
 func TestDetectorCoverage(t *testing.T) {
 	d := NewDetector([]float64{1000})
 	start := time.Unix(0, 0)

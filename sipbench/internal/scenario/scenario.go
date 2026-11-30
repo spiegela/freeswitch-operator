@@ -241,6 +241,20 @@ type Expect struct {
 	DurationMs *Bounds `yaml:"durationMs,omitempty"`
 	// SIP checks the messages that crossed the runner's socket for this call.
 	SIP []SIPExpect `yaml:"sip,omitempty"`
+	// AudioBack bounds when the call's audio came back, both ways, after the outage a failover recovered it from:
+	// when each tone in tonesHeard, at the caller and at the backend, came back after its longest gap. The scenario
+	// must wait for a failover (waitFailover), and for afterDarkMs take a node dark (blackoutNodeOf); the last of each
+	// counts.
+	AudioBack *AudioBack `yaml:"audioBack,omitempty"`
+}
+
+// AudioBack is Expect.AudioBack's bounds, each in milliseconds; zero means unchecked.
+type AudioBack struct {
+	// AfterFailoverMs bounds the time from the operator starting the failover (its record's startedAt) to the audio
+	// being back.
+	AfterFailoverMs int `yaml:"afterFailoverMs,omitempty"`
+	// AfterDarkMs bounds the time from the node going dark to the audio being back.
+	AfterDarkMs int `yaml:"afterDarkMs,omitempty"`
 }
 
 // MediaAddressFleet as an expected media address means the external address of one of the fleet's pods, as the
@@ -733,6 +747,9 @@ func (s *Scenario) Validate() error {
 	if err := s.validateActions(ids); err != nil {
 		return err
 	}
+	if err := s.validateAudioBack(); err != nil {
+		return err
+	}
 	if s.addressesFromFleet() && !slices.Contains(s.Requires, "fleet") {
 		return fmt.Errorf("scenario %q checks media addresses against the fleet, so it must require fleet", s.Name)
 	}
@@ -749,6 +766,27 @@ func (s *Scenario) Validate() error {
 	if s.Target != nil {
 		if err := script.Validate(s.Target.Steps, true); err != nil {
 			return fmt.Errorf("target: %w", err)
+		}
+	}
+	return nil
+}
+
+// validateAudioBack checks that each call's expect.audioBack has the actions it is timed from.
+func (s *Scenario) validateAudioBack() error {
+	failover := slices.ContainsFunc(s.Actions, func(a Action) bool { return a.WaitFailover != nil })
+	dark := slices.ContainsFunc(s.Actions, func(a Action) bool { return a.BlackoutNodeOf != nil })
+	for _, c := range s.Calls {
+		ab := c.Expect.AudioBack
+		switch {
+		case ab == nil:
+		case ab.AfterFailoverMs < 0 || ab.AfterDarkMs < 0 || ab.AfterFailoverMs+ab.AfterDarkMs == 0:
+			return fmt.Errorf("call %q: expect.audioBack needs afterFailoverMs or afterDarkMs, neither negative", c.ID)
+		case len(c.Expect.TonesHeard) == 0:
+			return fmt.Errorf("call %q: expect.audioBack times the tones in tonesHeard, and there are none", c.ID)
+		case !failover:
+			return fmt.Errorf("call %q: expect.audioBack needs a waitFailover action", c.ID)
+		case ab.AfterDarkMs > 0 && !dark:
+			return fmt.Errorf("call %q: expect.audioBack.afterDarkMs needs a blackoutNodeOf action", c.ID)
 		}
 	}
 	return nil

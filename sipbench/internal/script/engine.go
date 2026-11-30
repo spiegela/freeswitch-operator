@@ -198,6 +198,16 @@ func (e *Engine) MaxGapsMs(end time.Time) map[string]int {
 	return out
 }
 
+// AudioBackAt is, for each tone heard, when it came back after its longest gap, keyed by frequency, for a call that
+// ended at end (see tone.Detector.BackAfterLongestGap).
+func (e *Engine) AudioBackAt(end time.Time) map[string]time.Time {
+	out := map[string]time.Time{}
+	for hz, at := range e.detector.BackAfterLongestGap(end) {
+		out[strconv.FormatFloat(hz, 'f', -1, 64)] = at
+	}
+	return out
+}
+
 // ToneCoverage is, for each tone heard, the share of 20 ms frames between its first and last detection in which
 // it was present (see tone.Detector.Coverage), rounded to three places and keyed by frequency.
 func (e *Engine) ToneCoverage() map[string]float64 {

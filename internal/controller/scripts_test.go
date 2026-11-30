@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -366,6 +367,7 @@ func sofiaStatus(names ...string) string {
 type recoverRun struct {
 	result, log string
 	recovered   bool // whether sofia recover ran
+	times       string
 }
 
 // runRecover runs the recover script with a fake fs_cli. statuses are what `sofia status` prints, one per call,
@@ -415,7 +417,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.result = strings.TrimSpace(string(b))
+	r.result, r.times, _ = strings.Cut(strings.TrimSpace(string(b)), "\n")
 	if b, err := os.ReadFile(logFile); err == nil {
 		r.log = string(b)
 	}
@@ -423,6 +425,8 @@ esac
 	r.recovered = err == nil
 	return r
 }
+
+var recoverTimes = regexp.MustCompile(`^started=\S+ profiles=(\S*) done=\S+$`)
 
 func TestRecoverScript(t *testing.T) {
 	const addr = "203.0.113.10"
@@ -458,6 +462,10 @@ func TestRecoverScript(t *testing.T) {
 			}
 			if want := "freeswitch-operator: recovery: " + r.result + "\n"; r.log != want {
 				t.Errorf("log %q, want %q", r.log, want)
+			}
+			// Each time is in milliseconds (date's %3N, which macOS's date lacks); the profiles' is set once they all ran.
+			if m := recoverTimes.FindStringSubmatch(r.times); m == nil || (tc.recovers && m[1] == "") {
+				t.Errorf("times %q: want started=, profiles= (set when sofia recover ran) and done=", r.times)
 			}
 		})
 	}

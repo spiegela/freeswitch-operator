@@ -29,6 +29,9 @@ func TestRecoveryCollector(t *testing.T) {
 	)
 	for _, tc := range []struct{ line, want string }{
 		{"+OK Recovered 4 call(s)", legsHelp + "freeswitch_recovery_recovered_legs 4\n" + skippedHelp + "freeswitch_recovery_skipped 0\n"},
+		{"skipped: SIP profiles not all running after 120s (missing trunks); calls not recovered\nstarted=1 profiles= done=2",
+			skippedHelp + "freeswitch_recovery_skipped 1\n"},
+		{"+OK Recovered 2 call(s)\nstarted=1 profiles=2 done=3", legsHelp + "freeswitch_recovery_recovered_legs 2\n" + skippedHelp + "freeswitch_recovery_skipped 0\n"},
 		{"No calls to recover.", legsHelp + "freeswitch_recovery_recovered_legs 0\n" + skippedHelp + "freeswitch_recovery_skipped 0\n"},
 		{"skipped: SIP profile trunks is not named for this pod's address (NAME-10-0-0-1); calls not recovered",
 			skippedHelp + "freeswitch_recovery_skipped 1\n"},

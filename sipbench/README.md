@@ -157,6 +157,9 @@ calls:
       tonesHeard: [1000, 1800]
       tonesNotHeard: []
       maxAudioGapMs: 0           # >0: no tone in tonesHeard may go missing longer than this once started
+      audioBack:                 # when audio came back both ways after a failover's outage (the later end's longest gap)
+        afterFailoverMs: 5000    # from the operator starting the failover; needs a waitFailover action
+        afterDarkMs: 15000       # from the node going dark; needs a blackoutNodeOf action
       digits: null               # e.g. "4321"
       endedBy: local             # local: the runner hung up; remote: the edge did
       codec: PCMU
@@ -282,7 +285,12 @@ put back. Every action but `hangup` needs the `fleet` capability, and a scenario
 `requires: [fleet]`; `blackoutNodeOf` also needs `node-blackout`, `crashFreeswitchOf` and `expectRecovered` `call-recovery`, and
 `moveFreeswitchOf` both `spare-node` and `call-recovery`, and `failOverOf` `spare-node`. The runner's access is in
 `k8s/runner-rbac.yaml`.
-Results carry a `timeline` of what each action did and when.
+Results carry a `timeline` of what each action did and when. A scenario that waits for a failover also gets a
+breakdown of it (`phases`, and under the result in the summary): the node going dark, the member's signals beginning,
+it turning Failed, the failover starting and the pod deleted (from the operator's `status.lastFailover`), the
+replacement created, scheduled and started, its recovery on start finding its SIP profiles running and recovering the
+calls, each call's audio coming back at either end, and the replacement turning ready. The operator's and
+Kubernetes' times are to the second; the runner's and the recovery hook's to the millisecond.
 
 `blackoutNodeOf` can't reach a node from the runner's pod, so it runs `sipbench blackout` on the node: a pod placed
 there by `nodeName`, tolerating every taint, on the host network and as root with `NET_ADMIN`, from the image

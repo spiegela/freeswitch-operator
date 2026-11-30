@@ -186,6 +186,8 @@ type Result struct {
 	Impairments []string `json:"impairments,omitempty"`
 	// Metrics is what each metric check saw.
 	Metrics []MetricResult `json:"metrics,omitempty"`
+	// Phases breaks down the scenario's failover, if it waited for one (see failoverPhases).
+	Phases []Phase `json:"phases,omitempty"`
 }
 
 // CallResult is what the runner saw of one call.
@@ -197,9 +199,11 @@ type CallResult struct {
 	Codec           string            `json:"codec,omitempty"`
 	TonesHeard      []float64         `json:"tonesHeard"`
 	AudioGapsMs     map[string]int    `json:"audioGapsMs,omitempty"`
-	Digits          string            `json:"digits"`
-	EndedBy         string            `json:"endedBy,omitempty"`
-	MediaFrames     int64             `json:"mediaFrames"`
+	// AudioBackAt is, per tone heard, when it came back after its longest gap (see tone.Detector.BackAfterLongestGap).
+	AudioBackAt map[string]time.Time `json:"audioBackAt,omitempty"`
+	Digits      string               `json:"digits"`
+	EndedBy     string               `json:"endedBy,omitempty"`
+	MediaFrames int64                `json:"mediaFrames"`
 	// SetupMs is from sending the INVITE to its final response; DurationMs from answer to the call's end.
 	SetupMs    int64 `json:"setupMs,omitempty"`
 	DurationMs int64 `json:"durationMs,omitempty"`
@@ -368,6 +372,8 @@ func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 	time.Sleep(500 * time.Millisecond)
 
 	res.Failures = append(res.Failures, r.checkCalls(ctx, s, results)...)
+	res.Failures = append(res.Failures, tl.audioBackChecks(s.Calls, results)...)
+	res.Phases = tl.failoverPhases(s.Calls, results)
 	// The scenario's own deadline may be near; the metrics backend gets its own minute.
 	mctx, mcancel := context.WithTimeout(context.WithoutCancel(ctx), metricWait+5*time.Second)
 	defer mcancel()
@@ -648,6 +654,7 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	cr.Codec = eng.Codec()
 	cr.TonesHeard = eng.Heard(uas.MinToneFrames)
 	cr.AudioGapsMs = eng.MaxGapsMs(endedAt)
+	cr.AudioBackAt = eng.AudioBackAt(endedAt)
 	cr.Digits = eng.Digits()
 	cr.MediaFrames = eng.FramesReceived()
 	cr.ToneCoverage = eng.ToneCoverage()
