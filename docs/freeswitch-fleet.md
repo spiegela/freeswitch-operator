@@ -268,10 +268,11 @@ A member whose node goes dark is `Failed` once both signals count, plus `failAft
 | The failover starts | 11 to 20 s | 4 to 6 s |
 
 The fence and the delete then take under a second. The rest of a call's silence is the replacement starting on the
-spare: about 5 s for the moved address to be bound there and 5 to 8 s for FreeSWITCH to start and run every SIP
-profile, after which `sofia recover` brings the audio back within a fraction of a second. On kind (sipbench's
-`node-lost-mid-call` and `node-blip-mid-call`, one run each) the audio came back 26 to 31 s after the node went dark
-with the default settings, and 11 to 17 s after with the fast ones, the failover starting 5 s after.
+spare: 1 to 3 s for the moved address to be bound there (the address pool confirms a binding with its provider
+1 s after making it) and 4 to 8 s for FreeSWITCH to start and run every SIP profile, after which `sofia recover`
+brings the audio back within a fraction of a second. On kind (sipbench's `node-lost-mid-call` and
+`node-blip-mid-call`) the audio came back 26 to 31 s after the node went dark with the default settings, and 10 to
+17 s after with the fast ones (five runs), the failover starting 4 to 5 s after.
 
 What the fast settings cost:
 

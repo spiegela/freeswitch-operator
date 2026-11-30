@@ -95,7 +95,7 @@ The planner's rules, the same for every provider:
   (`wait-for-address`, in the FreeSWITCH image) that waits for the downward-API file, which the kubelet fills in
   within seconds of the annotation (checked on kind). A fleet with `required: false` or no external address gets no
   such container.
-- The pool rereads its provider 5 s after binding or unbinding, every 5 s while the provider can't yet use an
+- The pool rereads its provider 1 s after binding or unbinding, every 5 s while the provider can't yet use an
   address it has bound for pods (MetalLB yet to assign it to the pool's Service, which can take longer than 5 s
   when the Service was just recreated), and every 5 minutes otherwise, to see changes made outside the operator. Deleting a pool leaves its addresses where they are, since they may be carrying calls.
 
@@ -153,7 +153,7 @@ Kamailio dispatches to it there, and peers only ever signal through Kamailio.
   False) names anywhere in its status, so a provider outage never takes an address off a node while other pools'
   moved addresses still leave. Deleting a pool does take its bind addresses off the nodes' interfaces: delete one
   only when no fleet uses it.
-- **A just-bound address** waits for the pool's next read (5 s) to confirm it, and to learn its bind address, before
+- **A just-bound address** waits for the pool's next read (1 s) to confirm it, and to learn its bind address, before
   the node's pods are given it: its status shows a message until then.
 
 **Fencing: what unbinding guarantees.** `Authoritative` means one API call takes the address off a node whether or
