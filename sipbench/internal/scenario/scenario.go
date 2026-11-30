@@ -14,6 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/spiegela/freeswitch-operator/sipbench/internal/mock"
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/netem"
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/script"
 )
@@ -78,10 +79,16 @@ type Backend struct {
 	Routes map[string]Route `yaml:"routes"`
 }
 
-// Route is a mock backend route.
-type Route struct {
-	Steps []script.Step `yaml:"steps" json:"steps"`
-}
+// Route is a mock backend route: a script, and optionally how the route behaves as a peer.
+type Route = mock.Route
+
+// At values: where a call or raw message is sent.
+const (
+	AtEdge = "edge"
+	// AtMock sends it straight to the mock backend, with no edge between: the scenario checks the mock itself,
+	// such as a peer mock's behaviour. The scenario must require mock.
+	AtMock = "mock"
+)
 
 // Target configures the runner's transfer target.
 type Target struct {
@@ -99,6 +106,10 @@ type Call struct {
 	ID string `yaml:"id"`
 	// To is the user dialled at the edge.
 	To string `yaml:"to"`
+	// At is where the call is placed: edge (default) or mock (AtMock).
+	At string `yaml:"at,omitempty"`
+	// Auth answers a 401 or 407 with digest credentials.
+	Auth *Auth `yaml:"auth,omitempty"`
 	// From is the calling user. Default "sipbench".
 	From string `yaml:"from,omitempty"`
 	// StartMs delays this call from the start of the scenario, so calls can overlap; with StartAfter, from the
@@ -125,6 +136,12 @@ type Call struct {
 
 	// Group is the id of the call this one repeats (Repeat), or "".
 	Group string `yaml:"-"`
+}
+
+// Auth is the credentials a call answers a digest challenge with.
+type Auth struct {
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
 }
 
 // Repeat is how often a call is placed.
@@ -260,7 +277,9 @@ type EndExpect struct {
 	Digits        *string `yaml:"digits,omitempty"`
 	Codec         string  `yaml:"codec,omitempty"`
 	Answered      *bool   `yaml:"answered,omitempty"`
-	EndedBy       string  `yaml:"endedBy,omitempty"`
+	// Challenged is how many digest challenges this end sent the call before it got through (a peer mock's).
+	Challenged *int   `yaml:"challenged,omitempty"`
+	EndedBy    string `yaml:"endedBy,omitempty"`
 	// ReferAccepted checks the REFER this end sent was accepted (202).
 	ReferAccepted *bool `yaml:"referAccepted,omitempty"`
 	// OtherNodeThan names another call: this end must have received this call from a different edge node (INVITE
@@ -318,10 +337,13 @@ type Raw struct {
 	ID string `yaml:"id"`
 	// Transport is udp (default) or tcp.
 	Transport string `yaml:"transport,omitempty"`
+	// At is where the message is sent: edge (default) or mock (AtMock); {{edge}} is then the mock's address.
+	At string `yaml:"at,omitempty"`
 	// Message is the message as sent, after placeholders are filled in: {{edge}} (the edge's host:port as the
 	// runner reaches it), {{local}} / {{localHost}} / {{localPort}} (the runner's end of the connection),
 	// {{transport}} (UDP or TCP, for Via), {{branch}} (a fresh z9hG4bK branch), {{callId}}, {{tag}}, {{bench}}
-	// (an X-Sipbench-Call value, so the mock files the call under this exchange) and {{len}} (the body's length).
+	// (an X-Sipbench-Call value, so the mock files the call under this exchange), {{target}} (the runner's transfer
+	// target, at {{localHost}}) and {{len}} (the body's length).
 	// Line ends become CRLF unless keepLineEnds is set.
 	Message      string `yaml:"message"`
 	KeepLineEnds bool   `yaml:"keepLineEnds,omitempty"`
@@ -738,13 +760,13 @@ func (s *Scenario) Validate() error {
 	}
 	if s.Backend != nil {
 		for name, r := range s.Backend.Routes {
-			if len(r.Steps) == 0 {
-				return fmt.Errorf("backend route %q has no steps", name)
-			}
-			if err := script.Validate(r.Steps, true); err != nil {
+			if err := r.Validate(); err != nil {
 				return fmt.Errorf("backend route %q: %w", name, err)
 			}
 		}
+	}
+	if err := s.validateAt(); err != nil {
+		return err
 	}
 	if s.Target != nil {
 		if err := script.Validate(s.Target.Steps, true); err != nil {
@@ -896,6 +918,29 @@ func (s *Scenario) validateMetrics() error {
 		}
 		if m.Increase <= 0 {
 			return fmt.Errorf("metrics %d: increase must be above 0", i+1)
+		}
+	}
+	return nil
+}
+
+// validateAt checks where each call and raw message goes.
+func (s *Scenario) validateAt() error {
+	ats := map[string]string{}
+	for _, c := range s.Calls {
+		ats["call "+c.ID] = c.At
+	}
+	for _, x := range s.Raw {
+		ats["raw "+x.ID] = x.At
+	}
+	for what, at := range ats {
+		switch at {
+		case "", AtEdge:
+		case AtMock:
+			if !slices.Contains(s.Requires, "mock") {
+				return fmt.Errorf("%s: at: mock needs requires: [mock]", what)
+			}
+		default:
+			return fmt.Errorf("%s: at must be %s or %s", what, AtEdge, AtMock)
 		}
 	}
 	return nil

@@ -66,6 +66,9 @@ type Config struct {
 	// MockURL is the mock backend's control API, e.g. http://mockbackend:8080. Empty when the backend isn't
 	// the mock, in which case backend checks are skipped.
 	MockURL string
+	// MockSIP is the mock backend's SIP address, host:port, for calls and messages sent straight to it (at: mock).
+	// Default: MockURL's host, port 5060.
+	MockSIP string
 	// LKAgentURL is the stand-in LiveKit agent's API (cmd/lkagent), e.g. http://lkagent.livekit:8080; with it, add
 	// scenario.LiveKitCapability to Caps. Empty: no scenario checks what LiveKit saw.
 	LKAgentURL string
@@ -113,6 +116,9 @@ func New(cfg Config) *Runner {
 	log := cfg.Log
 	if log == nil {
 		log = slog.Default()
+	}
+	if u, err := url.Parse(cfg.MockURL); cfg.MockSIP == "" && cfg.MockURL != "" && err == nil {
+		cfg.MockSIP = net.JoinHostPort(u.Hostname(), "5060")
 	}
 	return &Runner{
 		cfg:    cfg,
@@ -469,9 +475,9 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	}
 	codecs = append(codecs, media.CodecTelephoneEvent8000)
 
-	host, portS, err := net.SplitHostPort(r.cfg.Edge)
+	host, portS, err := net.SplitHostPort(r.dest(c.At))
 	if err != nil {
-		cr.Error = "edge address: " + err.Error()
+		cr.Error = "address: " + err.Error()
 		return cr
 	}
 	port, _ := strconv.Atoi(portS)
@@ -508,6 +514,9 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	defer func() { _ = d.Close() }()
 
 	opts := diago.InviteClientOptions{Headers: []sip.Header{sip.NewHeader(uas.BenchCallHeader, bench)}}
+	if c.Auth != nil {
+		opts.Username, opts.Password = c.Auth.Username, c.Auth.Password
+	}
 	names := make([]string, 0, len(c.Headers))
 	for k := range c.Headers {
 		names = append(names, k)
@@ -751,6 +760,14 @@ func (p pinned) Request(ctx context.Context, req *sip.Request) (sip.ClientTransa
 		return nil, p.inner.WriteRequest(req, built)
 	}
 	return p.inner.TransactionRequest(ctx, req, built)
+}
+
+// dest is where a call or raw message with this at goes: the edge, or the mock's SIP address.
+func (r *Runner) dest(at string) string {
+	if at == scenario.AtMock {
+		return r.cfg.MockSIP
+	}
+	return r.cfg.Edge
 }
 
 // options sends OPTIONS to the edge and returns the response code.

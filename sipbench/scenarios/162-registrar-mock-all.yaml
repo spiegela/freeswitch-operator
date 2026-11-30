@@ -1,0 +1,61 @@
+name: registrar-mock-all
+area: peers
+description: >
+  The registrar mock that keeps every contact, called straight (no edge): a number registered from two contacts
+  keeps both, and a call to it tries each in the order they registered until one answers. The first contact (a
+  port nobody answers on) rings out after 2 s; the second (the runner's transfer target) takes the call. Kamailio
+  registering from several pods is tested against it.
+requires: [mock]
+backend:
+  routes:
+    "+15555550123":
+      registrar: {mode: all, ringMs: 2000}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+raw:
+  - id: register-first
+    at: mock
+    message: |
+      REGISTER sip:{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:+15555550123@{{edge}}>;tag={{tag}}
+      To: <sip:+15555550123@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 REGISTER
+      Contact: <sip:nobody@{{localHost}}:9>
+      Expires: 60
+      X-Sipbench-Call: {{bench}}
+      Content-Length: 0
+    expect:
+      status: 200
+      headers: {Contact: "nobody"}
+  - id: register-second
+    at: mock
+    message: |
+      REGISTER sip:{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:+15555550123@{{edge}}>;tag={{tag}}
+      To: <sip:+15555550123@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 REGISTER
+      Contact: <sip:target@{{target}}>
+      Expires: 60
+      X-Sipbench-Call: {{bench}}
+      Content-Length: 0
+    expect:
+      status: 200
+      headers: {Contact: "nobody"}
+calls:
+  - id: a
+    at: mock
+    to: "+15555550123"
+    steps:
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      tonesHeard: [1000]
+      target: {answered: true}

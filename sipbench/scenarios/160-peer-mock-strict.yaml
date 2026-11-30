@@ -1,0 +1,93 @@
+name: peer-mock-strict
+area: peers
+description: >
+  The strict peer mock, called straight (no edge): like many carriers, it takes a call only to its termination
+  hostname, carrier.test, and only to an E.164 number. Anything else is refused: 404 for another host, 484 for a
+  number without its + and country code. The edge's per-peer rewrites are tested against it.
+requires: [mock]
+backend:
+  routes:
+    "*":
+      require: {host: carrier.test, e164: true}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+raw:
+  - id: e164-at-its-host
+    at: mock
+    message: |
+      INVITE sip:+15555550100@carrier.test SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:+15555550100@carrier.test>
+      Call-ID: {{callId}}
+      CSeq: 1 INVITE
+      Contact: <sip:sipbench@{{local}}>
+      X-Sipbench-Call: {{bench}}
+      Content-Type: application/sdp
+      Content-Length: {{len}}
+
+      v=0
+      o=sipbench 1 1 IN IP4 {{localHost}}
+      s=-
+      c=IN IP4 {{localHost}}
+      t=0 0
+      m=audio 40000 RTP/AVP 0 101
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+    expect:
+      status: 200
+      backend: {answered: true}
+  - id: another-host
+    at: mock
+    message: |
+      INVITE sip:+15555550100@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:+15555550100@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 INVITE
+      Contact: <sip:sipbench@{{local}}>
+      X-Sipbench-Call: {{bench}}
+      Content-Type: application/sdp
+      Content-Length: {{len}}
+
+      v=0
+      o=sipbench 1 1 IN IP4 {{localHost}}
+      s=-
+      c=IN IP4 {{localHost}}
+      t=0 0
+      m=audio 40000 RTP/AVP 0 101
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+    expect:
+      status: 404
+      backend: {answered: false}
+  - id: national-number
+    at: mock
+    message: |
+      INVITE sip:5555550100@carrier.test SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:5555550100@carrier.test>
+      Call-ID: {{callId}}
+      CSeq: 1 INVITE
+      Contact: <sip:sipbench@{{local}}>
+      X-Sipbench-Call: {{bench}}
+      Content-Type: application/sdp
+      Content-Length: {{len}}
+
+      v=0
+      o=sipbench 1 1 IN IP4 {{localHost}}
+      s=-
+      c=IN IP4 {{localHost}}
+      t=0 0
+      m=audio 40000 RTP/AVP 0 101
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+    expect:
+      status: 484
+      backend: {answered: false}

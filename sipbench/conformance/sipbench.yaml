@@ -312,3 +312,37 @@ cases:
       Kamailio now refuses the one request found that every node discarded (a malformed From display name), and no
       other found does the same, so nothing reaches this path from outside. Needs a stand-in node that stays silent on
       a marked request. Checked by hand when the change went in (both outcomes, and both causes counted).
+
+  - id: sb-peer-mock-strict
+    ref: peer-mock-strict
+    title: The strict peer mock takes only E.164 numbers at its termination host
+    area: call-setup
+    component: bench
+    expect: >
+      Called straight, the mock answers an E.164 number at carrier.test, and refuses another host (404) and a number
+      without its + and country code (484). The edge's per-peer rewrites are tested against it.
+    status: covered
+    scenarios: [peer-mock-strict]
+
+  - id: sb-peer-mock-challenge
+    ref: peer-mock-challenge
+    title: The challenging peer mock asks for digest credentials on every request
+    area: security
+    component: bench
+    expect: >
+      Called straight, the mock challenges every call with 401 or 407, and every registration with 401. A call with
+      the right credentials gets through after one challenge; one without them, or with the wrong password, doesn't.
+    status: covered
+    scenarios: [peer-mock-challenge]
+
+  - id: sb-registrar-mocks
+    ref: registrar-mock-all
+    title: The registrar mocks keep every contact, only the latest, or only the first
+    area: registration
+    component: bench
+    expect: >
+      Called straight, each registrar keeps a number's contacts as its mode says and sends a call to the number on
+      to them: all tries each in the order they registered until one answers, latest keeps only the newest, single
+      refuses a second contact (403) while the first is registered.
+    status: covered
+    scenarios: [registrar-mock-all, registrar-mock-latest, registrar-mock-single]
