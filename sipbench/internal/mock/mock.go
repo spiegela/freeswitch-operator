@@ -204,12 +204,13 @@ func (s *Server) HandleCall(d *diago.DialogServerSession) {
 	callID := d.InviteRequest.CallID().Value()
 	if ch := route.Challenge; ch != nil {
 		if !ch.authorized(d.InviteRequest) {
-			// No record: the call is the INVITE that comes back with credentials.
-			code, reason, h := ch.ask()
-			_ = d.Respond(code, reason, nil, h)
+			// No record: the call is the INVITE that comes back with credentials. Counted before answering, or
+			// the retry can arrive first.
 			s.mu.Lock()
 			s.challenged[callID]++
 			s.mu.Unlock()
+			code, reason, h := ch.ask()
+			_ = d.Respond(code, reason, nil, h)
 			return
 		}
 	}
