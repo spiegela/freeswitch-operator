@@ -36,6 +36,9 @@ calls:
       # with kind's fast detection), the pod's start there and the wait for its profiles (about 11 to 17 s in all on
       # kind). A call whose audio never came back would be silent on to its hangup, 45 s after the recovery.
       maxAudioGapMs: 45000
+      # Audio back both ways within what kind's fast detection and a cold start on the spare give (10 to 17 s after
+      # dark, 6 to 12 s after the failover started, over five runs), with room for a slower runner.
+      audioBack: {afterFailoverMs: 15000, afterDarkMs: 20000}
       endedBy: local
       backend:
         answered: true
