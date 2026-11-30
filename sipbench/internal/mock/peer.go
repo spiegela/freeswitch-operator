@@ -230,7 +230,7 @@ func register(mode string, cur, adds []binding, removeAll bool, now time.Time) (
 		case i >= 0:
 			next[i].expires = a.expires
 		case mode == RegistrarLatest:
-			next = []binding{a}
+			next = append(next[:0], a)
 		case mode == RegistrarSingle && len(next) > 0:
 			return cur, true
 		default:
