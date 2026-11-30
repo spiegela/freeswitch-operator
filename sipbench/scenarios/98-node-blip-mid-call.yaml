@@ -31,6 +31,9 @@ calls:
       tonesHeard: [1000]
       # Silent from the node going dark until the call is recovered on the spare, as in node-lost-mid-call.
       maxAudioGapMs: 45000
+      # Audio back both ways within what kind's fast detection and a cold start on the spare give (10 to 17 s after
+      # dark, 6 to 12 s after the failover started, over five runs), with room for a slower runner.
+      audioBack: {afterFailoverMs: 15000, afterDarkMs: 20000}
       endedBy: local
       backend:
         answered: true
