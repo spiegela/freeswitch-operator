@@ -75,12 +75,14 @@ type SIPProbeResults interface {
 
 // healthInput is everything a fleet's health verdict is decided from.
 type healthInput struct {
-	pods   []corev1.Pod
-	nodes  map[string]*corev1.Node // by name; a pod's node missing from it is gone
-	sip    SIPProbeResults         // nil: no SIP signal
-	leases NodeLeaseResults        // nil: nodes are lost only by their Ready condition
-	cfg    failoverSettings
-	now    time.Time
+	pods  []corev1.Pod
+	nodes map[string]*corev1.Node // by name; a pod's node missing from it is gone
+	sip   SIPProbeResults         // nil: no probe signal
+	// probeSignal is the signal the prober's results stand for; empty means SIPUnreachable.
+	probeSignal sipv1alpha1.HealthSignalType
+	leases      NodeLeaseResults // nil: nodes are lost only by their Ready condition
+	cfg         failoverSettings
+	now         time.Time
 }
 
 // signal is one failing view of a member, as evaluated.
@@ -110,7 +112,8 @@ type verdict struct {
 //   - NotReady: a pod that has been ready (FirstReadyAnnotation), isn't terminating, and runs on a node that isn't
 //     lost, has been unready for notReadySeconds. It doesn't count while the node is lost: the node's loss is what
 //     makes it unready, so it would be the same signal twice.
-//   - SIPUnreachable: the prober's last failureThreshold probes went unanswered.
+//   - SIPUnreachable (RPCUnreachable for Kamailio, probeSignal): the prober's last failureThreshold probes went
+//     unanswered.
 //
 // A signal failing for every member that has been ready, when there are two or more of them, doesn't count: more
 // likely the observer (the operator's network, the control plane) than every member at once, and failing them all
@@ -139,7 +142,8 @@ func evaluateHealth(in healthInput) []verdict {
 		}
 		if in.sip != nil {
 			if r, ok := in.sip.Result(p.UID); ok && r.Failing {
-				v.signals = append(v.signals, signal{typ: sipv1alpha1.SignalSIPUnreachable, since: r.Since, counts: r.Since, message: r.Message})
+				typ := cmp.Or(in.probeSignal, sipv1alpha1.SignalSIPUnreachable)
+				v.signals = append(v.signals, signal{typ: typ, since: r.Since, counts: r.Since, message: r.Message})
 			}
 		}
 		out = append(out, v)
@@ -154,7 +158,7 @@ func evaluateHealth(in healthInput) []verdict {
 	}
 	discounted := map[sipv1alpha1.HealthSignalType]bool{}
 	if len(observed) >= 2 {
-		for _, typ := range []sipv1alpha1.HealthSignalType{sipv1alpha1.SignalNodeLost, sipv1alpha1.SignalNotReady, sipv1alpha1.SignalSIPUnreachable} {
+		for _, typ := range []sipv1alpha1.HealthSignalType{sipv1alpha1.SignalNodeLost, sipv1alpha1.SignalNotReady, sipv1alpha1.SignalSIPUnreachable, sipv1alpha1.SignalRPCUnreachable} {
 			discounted[typ] = !slices.ContainsFunc(observed, func(v *verdict) bool { return !v.has(typ) })
 		}
 	}

@@ -175,14 +175,19 @@ func main() {
 		os.Exit(1)
 	}
 
-	// The SIP prober sends OPTIONS to every FreeSWITCH member for the fleets' health verdicts; on the leader only.
-	prober := &controller.SIPProber{Client: mgr.GetClient(), Events: make(chan event.GenericEvent, 128)}
+	// The SIP prober sends OPTIONS to every FreeSWITCH member, and an HTTP request to every Kamailio pod's JSON-RPC
+	// port, for the fleets' health verdicts; on the leader only.
+	prober := &controller.SIPProber{
+		Client:         mgr.GetClient(),
+		Events:         make(chan event.GenericEvent, 128),
+		KamailioEvents: make(chan event.GenericEvent, 128),
+	}
 	if err := mgr.Add(prober); err != nil {
 		setupLog.Error(err, "Failed to add the SIP prober")
 		os.Exit(1)
 	}
 	// NodeLeases follows the kubelets' leases, to find a lost node sooner than the control plane marks it NotReady.
-	leases := &controller.NodeLeases{Client: mgr.GetClient(), Events: prober.Events}
+	leases := &controller.NodeLeases{Client: mgr.GetClient(), Events: prober.Events, KamailioEvents: prober.KamailioEvents}
 	if err := mgr.Add(leases); err != nil {
 		setupLog.Error(err, "Failed to add the node lease watch")
 		os.Exit(1)
@@ -202,8 +207,12 @@ func main() {
 	}
 	if err := (&controller.KamailioClusterReconciler{
 		Client:      mgr.GetClient(),
+		APIReader:   mgr.GetAPIReader(),
 		Scheme:      mgr.GetScheme(),
 		NewNotifier: controller.NewJSONRPCNotifier,
+		Probes:      prober,
+		ProbeEvents: prober.KamailioEvents,
+		NodeLeases:  leases,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "kamailiocluster")
 		os.Exit(1)

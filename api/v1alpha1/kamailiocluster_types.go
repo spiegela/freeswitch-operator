@@ -163,6 +163,11 @@ type KamailioClusterSpec struct {
 	// +optional
 	Drain KamailioDrainSpec `json:"drain,omitzero"`
 
+	// failover configures how the operator watches each Kamailio pod's health and what it does about one that has
+	// failed. Unset, it reports health only.
+	// +optional
+	Failover *KamailioFailoverSpec `json:"failover,omitempty"`
+
 	// dispatch lists the FreeSWITCH fleets new calls go to, in priority order: a call goes to the first fleet
 	// with an active node, and fails over to the next. Changing this list rolls the Kamailio pods; changes in
 	// each fleet's membership reach them live.
@@ -198,6 +203,49 @@ type KamailioClusterSpec struct {
 	// +kubebuilder:default=75
 	// +optional
 	ReloadDelaySeconds int32 `json:"reloadDelaySeconds,omitempty"`
+}
+
+// KamailioFailoverSpec configures a Kamailio fleet's failover, as FreeswitchCluster's spec.failover does a
+// FreeSWITCH fleet's. Three independent signals feed the verdict: the node (its kubelet's lease, and the control
+// plane's view of it), the pod's readiness, and the operator's probes of Kamailio's JSON-RPC port (any HTTP answer,
+// a 401 included, shows Kamailio alive and reachable; SIP probes would be dropped as untrusted). Only pods that
+// have been ready are probed, so a standby waiting for an address isn't Suspect. Failing over a pod fences its node,
+// so pools take their addresses off it (a standby takes the address over), and deletes the pod at once.
+type KamailioFailoverSpec struct {
+	// mode is Detect (report health; fail over only pods a person annotates sip.instruments.com/fail-over) or
+	// Automatic (also fail over a pod found Failed, one at a time, and only one that has been ready).
+	// +kubebuilder:default=Detect
+	// +optional
+	Mode FailoverMode `json:"mode,omitempty"`
+	// signalsRequired is how many independent signals must fail together before a pod is Failed. With 2, a node
+	// whose kubelet is lost but whose Kamailio still answers stays Suspect. The readiness signal doesn't count while
+	// the node is lost, so 2 is the most there can be.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2
+	// +kubebuilder:default=2
+	// +optional
+	SignalsRequired int32 `json:"signalsRequired,omitempty"`
+	// failAfterSeconds is how long that many signals must keep failing before the pod is Failed.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=3600
+	// +kubebuilder:default=5
+	// +optional
+	FailAfterSeconds *int32 `json:"failAfterSeconds,omitempty"`
+	// notReadySeconds is how long a pod that has been ready must stay unready before readiness counts as a failing
+	// signal.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=3600
+	// +kubebuilder:default=20
+	// +optional
+	NotReadySeconds *int32 `json:"notReadySeconds,omitempty"`
+}
+
+// KamailioMember is one Kamailio pod, with the operator's verdict on its health.
+type KamailioMember struct {
+	Member `json:",inline"`
+	// health is the operator's verdict on the pod, from its signals.
+	// +optional
+	Health *MemberHealth `json:"health,omitempty"`
 }
 
 // DispatchSet is one fleet in the combined dispatcher list.
@@ -240,7 +288,13 @@ type KamailioClusterStatus struct {
 	// +listType=map
 	// +listMapKey=pod
 	// +optional
-	Members []Member `json:"members,omitempty"`
+	Members []KamailioMember `json:"members,omitempty"`
+
+	// lastFailover is the fleet's latest failover. Another automatic failover waits until a pod has become ready
+	// since it started (a standby that took the address over, or the replacement), so a failover with nowhere to go
+	// doesn't fence node after node.
+	// +optional
+	LastFailover *FailoverRecord `json:"lastFailover,omitempty"`
 
 	// sets in the combined dispatcher list, in priority order.
 	// +optional
@@ -259,8 +313,9 @@ type KamailioClusterStatus struct {
 	DispatcherUpdatedAt *metav1.Time `json:"dispatcherUpdatedAt,omitempty"`
 
 	// conditions: Ready (every member ready and current), Available (at least one member takes calls),
-	// Progressing (a rolling update is under way), Degraded (fewer ready members than replicas) and SetConflict
-	// (a fleet in dispatch is left out: missing, without spec.dispatcher, or sharing another's setID).
+	// Progressing (a rolling update is under way), Degraded (fewer ready members than replicas), SetConflict
+	// (a fleet in dispatch is left out: missing, without spec.dispatcher, or sharing another's setID) and
+	// MembersHealthy (no pod Suspect or Failed, and no failover waiting for a pod to take over).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

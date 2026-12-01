@@ -179,8 +179,8 @@ groups:
         annotations:
           summary: "{{ $labels.pod }} of {{ $labels.namespace }}/{{ $labels.name }} has been Suspect for 2 minutes"
           description: >
-            A health signal is failing (freeswitch_operator_member_signal says which: NodeLost, NotReady or
-            SIPUnreachable), but not enough of them to call it Failed. The member's status.members[].health has the
+            A health signal is failing (freeswitch_operator_member_signal says which: NodeLost, NotReady, or
+            SIPUnreachable (RPCUnreachable for Kamailio)), but not enough of them to call it Failed. The member's status.members[].health has the
             detail.
 
       - alert: FreeswitchMemberFailedNotFailedOver
@@ -236,7 +236,7 @@ groups:
           description: >
             A signal failing everywhere at once is taken to be the observer's problem and doesn't count, so failover
             can't use it. For SIPUnreachable, the operator's pods probably can't reach the edge nodes' SIP port (a
-            security group or network policy); for NodeLost, the control plane can't hear from any edge node.
+            security group or network policy), and for RPCUnreachable Kamailio's JSON-RPC port; for NodeLost, the control plane can't hear from any edge node.
 
       - alert: FreeswitchOperatorDown
         expr: absent(up{job="freeswitch-operator"} == 1)

@@ -50,6 +50,8 @@ type NodeLeases struct {
 	// Events receives a fleet (a FreeswitchCluster with only its name and namespace) with a pod on a node whose lease
 	// lapsed or came back.
 	Events chan event.GenericEvent
+	// KamailioEvents receives a Kamailio fleet so, as Events does a FreeSWITCH one.
+	KamailioEvents chan event.GenericEvent
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 
@@ -145,9 +147,9 @@ func (l *NodeLeases) observe(leases []coordinationv1.Lease, now time.Time) []str
 	return changed
 }
 
-// sendFleetsOn sends on Events each fleet with a pod on node.
+// sendFleetsOn sends on Events (or KamailioEvents) each fleet with a pod on node.
 func (l *NodeLeases) sendFleetsOn(ctx context.Context, node string) {
-	if l.Events == nil {
+	if l.Events == nil && l.KamailioEvents == nil {
 		return
 	}
 	var pods corev1.PodList
@@ -158,16 +160,16 @@ func (l *NodeLeases) sendFleetsOn(ctx context.Context, node string) {
 	seen := map[fleetRef]bool{}
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		name := p.Labels[sipv1alpha1.ClusterLabel]
-		ref := fleetRef{kind: kindFreeswitch, namespace: p.Namespace, name: name}
-		if name == "" || seen[ref] {
+		ref := fleetRef{kind: kindFreeswitch, namespace: p.Namespace, name: p.Labels[sipv1alpha1.ClusterLabel]}
+		if name := p.Labels[sipv1alpha1.KamailioClusterLabel]; name != "" {
+			ref = fleetRef{kind: kindKamailio, namespace: p.Namespace, name: name}
+		}
+		if ref.name == "" || seen[ref] {
 			continue
 		}
 		seen[ref] = true
-		ev := event.GenericEvent{Object: &sipv1alpha1.FreeswitchCluster{ObjectMeta: metav1.ObjectMeta{Namespace: p.Namespace, Name: name}}}
-		select {
-		case l.Events <- ev:
-		case <-ctx.Done():
+		sendFleet(ctx, l.Events, l.KamailioEvents, ref)
+		if ctx.Err() != nil {
 			return
 		}
 	}

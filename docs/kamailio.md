@@ -33,11 +33,11 @@ one while the pod has none. So a Kamailio restarting in place is found where it 
 requests retransmit until it answers, rather than failing at once on a name that doesn't resolve; and a replacement
 on another node is found as soon as it has its address. A call FreeSWITCH recovers on a spare after Kamailio's node
 is lost (both on one node, as on a one-node cluster) sends its re-INVITE and BYE to the name, which reaches
-Kamailio's replacement once there is one: a StatefulSet replaces a pod on a lost node only once that pod is deleted
-(by hand, or by whatever fences the node), and until then the name keeps the lost node's address. Without a bind
-address Kamailio has one listener and advertises its public address on both sides: a pool's address moves with the
-pod. The start script finds the cluster domain in the pod's DNS search list, and falls back to the address if it
-can't.
+Kamailio's replacement once there is one: a StatefulSet replaces a pod on a lost node only once that pod is deleted,
+which the operator does as soon as the node is [fenced](#on-a-fenced-node), and until then the name keeps the lost
+node's address. Without a bind address Kamailio has one listener and advertises its public address on both sides: a
+pool's address moves with the pod. The start script finds the cluster domain in the pod's DNS search list, and falls
+back to the address if it can't.
 
 Kamailio takes its route name as its own whether or not it advertises it (an `alias`), so calls set up through the
 name keep routing through the pod after a restart that came up without a bind address. A Kamailio from before this
@@ -119,6 +119,48 @@ another Kamailio) while FreeSWITCH's own requests and in-dialog requests still p
 shows no open transactions. Calls already up hold no transaction: their in-dialog requests follow the node's
 address to the replacement pod. The dispatcher's own probes count as transactions, so with dead destinations a drain
 can run to its limit.
+
+## On a fenced node
+
+A fenced node (the `sip.instruments.com/fenced` label, put there by a failover of either fleet or by hand) counts as
+failed, and its pool takes its addresses off it. So the operator deletes a Kamailio pod there at once, with no drain,
+and the StatefulSet starts the replacement on another node. Kamailio pods never schedule onto a fenced node.
+
+That also gives an active and a standby on one address. Run more replicas than the pool has addresses, with
+`externalAddress.required` (the default): the pod with no address waits to start Kamailio, and when the active's node
+is fenced the pool moves the address to it, as long as the pool may take addresses off a fenced node (`Authoritative`
+fencing, or `allowAdvisoryFencing`: see [address pools](address-pools.md)). The standby then starts Kamailio.
+
+## Health and failover
+
+The operator decides each Kamailio pod's health as it does a FreeSWITCH member's
+([health and failover](freeswitch-fleet.md#health-and-failover)), from the same `NodeLost` and `NotReady` signals and
+one of its own in place of `SIPUnreachable`:
+
+| Signal | Fails when |
+| --- | --- |
+| `RPCUnreachable` | 3 HTTP requests in a row to the pod's JSON-RPC port, one every 2 s, get no answer within 2 s |
+
+Any HTTP answer counts: without the pod's token Kamailio answers `401`, which shows it running and reachable. A SIP
+probe wouldn't do here, since with `spec.trustedPeers` Kamailio drops the operator's requests unanswered. Only pods
+that have been ready are probed, so a standby waiting for an address is Healthy, not Suspect.
+
+```yaml
+spec:
+  failover:
+    mode: Automatic        # Detect (the default) reports health and fails over only an annotated pod
+    signalsRequired: 2     # 1 or 2
+    failAfterSeconds: 5
+    notReadySeconds: 20
+```
+
+Failing a pod over records it in `status.lastFailover`, fences its node, so the pool moves the address (to the
+standby, if there is one), and deletes the pod at once. Each member's verdict is in `status.members[].health`, and
+the `MembersHealthy` condition sums them up. As for FreeSWITCH, `sip.instruments.com/fail-over=true` on a pod fails it
+over whatever the mode, automatic failovers go one at a time, and the operator never unfences. A failover is done
+once a pod other than the failed one has become ready since it started (the standby, or a replacement on a spare
+node); until then another automatic failover waits, so one with nowhere to go doesn't fence node after node. The
+alerts on member health and failover cover Kamailio fleets too (their `kind` label says which).
 
 ## One Kamailio fleet by default
 
