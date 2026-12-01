@@ -14,7 +14,9 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
 | --- | --- |
 | Recognise the peer by its source address | `permissions` address table: address to peer tag |
 | Several signaling addresses for one peer, each with its own health checks (some peers want none) | A dispatcher set per peer; the operator marks which destinations to probe (below) |
-| A fixed Request-URI host (its termination hostname); numbers in E.164 | Per-peer rewrite rules (`dialplan` module) |
+| Its own hosts (From, Request-URI, To) and number format each way; names passed as they are | Per-peer rewrite rules (`dialplan` module) |
+| Recognised among tenants of a shared platform (by a header, the called number, or its login) | `permissions` plus a per-peer check |
+| Logging in to us, or registering to us | `auth` with credentials from a Secret, `registrar` (#79) |
 | A digest challenge the edge answers itself, rather than passing it back to the caller | `uac_auth()` with the peer's credentials, from a Secret |
 | REFER handled at the edge, or passed on to the peer | Per-peer flag, sent to FreeSWITCH in a header (below) |
 | Reached on the inside network (a VPN), with no NAT | [Inside network](#peers-on-the-inside-network) |
