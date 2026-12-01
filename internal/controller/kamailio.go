@@ -174,6 +174,9 @@ type fanoutNotifier struct {
 	service   string
 	targets   []string
 	notifiers []DispatcherNotifier
+	// timedOut marks targets a call timed out on. They're skipped for the rest of the reconcile (each notifier is
+	// made for one), so a pod on a lost node holds the reconcile up for one timeout, not one per call.
+	timedOut map[int]bool
 }
 
 func (f *fanoutNotifier) SetInactive(ctx context.Context, setID int32, uri string) error {
@@ -191,8 +194,20 @@ func (f *fanoutNotifier) Reload(ctx context.Context, want map[int32][]string) er
 func (f *fanoutNotifier) each(call func(DispatcherNotifier) error) error {
 	var errs []error
 	for i, n := range f.notifiers {
-		if err := call(n); err != nil {
-			errs = append(errs, fmt.Errorf("%s (%s): %w", f.targets[i], f.service, err))
+		if f.timedOut[i] {
+			errs = append(errs, fmt.Errorf("%s (%s): skipped, an earlier call timed out", f.targets[i], f.service))
+			continue
+		}
+		err := call(n)
+		if err == nil {
+			continue
+		}
+		errs = append(errs, fmt.Errorf("%s (%s): %w", f.targets[i], f.service, err))
+		if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+			if f.timedOut == nil {
+				f.timedOut = map[int]bool{}
+			}
+			f.timedOut[i] = true
 		}
 	}
 	return errors.Join(errs...)

@@ -169,18 +169,20 @@ func TestNextPodToReplace(t *testing.T) {
 		desired     int32
 		wantReplace string
 		wantWaiting bool
+		standby     map[string]bool
 	}{
-		{"nothing outdated", []corev1.Pod{pod("e-0", "new", true, false), pod("e-1", "new", true, false)}, 2, "", false},
-		{"highest ordinal first", []corev1.Pod{pod("e-0", "old", true, false), pod("e-1", "old", true, false), pod("e-2", "new", true, false)}, 3, "e-1", false},
-		{"unready outdated first", []corev1.Pod{pod("e-0", "old", false, false), pod("e-1", "old", true, false)}, 2, "e-0", false},
-		{"wait while one drains", []corev1.Pod{pod("e-0", "old", true, false), pod("e-1", "new", false, true)}, 2, "", true},
-		{"wait for an unready updated pod", []corev1.Pod{pod("e-0", "old", true, false), pod("e-1", "new", false, false)}, 2, "", true},
-		{"wait for replica count", []corev1.Pod{pod("e-0", "old", true, false)}, 2, "", true},
-		{"ordinal 10 beats 9", []corev1.Pod{pod("e-9", "old", true, false), pod("e-10", "old", true, false)}, 2, "e-10", false},
+		{"nothing outdated", []corev1.Pod{pod("e-0", "new", true, false), pod("e-1", "new", true, false)}, 2, "", false, nil},
+		{"highest ordinal first", []corev1.Pod{pod("e-0", "old", true, false), pod("e-1", "old", true, false), pod("e-2", "new", true, false)}, 3, "e-1", false, nil},
+		{"unready outdated first", []corev1.Pod{pod("e-0", "old", false, false), pod("e-1", "old", true, false)}, 2, "e-0", false, nil},
+		{"wait while one drains", []corev1.Pod{pod("e-0", "old", true, false), pod("e-1", "new", false, true)}, 2, "", true, nil},
+		{"wait for an unready updated pod", []corev1.Pod{pod("e-0", "old", true, false), pod("e-1", "new", false, false)}, 2, "", true, nil},
+		{"wait for replica count", []corev1.Pod{pod("e-0", "old", true, false)}, 2, "", true, nil},
+		{"ordinal 10 beats 9", []corev1.Pod{pod("e-9", "old", true, false), pod("e-10", "old", true, false)}, 2, "e-10", false, nil},
+		{"not waiting for a standby", []corev1.Pod{pod("e-0", "old", true, false), pod("e-1", "new", false, false)}, 2, "e-0", false, map[string]bool{"e-1": true}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			d := nextPodToReplace(tc.pods, "new", tc.desired)
+			d := nextPodToReplace(tc.pods, "new", tc.desired, tc.standby)
 			got := ""
 			if d.Replace != nil {
 				got = d.Replace.Name
@@ -193,7 +195,7 @@ func TestNextPodToReplace(t *testing.T) {
 			}
 		})
 	}
-	if d := nextPodToReplace([]corev1.Pod{pod("e-0", "old", true, false)}, "", 1); d.Replace != nil || d.Outdated != 0 {
+	if d := nextPodToReplace([]corev1.Pod{pod("e-0", "old", true, false)}, "", 1, nil); d.Replace != nil || d.Outdated != 0 {
 		t.Fatal("no update revision should mean no rollout")
 	}
 }
