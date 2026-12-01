@@ -3,9 +3,11 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -176,4 +178,45 @@ func hostPort(t *testing.T, a net.Addr) (string, int32) {
 		t.Fatalf("address %s", a)
 	}
 	return host, int32(n)
+}
+
+// A standby counts only once the pool is settled: no address is on its way to it.
+func TestSettledStandbys(t *testing.T) {
+	fleet := fleetRef{kind: kindKamailio, namespace: "telephony", name: "proxy"}
+	onNode := func(p corev1.Pod, node string) corev1.Pod { p.Spec.NodeName = node; return p }
+	active, standby := onNode(pod("proxy-0", "new", true, false), "a"), onNode(pod("proxy-1", "new", false, false), "b")
+	claim := []sipv1alpha1.AddressClaim{{Kind: kindKamailio, Namespace: "telephony", Name: "proxy", Pod: "proxy-0"}}
+	bound := sipv1alpha1.PoolAddress{ID: "eip1", State: sipv1alpha1.PoolAddressBound, Node: "a", ClaimedBy: claim}
+	pool := func(addrs ...sipv1alpha1.PoolAddress) *sipv1alpha1.SIPAddressPoolStatus {
+		return &sipv1alpha1.SIPAddressPoolStatus{Addresses: addrs}
+	}
+	free := sipv1alpha1.PoolAddress{ID: "eip2", State: sipv1alpha1.PoolAddressFree}
+	fenced := sipv1alpha1.PoolAddress{ID: "eip2", State: sipv1alpha1.PoolAddressFenced, Node: "c"}
+	binding := bound
+	binding.Message = "MetalLB hasn't assigned it yet"
+	tests := []struct {
+		name string
+		pool *sipv1alpha1.SIPAddressPoolStatus
+		pods []corev1.Pod
+		want []string
+	}{
+		{"the one address held by the active", pool(bound), []corev1.Pod{active, standby}, []string{"proxy-1"}},
+		{"a fenced address is out of reach", pool(bound, fenced), []corev1.Pod{active, standby}, []string{"proxy-1"}},
+		{"a free address may still go to it", pool(bound, free), []corev1.Pod{active, standby}, nil},
+		{"an address still binding", pool(binding), []corev1.Pod{active, standby}, nil},
+		// The active was deleted and came back on another node: the address on a is on its way.
+		{"claimed for a pod that moved", pool(bound), []corev1.Pod{onNode(pod("proxy-0", "new", false, false), "c"), standby}, nil},
+		{"an outdated pod is replaced, not waited out", pool(bound), []corev1.Pod{active, onNode(pod("proxy-1", "old", false, false), "b")}, nil},
+		{"unplaced", pool(bound), []corev1.Pod{active, pod("proxy-1", "new", false, false)}, nil},
+		{"the pod holding the address isn't ready", pool(bound), []corev1.Pod{onNode(pod("proxy-0", "new", false, false), "a"), standby}, []string{"proxy-1"}},
+		{"no addresses", pool(), []corev1.Pod{active, standby}, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := slices.Sorted(maps.Keys(settledStandbys(tc.pool, fleet, tc.pods, "new")))
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("standbys %v, want %v", got, tc.want)
+			}
+		})
+	}
 }

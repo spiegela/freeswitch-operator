@@ -131,6 +131,14 @@ That also gives an active and a standby on one address. Run more replicas than t
 is fenced the pool moves the address to it, as long as the pool may take addresses off a fenced node (`Authoritative`
 fencing, or `allowAdvisoryFencing`: see [address pools](address-pools.md)). The standby then starts Kamailio.
 
+A standby is never ready, so the fleet doesn't count it. A roll replaces it first, then the active without waiting
+for it. Deleting the active frees the address, which goes to the standby, and the roll waits for that pod to become
+ready before it goes on. `Ready` and `Degraded` compare the ready pods with the replicas less the standbys, so the
+fleet is `Ready` with its standby waiting. A pod counts as a standby only while the pool is settled: every address is
+bound for pods on its node, fenced, or in a conflict. While any address is free, idle, still binding, in error, or
+claimed for a pod that has since moved, every waiting pod counts as unready, so the roll never takes down a second
+active while the first one's address is on its way.
+
 ## Health and failover
 
 The operator decides each Kamailio pod's health as it does a FreeSWITCH member's

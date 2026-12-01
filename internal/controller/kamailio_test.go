@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -176,6 +178,33 @@ func TestFanoutNotifierTellsEveryPodAndReportsEachFailure(t *testing.T) {
 	if err := (&fanoutNotifier{}).Reload(context.Background(), nil); err != nil {
 		t.Fatalf("no pods, nothing to tell: %v", err)
 	}
+}
+
+// A pod that timed out (on a lost node) isn't called again by the same notifier: each call would wait out the
+// client's timeout and hold up the reconcile, its failover included.
+func TestFanoutNotifierSkipsAPodThatTimedOut(t *testing.T) {
+	var calls []string
+	f := &fanoutNotifier{service: "KamailioCluster proxy", targets: []string{"http://a/RPC", "http://b/RPC"}}
+	f.notifiers = []DispatcherNotifier{
+		timeoutNotifier{recordingNotifier{url: "http://a/RPC", calls: &calls}},
+		recordingNotifier{url: "http://b/RPC", calls: &calls},
+	}
+	_ = f.Reload(context.Background(), nil)
+	err := f.SetInactive(context.Background(), 1, "sip:10.0.0.1:5060")
+	if err == nil || !strings.Contains(err.Error(), "http://a/RPC (KamailioCluster proxy): skipped") {
+		t.Fatalf("want the timed-out pod skipped, got %v", err)
+	}
+	want := []string{"http://a/RPC reload", "http://b/RPC reload", "http://b/RPC set_state sip:10.0.0.1:5060"}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("got %v\nwant %v", calls, want)
+	}
+}
+
+type timeoutNotifier struct{ recordingNotifier }
+
+func (n timeoutNotifier) Reload(ctx context.Context, want map[int32][]string) error {
+	_ = n.recordingNotifier.Reload(ctx, want)
+	return fmt.Errorf("kamailio dispatcher.reload: %w", &url.Error{Op: "Post", URL: n.url, Err: os.ErrDeadlineExceeded})
 }
 
 // A pod that doesn't answer costs one call, not one per address: each would wait out the client's timeout.

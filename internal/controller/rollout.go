@@ -61,8 +61,8 @@ type rolloutDecision struct {
 // nextPodToReplace applies the fleet's one rule for planned disruption: replace one outdated pod at a time, and
 // only when every other pod is ready and none is terminating. An outdated pod that is not ready is replaced
 // first, since it takes no calls anyway. Among ready outdated pods the highest ordinal goes first, as a
-// StatefulSet would.
-func nextPodToReplace(pods []corev1.Pod, updateRevision string, desired int32) rolloutDecision {
+// StatefulSet would. A standby (settledStandbys) is never ready, so it isn't waited for.
+func nextPodToReplace(pods []corev1.Pod, updateRevision string, desired int32, standby map[string]bool) rolloutDecision {
 	if updateRevision == "" {
 		return rolloutDecision{}
 	}
@@ -95,7 +95,7 @@ func nextPodToReplace(pods []corev1.Pod, updateRevision string, desired int32) r
 		}
 	}
 	for i := range pods {
-		if !podReady(&pods[i]) {
+		if !podReady(&pods[i]) && !standby[pods[i].Name] {
 			d.Waiting = "pod " + pods[i].Name + " is not ready"
 			return d
 		}
