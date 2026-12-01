@@ -56,6 +56,7 @@ func resolveKamailio(kc *sipv1alpha1.KamailioCluster) kamailioSettings {
 	if f := s.Failover; f != nil {
 		out.failover = resolveFailover(&sipv1alpha1.FailoverSpec{
 			Mode: f.Mode, SignalsRequired: f.SignalsRequired, FailAfterSeconds: f.FailAfterSeconds, NotReadySeconds: f.NotReadySeconds,
+			SIPProbe: f.RPCProbe,
 		})
 	} else {
 		out.failover = resolveFailover(nil)
@@ -362,9 +363,10 @@ func buildKamailioStatefulSet(kc *sipv1alpha1.KamailioCluster, configName, confi
 		},
 		VolumeMounts: mounts,
 		ReadinessProbe: &corev1.Probe{
-			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: script(kamailioReadyScriptName)}},
-			PeriodSeconds:    5,
-			TimeoutSeconds:   3,
+			ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: script(kamailioReadyScriptName)}},
+			// Every 2 s: a standby that has taken over counts as ready, and the failover as done, soon after it starts.
+			PeriodSeconds:    2,
+			TimeoutSeconds:   2,
 			FailureThreshold: 1,
 			SuccessThreshold: 1,
 		},

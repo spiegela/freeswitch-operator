@@ -12,6 +12,15 @@ images:
   - name: quay.io/metallb/speaker
     digest: sha256:01666518b091a6651d68891c802db84b2219495d7e0e41c2e61c46f9976be231
 patches:
+  # The controller assigns the pool's addresses: on the control-plane node, which no scenario takes dark.
+  - target: {kind: Deployment, name: controller}
+    patch: |
+      - op: add
+        path: /spec/template/spec/nodeSelector
+        value: {node-role.kubernetes.io/control-plane: ""}
+      - op: add
+        path: /spec/template/spec/tolerations
+        value: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
   - target: {kind: DaemonSet, name: speaker}
     patch: |
       - op: replace

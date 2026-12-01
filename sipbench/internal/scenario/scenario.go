@@ -431,6 +431,13 @@ type Action struct {
 	// action ends once the node is dark; the node comes back on its own after ForMs, and the scenario doesn't end
 	// before it has.
 	BlackoutNodeOf *Blackout `yaml:"blackoutNodeOf,omitempty"`
+	// BlackoutProxy takes dark, as BlackoutNodeOf does an edge node, the node of the Kamailio that holds the edge's
+	// address: the active, with a standby waiting to take the address over. It needs the "node-blackout" and
+	// "proxy-standby" capabilities.
+	BlackoutProxy *ProxyBlackout `yaml:"blackoutProxy,omitempty"`
+	// WaitProxyTakeover waits until a Kamailio pod other than the one blackoutProxy took dark holds the edge's
+	// address and is ready: the standby took over. Its timeout bounds the takeover, counted from the action's start.
+	WaitProxyTakeover *Wait `yaml:"waitProxyTakeover,omitempty"`
 	// WaitNode waits until the node that carries a call is Ready or NotReady, as Kubernetes reports it.
 	WaitNode *WaitNode `yaml:"waitNode,omitempty"`
 	// WaitFailover waits until the operator has failed over the pod that carried a call: a pod of the same name
@@ -526,6 +533,15 @@ func (x DataExpect) String() string {
 // BlackoutCapability is what a run must provide for BlackoutNodeOf: it can start a privileged pod on an edge
 // node (see k8s/runner-rbac.yaml) from an image with sipbench in it.
 const BlackoutCapability = "node-blackout"
+
+// ProxyStandbyCapability is what a run must provide for BlackoutProxy and WaitProxyTakeover: the edge's address is
+// a KamailioCluster's one pool address, held by an active Kamailio with a standby waiting for it.
+const ProxyStandbyCapability = "proxy-standby"
+
+// ProxyBlackout is BlackoutProxy's settings: how long the active Kamailio's node stays dark.
+type ProxyBlackout struct {
+	ForMs int `yaml:"forMs"`
+}
 
 // MaxBlackoutMs bounds a blackout: a node left dark can't be reached to bring it back.
 const MaxBlackoutMs = 10 * 60 * 1000
@@ -630,6 +646,8 @@ func (a *Action) Kind() string {
 	add(a.WaitFleetCurrent != nil, "waitFleetCurrent")
 	add(a.ExpectRollStuck != nil, "expectRollStuck")
 	add(a.BlackoutNodeOf != nil, "blackoutNodeOf")
+	add(a.BlackoutProxy != nil, "blackoutProxy")
+	add(a.WaitProxyTakeover != nil, "waitProxyTakeover")
 	add(a.WaitNode != nil, "waitNode")
 	add(a.WaitFailover != nil, "waitFailover")
 	add(a.Hangup != "", "hangup")
@@ -1087,6 +1105,17 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 			}
 			if !slices.Contains(s.Requires, BlackoutCapability) {
 				return fmt.Errorf("%s: blackoutNodeOf needs requires: [%s]", label, BlackoutCapability)
+			}
+		case a.BlackoutProxy != nil:
+			if a.BlackoutProxy.ForMs <= 0 || a.BlackoutProxy.ForMs > MaxBlackoutMs {
+				return fmt.Errorf("%s: blackoutProxy.forMs must be between 1 and %d", label, MaxBlackoutMs)
+			}
+			if !slices.Contains(s.Requires, BlackoutCapability) || !slices.Contains(s.Requires, ProxyStandbyCapability) {
+				return fmt.Errorf("%s: blackoutProxy needs requires: [%s, %s]", label, BlackoutCapability, ProxyStandbyCapability)
+			}
+		case a.WaitProxyTakeover != nil:
+			if !slices.ContainsFunc(s.Actions[:i], func(b Action) bool { return b.BlackoutProxy != nil }) {
+				return fmt.Errorf("%s: waitProxyTakeover needs a blackoutProxy action before it", label)
 			}
 		case a.MoveFreeswitchOf != "":
 			if !slices.Contains(s.Requires, SpareNodeCapability) || !slices.Contains(s.Requires, CallRecoveryCapability) {

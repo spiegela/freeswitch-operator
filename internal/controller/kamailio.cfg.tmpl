@@ -66,10 +66,10 @@ listen=tcp:BIND_ADDR:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT
 # it runs, or to a standby that takes the address over. The operator keeps the name at its last pod's address while
 # no pod holds it, so in-dialog requests retransmit rather than fail on a name that doesn't resolve.
 alias=BIND_NAME:SIP_PORT
-listen=udp:PRIVATE_ADDR:SIP_PORT advertise BIND_NAME:SIP_PORT
+listen=udp:PRIVATE_ADDR:SIP_PORT advertise BIND_NAME:SIP_PORT name "private"
 listen=tcp:PRIVATE_ADDR:SIP_PORT advertise BIND_NAME:SIP_PORT
 #!else
-listen=udp:PRIVATE_ADDR:SIP_PORT
+listen=udp:PRIVATE_ADDR:SIP_PORT name "private"
 listen=tcp:PRIVATE_ADDR:SIP_PORT
 #!endif
 #!else
@@ -118,6 +118,12 @@ modparam("dispatcher", "ds_probing_mode", 3)
 modparam("dispatcher", "ds_probing_threshold", 2)
 modparam("dispatcher", "ds_inactive_threshold", 2)
 modparam("dispatcher", "ds_ping_reply_codes", "class=2;code=403;code=404;code=405")
+#!ifdef BIND_ADDR
+# Probes leave from the pod's own address, as every request to FreeSWITCH does (force_send_socket below). Sent from
+# the pool's, the node translates them, and a translation that outlives the address (a takeover, a test address)
+# catches FreeSWITCH's replies to the pod's own address and sends them nowhere.
+modparam("dispatcher", "ds_default_sockname", "private")
+#!endif
 modparam("dispatcher", "xavp_dst", "_dsdst_")
 # "Is this one of our nodes" is ds_is_from_list("-1", "3"): any set, matched on the address alone (mode 3: port
 # and protocol ignored). Without arguments it also matches the port, and a node's request over TCP comes from an

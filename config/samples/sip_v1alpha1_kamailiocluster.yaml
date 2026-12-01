@@ -6,7 +6,8 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: edge
 spec:
-  # One Kamailio per proxy node; each holds its node's signaling address.
+  # An active and a standby: two replicas for the one signaling address peers allow-list. The pod that holds it
+  # serves; the other waits for it, and takes it over when the active's node is lost (spec.failover).
   replicas: 2
   # Kamailio 6.0.8, multi-arch, with /bin/sh, wget and nc. Pin by digest.
   image: ghcr.io/kamailio/kamailio-ci:6.0-alpine@sha256:b3f60a1d3f3dd0602cb750859c2ac1458ae4159d0678ab31b22f6c598f8eca9f
@@ -22,8 +23,12 @@ spec:
     # JSON-RPC, on each pod's own address and only with the token in the edge-jsonrpc Secret.
     port: 5070
   externalAddress:
-    source: NodeExternalIP
+    source: AddressPool
+    addressPoolRef: {name: proxy-signaling}
     required: true
+  # Fence a lost active's node, so the pool moves the address to the standby (docs/kamailio.md, "On a fenced node").
+  failover:
+    mode: Automatic
   drain:
     maxDrainSeconds: 40
   # New calls go to the first fleet with an active node, then the next. Each must set spec.dispatcher.

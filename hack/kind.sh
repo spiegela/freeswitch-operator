@@ -235,17 +235,28 @@ metallb() {
   "${KUBECTL[@]}" -n metallb-system rollout status daemonset/speaker --timeout=180s
 }
 
-# The edge's SIPAddressPool: four addresses (three edge nodes and a spare) at the top of kind's Docker network,
-# which Docker hands out from the bottom. kind makes it an IPv4 /16.
-pool_addresses() {
+# The first two octets of kind's Docker network, which kind makes an IPv4 /16. The pools' addresses are at its top,
+# which Docker hands out from the bottom.
+network_base() {
   local subnet
   subnet=$(docker network inspect kind -f '{{range .IPAM.Config}}{{println .Subnet}}{{end}}' | grep -v : | head -n 1)
   case "$subnet" in
     *.0.0/16) ;;
-    *) echo "kind's network is ${subnet:-unknown}; the pool's addresses assume an IPv4 /16" >&2; return 1 ;;
+    *) echo "kind's network is ${subnet:-unknown}; the pools' addresses assume an IPv4 /16" >&2; return 1 ;;
   esac
-  local base="${subnet%.0.0/16}" i
+  echo "${subnet%.0.0/16}"
+}
+
+# The edge's SIPAddressPool: four addresses (three edge nodes and a spare).
+pool_addresses() {
+  local base i
+  base=$(network_base)
   for i in 200 201 202 203; do echo "$base.255.$i"; done
+}
+
+# The proxies' SIPAddressPool: one address, the edge's, held by the active Kamailio with the standby waiting for it.
+proxy_address() {
+  echo "$(network_base).255.204"
 }
 
 # MetalLB's IPAddressPool and L2Advertisement for the pool's addresses, and the SIPAddressPool the edge draws from.
@@ -255,7 +266,7 @@ address_pool() {
   addrs=$(pool_addresses)
   list=$(echo "$addrs" | paste -s -d, -)
   cidrs=$(echo "$addrs" | sed 's|$|/32|' | paste -s -d, -)
-  say "address pool edge-media: $list"
+  say "address pool edge-media: $list; proxy-signaling: $(proxy_address)"
   # MetalLB's webhook may take a few seconds after its rollout to answer.
   for i in 1 2 3 4 5 6; do
     if "${KUBECTL[@]}" apply --server-side --force-conflicts -f - <<EOF; then break; fi
@@ -283,6 +294,30 @@ spec:
     addresses: [$list]
   # MetalLB's fencing is Advisory; on kind a fenced node is one the bench took off the network, so let failover
   # take its address back.
+  allowAdvisoryFencing: true
+---
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata: {name: sip-proxy, namespace: metallb-system}
+spec:
+  addresses: [$(proxy_address)/32]
+  autoAssign: false
+---
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata: {name: sip-proxy, namespace: metallb-system}
+spec:
+  ipAddressPools: [sip-proxy]
+  nodeSelectors:
+    - matchLabels: {node-role.example.com/sip-proxy: "true"}
+---
+apiVersion: sip.instruments.com/v1alpha1
+kind: SIPAddressPool
+metadata: {name: proxy-signaling}
+spec:
+  metalLB:
+    ipAddressPool: sip-proxy
+    addresses: [$(proxy_address)]
   allowAdvisoryFencing: true
 EOF
     [ "$i" = 6 ] && return 1
@@ -313,7 +348,8 @@ wait_proxy() {
     if [ "${2:-}" != True ] || [ -z "${3:-}" ] || [ "${3:-}" != "${4:-}" ] || [ "${5%/*}" != "${5#*/}" ]; then
       behind=" (KamailioCluster: Ready=${2:-?} hash=${3:-?} reloaded=${4:-?} updated=${5:-?})"
     fi
-    for pod in $("${KUBECTL[@]}" -n "$NS" get pods -l "sip.instruments.com/kamailio-cluster=$PROXY" -o name); do
+    # Ready pods only: the standby runs no Kamailio until it takes the address over.
+    for pod in $(ready_proxies); do
       list=$(kamailio_rpc "$pod" dispatcher.list 2>/dev/null || true)
       have=$(printf '%s\n' "$list" | sed -n 's/.*"URI":[[:space:]]*"\([^"]*\)".*/\1/p' | sort)
       # A reloaded list starts with its destinations inactive until a probe answers (FLAGS IP): wait for one to be
@@ -329,6 +365,13 @@ wait_proxy() {
     fi
     sleep 5
   done
+}
+
+# ready_proxies names the KamailioCluster's ready pods, as pod/<name>.
+ready_proxies() {
+  "${KUBECTL[@]}" -n "$NS" get pods -l "sip.instruments.com/kamailio-cluster=$PROXY" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
+    | awk '$2 == "True" { print "pod/" $1 }'
 }
 
 # Wait until the new operator pod holds the leader lease; until then the old one's status is all there is.
@@ -376,6 +419,8 @@ wait_fleet() {
 }
 
 status() {
+  "${KUBECTL[@]}" get sipaddresspool proxy-signaling \
+    -o jsonpath='{range .status.addresses[*]}{.address}{"\t"}{.state}{"\t"}{.node}{"\n"}{end}'
   "${KUBECTL[@]}" get sipaddresspool edge-media \
     -o jsonpath='{range .status.addresses[*]}{.address}{"\t"}{.state}{"\t"}{.node}{"\tready="}{.bindAddressReady}{"\n"}{end}'
   "${KUBECTL[@]}" -n "$NS" get freeswitchcluster edge
@@ -389,7 +434,7 @@ status() {
   "${KUBECTL[@]}" -n "$NS" get configmap "$PROXY-kamailio-dispatcher" -o jsonpath='{.data.dispatcher\.list}'
   echo "-- what each Kamailio has loaded (FLAGS: AP active and probing, IP inactive and probing)"
   local pod
-  for pod in $("${KUBECTL[@]}" -n "$NS" get pods -l "sip.instruments.com/kamailio-cluster=$PROXY" -o name); do
+  for pod in $(ready_proxies); do
     echo "$pod"
     kamailio_rpc "$pod" dispatcher.list \
       | grep -E '"URI"|"FLAGS"' | paste - - | sed 's/[[:space:]]\{2,\}/ /g' || echo "  (no answer)"
@@ -435,6 +480,8 @@ bench() {
   # An optional regexp picks scenarios by name; passed as SIPBENCH_RUN so kubectl does the quoting. With a report
   # wanted, SIPBENCH_JSON=- has the runner print it after its summary. (set env prints nothing when it changes
   # nothing, hence the plain cat without either.)
+  # The edge's address is the proxies' pool address, which the active Kamailio holds.
+  envs+=("SIPBENCH_EDGE=$(proxy_address):5060")
   if [ -n "$filter" ]; then envs+=("SIPBENCH_RUN=$filter"); fi
   if [ -n "$report" ]; then envs+=("SIPBENCH_JSON=-"); fi
   if [ "${SIPBENCH_SHORT:-}" = true ]; then envs+=("SIPBENCH_SHORT=true"); fi
@@ -442,12 +489,12 @@ bench() {
   if "${KUBECTL[@]}" -n livekit get deployment/lkagent >/dev/null 2>&1; then
     envs+=("SIPBENCH_LKAGENT=http://lkagent.livekit.svc.cluster.local:8080")
   fi
-  local manifest="$ROOT/sipbench/k8s/runner-job.yaml"
-  job=$(if [ ${#envs[@]} -gt 0 ]; then
-      "${KUBECTL[@]}" set env --local -o yaml -f "$manifest" "${envs[@]}"
-    else
-      cat "$manifest"
-    fi | "${KUBECTL[@]}" -n "$NS" create -f - -o name)
+  # The runner on the control-plane node, which no scenario takes dark.
+  job=$("${KUBECTL[@]}" set env --local -o yaml -f "$ROOT/sipbench/k8s/runner-job.yaml" "${envs[@]}" \
+    | "${KUBECTL[@]}" patch --local -f - -o yaml --type merge -p '{"spec":{"template":{"spec":{
+        "nodeSelector":{"node-role.kubernetes.io/control-plane":""},
+        "tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}' \
+    | "${KUBECTL[@]}" -n "$NS" create -f - -o name)
   say "running $job"
   "${KUBECTL[@]}" -n "$NS" wait "$job" --for=jsonpath='{.status.active}'=1 --timeout=120s >/dev/null 2>&1 || true
   # The report is the last thing the runner prints, from a line holding only "{" to the end: it goes to the

@@ -34,8 +34,11 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: postgres}
     spec:
+      # The control-plane node, which no scenario takes dark: a proxy node may be (proxy-node-lost-mid-call).
       nodeSelector:
-        node-role.example.com/sip-proxy: "true"
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
       # Postgres's own user in the alpine image (uid and gid 70); the entrypoint runs as it without root.
       securityContext:
         runAsUser: 70

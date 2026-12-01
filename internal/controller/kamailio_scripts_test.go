@@ -11,7 +11,7 @@ import (
 
 // runKamailioScript runs one of the Kamailio pod scripts with fake wget and nc on PATH. The fake wget answers
 // tm.stats with the next line of stats (one "current" count per call, the last repeating) and records every call's
-// arguments; nc exits with ncExit. The drain marker is moved into a temporary directory.
+// arguments; nc exits with ncExit, pgrep with FAKE_PGREP_EXIT (0 unless set). The drain marker is moved into a temporary directory.
 func runKamailioScript(t *testing.T, name string, stats []string, ncExit string, env ...string) (code int, out, calls, marker string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -37,7 +37,7 @@ case "$*" in
   *) echo '{"jsonrpc": "2.0", "result": "ok", "id": 1}' ;;
 esac
 `
-	for file, body := range map[string]string{"wget": wget, "nc": "#!/bin/sh\nexit " + ncExit + "\n", "sleep": "#!/bin/sh\nexit 0\n"} {
+	for file, body := range map[string]string{"wget": wget, "nc": "#!/bin/sh\nexit " + ncExit + "\n", "pgrep": "#!/bin/sh\nexit ${FAKE_PGREP_EXIT:-0}\n", "sleep": "#!/bin/sh\nexit 0\n"} {
 		if err := os.WriteFile(filepath.Join(bin, file), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -60,6 +60,10 @@ func TestKamailioReadyScript(t *testing.T) {
 	}
 	if code, out, _, _ := runKamailioScript(t, kamailioReadyScriptName, nil, "1", "KAMAILIO_SIP_PORT=5080"); code != 1 || !strings.Contains(out, "5080 not answering") {
 		t.Fatalf("SIP port closed: exit %d %q", code, out)
+	}
+	// A standby still waiting for its address, on a node where another pod's Kamailio holds the port.
+	if code, out, _, _ := runKamailioScript(t, kamailioReadyScriptName, nil, "0", "FAKE_PGREP_EXIT=1"); code != 1 || !strings.Contains(out, "not started") {
+		t.Fatalf("Kamailio not started: exit %d %q", code, out)
 	}
 }
 

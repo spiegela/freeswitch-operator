@@ -1,4 +1,5 @@
-# Two Kamailio proxies, run by the operator, in front of the FreeswitchCluster.
+# Kamailio, run by the operator in front of the FreeswitchCluster: an active and a standby on one pool address,
+# which is the edge's address for the bench (hack/kind.sh bench).
 apiVersion: sip.instruments.com/v1alpha1
 kind: KamailioCluster
 metadata:
@@ -10,9 +11,17 @@ spec:
   imagePullPolicy: IfNotPresent
   nodeSelector:
     node-role.example.com/sip-proxy: "true"
+  # One address for two replicas: the pod that holds it is the active; the other waits for it as the standby.
   externalAddress:
-    # kind nodes have no external address; Kamailio advertises the node's own.
-    source: None
+    source: AddressPool
+    addressPoolRef: {name: proxy-signaling}
+  failover:
+    # sipbench's proxy-node-lost-mid-call takes the active's node dark and waits for the standby to take over.
+    mode: Automatic
+    # As fast as the FreeswitchCluster's: the node's 10 s lease (kind-config.yaml) and the JSON-RPC probes both
+    # fail within a few seconds, then 2 s more.
+    failAfterSeconds: 2
+    rpcProbe: {periodSeconds: 1, timeoutSeconds: 1, failureThreshold: 2}
   dispatch:
     - freeswitchCluster: edge
   # kind's kubelets sync every 10 s (kind-config.yaml), not the default minute, so the list is on disk well

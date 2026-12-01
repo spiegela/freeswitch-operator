@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -81,7 +82,9 @@ type timeline struct {
 	// For the failover breakdown (failoverPhases): when the last node taken dark went dark, at the earliest; what
 	// the last waitFailover saw of the operator's record and the replacement's start; and the times of the last
 	// recovery on start expectRecovered read.
-	darkAt    time.Time
+	darkAt time.Time
+	// proxyDark is the Kamailio pod whose node blackoutProxy took dark.
+	proxyDark string
 	failover  *fleet.Failover
 	podTimes  fleet.PodTimes
 	recovered recoveryTimes
@@ -277,6 +280,12 @@ func (t *timeline) do(ctx context.Context, a *scenario.Action) (string, error) {
 
 	case a.BlackoutNodeOf != nil:
 		return t.blackout(ctx, a.BlackoutNodeOf)
+
+	case a.BlackoutProxy != nil:
+		return t.blackoutProxy(ctx, a.BlackoutProxy)
+
+	case a.WaitProxyTakeover != nil:
+		return t.waitProxyTakeover(ctx, a.WaitProxyTakeover)
 
 	case a.WaitNode != nil:
 		return t.waitNode(ctx, a.WaitNode)
@@ -756,21 +765,96 @@ func (t *timeline) waitMember(ctx context.Context, w *scenario.WaitMember) (stri
 // blackout takes a call's node dark: it starts the blackout pod there, waits for it to run, and returns once
 // the pod has taken the node off the network (fleet.BlackoutDelay after it started).
 func (t *timeline) blackout(ctx context.Context, b *scenario.Blackout) (string, error) {
-	f := t.r.cfg.Fleet
-	if t.r.cfg.BlackoutImage == "" {
-		return "", errors.New("taking a node dark needs the image to run there (-blackout-image)")
-	}
 	m, err := t.memberOf(ctx, b.Of)
 	if err != nil {
 		return "", err
 	}
 	d := time.Duration(b.ForMs) * time.Millisecond
-	pod, err := f.StartBlackout(ctx, m.Node, d, t.r.cfg.BlackoutImage)
+	pod, err := t.darken(ctx, m.Node, d)
 	if err != nil {
-		return "", fmt.Errorf("starting the blackout on %s: %w", m.Node, err)
+		return "", err
+	}
+	return fmt.Sprintf("call %s is on %s; %s is dark for %s (pod %s)", b.Of, m.Pod, m.Node, d, pod), nil
+}
+
+// blackoutProxy takes dark the node of the Kamailio that holds the edge's address, as blackout does a call's node.
+func (t *timeline) blackoutProxy(ctx context.Context, b *scenario.ProxyBlackout) (string, error) {
+	addr, err := t.edgeAddress()
+	if err != nil {
+		return "", err
+	}
+	p, ok, err := t.r.cfg.Fleet.ProxyHolding(ctx, addr)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("finding the Kamailio that holds %s: %w", addr, err)
+	case !ok || !p.Ready || p.Node == "":
+		return "", fmt.Errorf("no ready Kamailio holds %s (%+v)", addr, p)
+	}
+	d := time.Duration(b.ForMs) * time.Millisecond
+	pod, err := t.darken(ctx, p.Node, d)
+	if err != nil {
+		return "", err
+	}
+	t.mu.Lock()
+	t.proxyDark = p.Pod
+	t.mu.Unlock()
+	return fmt.Sprintf("Kamailio %s holds %s; %s is dark for %s (pod %s)", p.Pod, addr, p.Node, d, pod), nil
+}
+
+// waitProxyTakeover waits until another Kamailio than the one blackoutProxy took dark holds the edge's address and
+// is ready.
+func (t *timeline) waitProxyTakeover(ctx context.Context, w *scenario.Wait) (string, error) {
+	addr, err := t.edgeAddress()
+	if err != nil {
+		return "", err
+	}
+	t.mu.Lock()
+	dark, darkAt := t.proxyDark, t.darkAt
+	t.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, msOr(w.TimeoutMs, defaultFleetWait))
+	defer cancel()
+	var last fleet.ProxyPod
+	var lastErr error
+	for {
+		p, ok, err := t.r.cfg.Fleet.ProxyHolding(ctx, addr)
+		if err == nil && ok && p.Ready && p.Pod != dark {
+			return fmt.Sprintf("Kamailio %s on %s holds %s and is ready, %s after %s's node went dark",
+				p.Pod, p.Node, addr, time.Since(darkAt).Round(100*time.Millisecond), dark), nil
+		}
+		last, lastErr = p, err
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("no Kamailio but %s took over %s: %w (last seen %+v, error %v)", dark, addr, ctx.Err(), last, lastErr)
+		case <-time.After(pollEvery):
+		}
+	}
+}
+
+// edgeAddress is the host of the edge's SIP address, which must be an IP: the address a Kamailio holds.
+func (t *timeline) edgeAddress() (string, error) {
+	host, _, err := net.SplitHostPort(t.r.cfg.Edge)
+	if err != nil {
+		return "", fmt.Errorf("the edge address %q: %w", t.r.cfg.Edge, err)
+	}
+	if _, err := netip.ParseAddr(host); err != nil {
+		return "", fmt.Errorf("the edge address %q is not an IP, so no Kamailio holds it", t.r.cfg.Edge)
+	}
+	return host, nil
+}
+
+// darken starts the blackout pod on node, waits for it to run, and returns once the pod has taken the node off the
+// network (fleet.BlackoutDelay after it started).
+func (t *timeline) darken(ctx context.Context, node string, d time.Duration) (string, error) {
+	f := t.r.cfg.Fleet
+	if t.r.cfg.BlackoutImage == "" {
+		return "", errors.New("taking a node dark needs the image to run there (-blackout-image)")
+	}
+	pod, err := f.StartBlackout(ctx, node, d, t.r.cfg.BlackoutImage)
+	if err != nil {
+		return "", fmt.Errorf("starting the blackout on %s: %w", node, err)
 	}
 	// Until it is seen running, assume the latest it could go dark.
-	t.blackouts = append(t.blackouts, blackoutPod{pod: pod, node: m.Node,
+	t.blackouts = append(t.blackouts, blackoutPod{pod: pod, node: node,
 		until: time.Now().Add(blackoutStart + fleet.BlackoutDelay + d)})
 	bp := &t.blackouts[len(t.blackouts)-1]
 
@@ -783,12 +867,12 @@ func (t *timeline) blackout(ctx context.Context, b *scenario.Blackout) (string, 
 			break
 		}
 		if err == nil && st.Finished() {
-			return "", fmt.Errorf("blackout pod %s on %s ended before it ran: %s %s", pod, m.Node, st.Phase, st.Reason)
+			return "", fmt.Errorf("blackout pod %s on %s ended before it ran: %s %s", pod, node, st.Phase, st.Reason)
 		}
 		select {
 		case <-sctx.Done():
 			return "", fmt.Errorf("blackout pod %s on %s not running within %s (%s %s, last error %v)",
-				pod, m.Node, blackoutStart, st.Phase, st.Reason, err)
+				pod, node, blackoutStart, st.Phase, st.Reason, err)
 		case <-time.After(pollEvery):
 		}
 	}
@@ -804,7 +888,7 @@ func (t *timeline) blackout(ctx context.Context, b *scenario.Blackout) (string, 
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	return fmt.Sprintf("call %s is on %s; %s is dark for %s (pod %s)", b.Of, m.Pod, m.Node, d, pod), nil
+	return pod, nil
 }
 
 // waitNode waits until the node carrying a call is Ready or NotReady.
