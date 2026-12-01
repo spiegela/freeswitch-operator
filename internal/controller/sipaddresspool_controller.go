@@ -78,7 +78,8 @@ type SIPAddressPoolReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=pods;nodes,verbs=get;list;watch
 
 // Reconcile reads where the provider has each address, plans one pass, makes the provider calls, and records the
-// outcome. Deleting a pool leaves its addresses where they are: they may be carrying calls.
+// outcome. Deleting a pool makes no provider calls: a provider's own objects that the pool owns (MetalLB's Services)
+// are garbage-collected with it, and the rest (AWS associations) stay where they are.
 func (r *SIPAddressPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 

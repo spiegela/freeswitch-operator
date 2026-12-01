@@ -8,6 +8,9 @@
 // SIP and RTP must reach the fleet's pods untouched. The address agent puts the address itself on the node's
 // interface, so the node delivers every port locally and the pods bind it. So the datapath is Local; a node cut off
 // from the cluster keeps the address on its interface, so fencing is advisory.
+//
+// Each Service has the pool as its controller (an ownerReference to the cluster-scoped SIPAddressPool), so deleting
+// the pool has Kubernetes delete its Services, and their EndpointSlices with them, and MetalLB stops announcing.
 package metallb
 
 import (
@@ -59,6 +62,7 @@ type Provider struct {
 	namespace string
 	pool      string
 	key       string // the pool's PoolLabel value
+	owner     metav1.OwnerReference
 	addresses []string
 	ipPool    string
 }
@@ -75,6 +79,7 @@ func NewFactory(c client.Client, namespace string) addresspool.Factory {
 		}
 		return &Provider{
 			c: c, namespace: namespace, pool: pool.Name, key: poolKey(pool.Name),
+			owner:     *metav1.NewControllerRef(pool, sipv1alpha1.GroupVersion.WithKind("SIPAddressPool")),
 			addresses: spec.Addresses, ipPool: spec.IPAddressPool,
 		}, nil
 	}
@@ -201,7 +206,10 @@ func (p *Provider) ensureService(ctx context.Context, name string, labels map[st
 		annotations[AddressPoolAnnotation] = p.ipPool
 	}
 	svc := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: p.namespace, Labels: labels, Annotations: annotations},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: p.namespace, Labels: labels, Annotations: annotations,
+			OwnerReferences: []metav1.OwnerReference{p.owner},
+		},
 		Spec: corev1.ServiceSpec{
 			Type:                          corev1.ServiceTypeLoadBalancer,
 			ExternalTrafficPolicy:         corev1.ServiceExternalTrafficPolicyLocal,
@@ -225,6 +233,7 @@ func (p *Provider) ensureService(ctx context.Context, name string, labels map[st
 	}
 	patch := client.MergeFrom(cur.DeepCopy())
 	cur.Labels[NodeLabel] = labels[NodeLabel]
+	p.own(&cur)
 	if err := p.c.Patch(ctx, &cur, patch); err != nil {
 		return nil, false, fmt.Errorf("relabelling Service %s/%s: %w", p.namespace, name, err)
 	}
@@ -267,7 +276,8 @@ func (p *Provider) Unbind(ctx context.Context, a addresspool.Address) error {
 }
 
 // Prune deletes the pool's Services, and their EndpointSlices, for addresses no longer in its spec, so MetalLB stops
-// announcing them and another pool may take them.
+// announcing them and another pool may take them. It makes the pool the owner of the rest, should one not be: a
+// Service made before pools owned their Services, or left by an earlier pool of the same name.
 func (p *Provider) Prune(ctx context.Context) error {
 	svcs, err := p.services(ctx)
 	if err != nil {
@@ -277,9 +287,27 @@ func (p *Provider) Prune(ctx context.Context) error {
 	for ip, s := range p.ours(svcs) {
 		if !slices.Contains(p.addresses, ip) {
 			errs = append(errs, p.delete(ctx, s.Name))
+			continue
+		}
+		patch := client.MergeFrom(s.DeepCopy())
+		if p.own(s) {
+			if err := p.c.Patch(ctx, s, patch); err != nil {
+				errs = append(errs, fmt.Errorf("making the pool the owner of Service %s/%s: %w", s.Namespace, s.Name, err))
+			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// own makes the pool s's controller, in place of an earlier pool of the same name, and says whether s changed.
+func (p *Provider) own(s *corev1.Service) bool {
+	if slices.ContainsFunc(s.OwnerReferences, func(r metav1.OwnerReference) bool { return r.UID == p.owner.UID }) {
+		return false
+	}
+	s.OwnerReferences = append(slices.DeleteFunc(s.OwnerReferences, func(r metav1.OwnerReference) bool {
+		return r.Kind == p.owner.Kind && r.APIVersion == p.owner.APIVersion
+	}), p.owner)
+	return true
 }
 
 func (p *Provider) delete(ctx context.Context, name string) error {

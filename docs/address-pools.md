@@ -97,7 +97,7 @@ The planner's rules, the same for every provider:
   such container.
 - The pool rereads its provider 1 s after binding or unbinding, every 5 s while the provider can't yet use an
   address it has bound for pods (MetalLB yet to assign it to the pool's Service, which can take longer than 5 s
-  when the Service was just recreated), and every 5 minutes otherwise, to see changes made outside the operator. Deleting a pool leaves its addresses where they are, since they may be carrying calls.
+  when the Service was just recreated), and every 5 minutes otherwise, to see changes made outside the operator. Deleting a pool doesn't unbind its Elastic IPs on AWS: they stay associated where they are. A MetalLB pool's Services go with it (**MetalLB**, below).
 
 **Datapath: how the address reaches the node.** Providers don't differ only in API calls, and the difference
 changes what the fleets render:
@@ -221,7 +221,12 @@ give it to any other Service; the pool reports an address another Service asks f
 leaves it alone. One MetalLB hasn't assigned (not in an IPAddressPool) stays bound, with a message, but its node's
 pods aren't given it and the node counts as waiting. A Service whose EndpointSlice or node has gone announces
 nothing, so the pool counts its address as unbound and the next bind completes it. Taking an address out of the spec deletes its
-Service, so MetalLB stops announcing it. The Service's one port is a placeholder
+Service, so MetalLB stops announcing it. Each Service has the pool as its owner (an `ownerReference` to the
+SIPAddressPool), so deleting the pool has Kubernetes' garbage collector delete its Services, and their EndpointSlices
+with them: MetalLB stops announcing the addresses, and another pool may take them. The pool adopts a Service of its
+own that has no owner (made before pools owned their Services) on its next pass. A Service left by a pool deleted
+before then has no owner and still holds its address, so a new pool listing it reports it as a `Conflict`: delete it
+(`kubectl -n freeswitch-operator-system delete service sip-<pool>-<address>`). The Service's one port is a placeholder
 (discard, 9/UDP): kube-proxy rewrites traffic to a Service's ports, and SIP and RTP must reach the pods untouched.
 The address agent (above) puts the address on the node's interface while it is bound there, so the node delivers
 every port locally and the pods bind it; unbinding deletes the Service and the agent takes the address off. Fencing
