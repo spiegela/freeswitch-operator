@@ -16,7 +16,7 @@ import (
 )
 
 func podReady(p *corev1.Pod) bool {
-	c := podCondition(p, corev1.PodReady)
+	c := podReadyCondition(p)
 	return c != nil && c.Status == corev1.ConditionTrue
 }
 

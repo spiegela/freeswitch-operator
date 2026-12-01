@@ -247,7 +247,7 @@ func nodeLeaseSignal(node string, leases NodeLeaseResults, now time.Time) (signa
 func nodeConditionSignal(p *corev1.Pod, n *corev1.Node) (signal, bool) {
 	if n == nil {
 		since := p.CreationTimestamp.Time
-		if c := podCondition(p, corev1.PodReady); c != nil && c.Status != corev1.ConditionTrue {
+		if c := podReadyCondition(p); c != nil && c.Status != corev1.ConditionTrue {
 			since = c.LastTransitionTime.Time
 		}
 		return signal{typ: sipv1alpha1.SignalNodeLost, since: since, counts: since, message: "node " + p.Spec.NodeName + " is gone"}, true
@@ -278,7 +278,7 @@ func notReadySignal(p *corev1.Pod, grace time.Duration) (signal, bool) {
 	if p.DeletionTimestamp != nil || !hasBeenReady(p) {
 		return signal{}, false
 	}
-	c := podCondition(p, corev1.PodReady)
+	c := podReadyCondition(p)
 	if c == nil || c.Status == corev1.ConditionTrue {
 		return signal{}, false
 	}
@@ -293,9 +293,9 @@ func notReadySignal(p *corev1.Pod, grace time.Duration) (signal, bool) {
 	return signal{typ: sipv1alpha1.SignalNotReady, since: since, counts: since.Add(grace), message: msg}, true
 }
 
-func podCondition(p *corev1.Pod, t corev1.PodConditionType) *corev1.PodCondition {
+func podReadyCondition(p *corev1.Pod) *corev1.PodCondition {
 	for i := range p.Status.Conditions {
-		if p.Status.Conditions[i].Type == t {
+		if p.Status.Conditions[i].Type == corev1.PodReady {
 			return &p.Status.Conditions[i]
 		}
 	}

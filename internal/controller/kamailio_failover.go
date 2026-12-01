@@ -143,7 +143,7 @@ func completeKamailioFailover(replicas int32, pods []corev1.Pod, last *sipv1alph
 	}
 	for i := range pods {
 		p := &pods[i]
-		c := podCondition(p, corev1.PodReady)
+		c := podReadyCondition(p)
 		if string(p.UID) == last.PodUID || memberState(p) != sipv1alpha1.MemberActive || c == nil ||
 			c.LastTransitionTime.Before(&last.StartedAt) {
 			continue

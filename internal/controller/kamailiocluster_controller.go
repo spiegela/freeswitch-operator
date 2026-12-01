@@ -149,35 +149,8 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, err
 	}
 
-	var podList corev1.PodList
-	if err := r.List(ctx, &podList, client.InNamespace(kc.Namespace), client.MatchingLabels(kamailioSelectorLabels(&kc))); err != nil {
-		return ctrl.Result{}, err
-	}
-	pods := podList.Items
-	slices.SortFunc(pods, func(a, b corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
-
-	nodes, err := podNodes(ctx, r.Client, pods)
+	pods, nodes, err := r.syncPods(ctx, &kc, cfg, sts, configName)
 	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.deletePodsOnFencedNodes(ctx, pods, nodes); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := syncExternalAddresses(ctx, r.Client, cfg.addressSource, cfg.addressPool, pods, nodes); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.ensureRouteNames(ctx, &kc, pods); err != nil {
-		return ctrl.Result{}, err
-	}
-	keep := map[string]bool{configName: true}
-	for i := range pods {
-		for _, v := range pods[i].Spec.Volumes {
-			if v.ConfigMap != nil {
-				keep[v.ConfigMap.Name] = true
-			}
-		}
-	}
-	if err := pruneConfigSnapshots(ctx, r.Client, &kc, sts, client.MatchingLabels{sipv1alpha1.KamailioClusterLabel: kc.Name}, keep); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -237,6 +210,43 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, healthErr
 	}
 	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+// syncPods lists the fleet's pods, sorted by name, and brings what surrounds them up to date: pods on fenced nodes
+// deleted, external addresses and route names synced, and config snapshots no pod uses pruned.
+func (r *KamailioClusterReconciler) syncPods(ctx context.Context, kc *sipv1alpha1.KamailioCluster, cfg kamailioSettings, sts *appsv1.StatefulSet, configName string) ([]corev1.Pod, map[string]*corev1.Node, error) {
+	var podList corev1.PodList
+	if err := r.List(ctx, &podList, client.InNamespace(kc.Namespace), client.MatchingLabels(kamailioSelectorLabels(kc))); err != nil {
+		return nil, nil, err
+	}
+	pods := podList.Items
+	slices.SortFunc(pods, func(a, b corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
+
+	nodes, err := podNodes(ctx, r.Client, pods)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.deletePodsOnFencedNodes(ctx, pods, nodes); err != nil {
+		return nil, nil, err
+	}
+	if err := syncExternalAddresses(ctx, r.Client, cfg.addressSource, cfg.addressPool, pods, nodes); err != nil {
+		return nil, nil, err
+	}
+	if err := r.ensureRouteNames(ctx, kc, pods); err != nil {
+		return nil, nil, err
+	}
+	keep := map[string]bool{configName: true}
+	for i := range pods {
+		for _, v := range pods[i].Spec.Volumes {
+			if v.ConfigMap != nil {
+				keep[v.ConfigMap.Name] = true
+			}
+		}
+	}
+	if err := pruneConfigSnapshots(ctx, r.Client, kc, sts, client.MatchingLabels{sipv1alpha1.KamailioClusterLabel: kc.Name}, keep); err != nil {
+		return nil, nil, err
+	}
+	return pods, nodes, nil
 }
 
 // deletePodsOnFencedNodes deletes at once, with no drain, each pod on a fenced node. A fence is a failover's (or a
