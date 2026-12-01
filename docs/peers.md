@@ -1,7 +1,8 @@
 # Peers (planned)
 
 None of this is built yet; it is the design for the peer features on the [roadmap](../README.md#roadmap). Today the
-Kamailio fleet treats every trusted source the same ([Kamailio](kamailio.md)).
+Kamailio fleet treats every trusted source the same ([Kamailio](kamailio.md)). The resources users write for
+this, and the loop behind them, are in [the edge's user API](edge-api.md).
 
 ## Per-peer behaviour
 
