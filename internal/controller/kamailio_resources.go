@@ -37,6 +37,7 @@ type kamailioSettings struct {
 	requireAddress  bool
 	maxDrainSeconds int64
 	reloadDelaySecs int32
+	failover        failoverSettings
 }
 
 func resolveKamailio(kc *sipv1alpha1.KamailioCluster) kamailioSettings {
@@ -50,6 +51,13 @@ func resolveKamailio(kc *sipv1alpha1.KamailioCluster) kamailioSettings {
 		requireAddress:  true,
 		maxDrainSeconds: 40,
 		reloadDelaySecs: 75,
+	}
+	if f := s.Failover; f != nil {
+		out.failover = resolveFailover(&sipv1alpha1.FailoverSpec{
+			Mode: f.Mode, SignalsRequired: f.SignalsRequired, FailAfterSeconds: f.FailAfterSeconds, NotReadySeconds: f.NotReadySeconds,
+		})
+	} else {
+		out.failover = resolveFailover(nil)
 	}
 	if s.Replicas != nil {
 		out.replicas = *s.Replicas
@@ -333,12 +341,15 @@ func buildKamailioStatefulSet(kc *sipv1alpha1.KamailioCluster, configName, confi
 		NodeSelector:                  kc.Spec.NodeSelector,
 		Tolerations:                   kc.Spec.Tolerations,
 		ImagePullSecrets:              kc.Spec.ImagePullSecrets,
-		Affinity: &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
-				LabelSelector: &metav1.LabelSelector{MatchLabels: kamailioSelectorLabels(kc)},
-				TopologyKey:   corev1.LabelHostname,
-			}},
-		}},
+		Affinity: &corev1.Affinity{
+			NodeAffinity: avoidFencedNodes(),
+			PodAntiAffinity: &corev1.PodAntiAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+					LabelSelector: &metav1.LabelSelector{MatchLabels: kamailioSelectorLabels(kc)},
+					TopologyKey:   corev1.LabelHostname,
+				}},
+			},
+		},
 		Containers: []corev1.Container{container},
 		Volumes:    volumes,
 	}

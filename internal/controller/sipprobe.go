@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/textproto"
 	"strconv"
 	"strings"
@@ -37,17 +38,23 @@ const sipProbeConcurrency = 64
 type ProbeFunc func(ctx context.Context, host string, port int32, transport sipv1alpha1.DispatcherTransport, timeout time.Duration) error
 
 // SIPProber sends SIP OPTIONS to every scheduled FreeSWITCH pod of every fleet, each at its fleet's
-// spec.failover.sipProbe period, and keeps each pod's run of failures in memory. When a pod's signal starts or stops
-// failing it sends the pod's fleet on Events, so the fleet's health is decided again at once. It runs on the leader
-// only. After a restart it knows nothing until each pod's probes fail failureThreshold times again, which only
-// delays a verdict.
+// spec.failover.sipProbe period, and an HTTP request every 2 s to the JSON-RPC port of every Kamailio pod that has
+// been ready. It keeps each pod's run of failures in memory. When a pod's signal starts or stops failing it sends
+// the pod's fleet on Events (or KamailioEvents), so the fleet's health is decided again at once. It runs on the
+// leader only. After a restart it knows nothing until each pod's probes fail failureThreshold times again, which
+// only delays a verdict.
 type SIPProber struct {
 	Client client.Reader
 	// Events receives a fleet (a FreeswitchCluster with only its name and namespace) whose pod's signal changed. A
 	// send waits while the channel is full, holding up only the probe that made it, so no change is lost.
 	Events chan event.GenericEvent
-	// Probe is the probe; nil means SIP OPTIONS (SIPOptions).
+	// KamailioEvents receives a Kamailio fleet (a KamailioCluster with only its name and namespace) whose pod's
+	// signal changed, as Events does a FreeSWITCH one.
+	KamailioEvents chan event.GenericEvent
+	// Probe is the probe of a FreeSWITCH pod; nil means SIP OPTIONS (SIPOptions).
 	Probe ProbeFunc
+	// RPCProbe is the probe of a Kamailio pod's JSON-RPC port; nil means HTTPAnswers.
+	RPCProbe ProbeFunc
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 
@@ -103,6 +110,7 @@ type probeTarget struct {
 	port      int32
 	transport sipv1alpha1.DispatcherTransport
 	cfg       failoverSettings
+	rpc       bool // a Kamailio pod's JSON-RPC port, probed over HTTP
 }
 
 // tick starts a probe of every pod that is due one, and forgets pods that have gone.
@@ -140,6 +148,8 @@ func (p *SIPProber) tick(ctx context.Context, sem chan struct{}, wg *sync.WaitGr
 		}
 	}
 
+	targets = append(targets, p.kamailioTargets(ctx, live)...)
+
 	now := p.now()
 	p.mu.Lock()
 	if p.state == nil {
@@ -165,9 +175,12 @@ func (p *SIPProber) tick(ctx context.Context, sem chan struct{}, wg *sync.WaitGr
 	}
 	p.mu.Unlock()
 
-	probe := p.Probe
+	probe, rpcProbe := p.Probe, p.RPCProbe
 	if probe == nil {
 		probe = SIPOptions
+	}
+	if rpcProbe == nil {
+		rpcProbe = HTTPAnswers
 	}
 	for _, t := range due {
 		select {
@@ -179,7 +192,11 @@ func (p *SIPProber) tick(ctx context.Context, sem chan struct{}, wg *sync.WaitGr
 		wg.Go(func() {
 			defer func() { <-sem }()
 			start := p.now()
-			err := probe(ctx, t.host, t.port, t.transport, t.cfg.probeTimeout)
+			run := probe
+			if t.rpc {
+				run = rpcProbe
+			}
+			err := run(ctx, t.host, t.port, t.transport, t.cfg.probeTimeout)
 			if ctx.Err() != nil {
 				p.release([]probeTarget{t})
 				return
@@ -218,18 +235,91 @@ func (p *SIPProber) record(ctx context.Context, t probeTarget, at time.Time, err
 			s.firstFailed = at
 		}
 		s.failures++
-		s.lastErr = "SIP OPTIONS probes unanswered: " + probeErrorText(err)
+		what := "SIP OPTIONS probes"
+		if t.rpc {
+			what = "JSON-RPC port probes"
+		}
+		s.lastErr = what + " unanswered: " + probeErrorText(err)
 		s.failing = s.failures >= t.cfg.probeThreshold
 	}
 	changed := was != s.failing
 	p.mu.Unlock()
-	if changed && p.Events != nil {
-		ev := event.GenericEvent{Object: &sipv1alpha1.FreeswitchCluster{ObjectMeta: metav1.ObjectMeta{Namespace: t.fleet.namespace, Name: t.fleet.name}}}
-		select {
-		case p.Events <- ev:
-		case <-ctx.Done():
+	if changed {
+		sendFleet(ctx, p.Events, p.KamailioEvents, t.fleet)
+	}
+}
+
+// kamailioTargets lists the Kamailio pods to probe, and marks them live. Only pods that have been ready are
+// probed: a standby waiting for an address hasn't started Kamailio, and isn't failing.
+func (p *SIPProber) kamailioTargets(ctx context.Context, live map[types.UID]bool) []probeTarget {
+	log := logf.FromContext(ctx).WithName("sip-prober")
+	var proxies sipv1alpha1.KamailioClusterList
+	if err := p.Client.List(ctx, &proxies, client.UnsafeDisableDeepCopy); err != nil {
+		log.Error(err, "listing Kamailio fleets to probe")
+		return nil
+	}
+	var targets []probeTarget
+	for i := range proxies.Items {
+		kc := &proxies.Items[i]
+		if kc.DeletionTimestamp != nil {
+			continue
+		}
+		cfg := resolveKamailio(kc)
+		var pods corev1.PodList
+		if err := p.Client.List(ctx, &pods, client.InNamespace(kc.Namespace), client.MatchingLabels(kamailioSelectorLabels(kc)), client.UnsafeDisableDeepCopy); err != nil {
+			log.Error(err, "listing Kamailio pods to probe", "fleet", kc.Name, "namespace", kc.Namespace)
+			continue
+		}
+		for j := range pods.Items {
+			pod := &pods.Items[j]
+			if pod.Spec.NodeName == "" || pod.Status.PodIP == "" || !hasBeenReady(pod) {
+				continue
+			}
+			live[pod.UID] = true
+			targets = append(targets, probeTarget{
+				uid: pod.UID, fleet: fleetRef{kind: kindKamailio, namespace: kc.Namespace, name: kc.Name},
+				host: pod.Status.PodIP, port: cfg.rpcPort, cfg: cfg.failover, rpc: true,
+			})
 		}
 	}
+	return targets
+}
+
+// sendFleet sends a fleet, as an object with only its name and namespace, on the channel for its kind. A nil
+// channel drops it. A send waits while the channel is full, so no change is lost.
+func sendFleet(ctx context.Context, freeswitch, kamailio chan event.GenericEvent, f fleetRef) {
+	om := metav1.ObjectMeta{Namespace: f.namespace, Name: f.name}
+	ch, obj := freeswitch, client.Object(&sipv1alpha1.FreeswitchCluster{ObjectMeta: om})
+	if f.kind == kindKamailio {
+		ch, obj = kamailio, &sipv1alpha1.KamailioCluster{ObjectMeta: om}
+	}
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- event.GenericEvent{Object: obj}:
+	case <-ctx.Done():
+	}
+}
+
+// rpcProbeClient makes a new connection for every probe, so each one tests the path to the pod afresh.
+var rpcProbeClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
+// HTTPAnswers sends an HTTP request to host:port and waits up to timeout for any HTTP response. Kamailio's JSON-RPC
+// port answers one without the pod's token with 401, which shows Kamailio alive and reachable without the operator
+// holding every fleet's token. The transport is ignored: it is always TCP.
+func HTTPAnswers(ctx context.Context, host string, port int32, _ sipv1alpha1.DispatcherTransport, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, strconv.Itoa(int(port)))+"/", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := rpcProbeClient.Do(req)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
 }
 
 // probeErrorText is a probe's error without the addresses a dial or read adds (its local port changes with every

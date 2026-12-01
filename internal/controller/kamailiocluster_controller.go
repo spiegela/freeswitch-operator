@@ -41,9 +41,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	sipv1alpha1 "github.com/spiegela/freeswitch-operator/api/v1alpha1"
 )
@@ -64,6 +66,16 @@ type KamailioClusterReconciler struct {
 	NewNotifier NotifierFactory
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
+	// APIReader reads straight from the API server, for fencing a node; nil means the Client.
+	APIReader client.Reader
+	// Probes reads the prober's results for Kamailio's JSON-RPC port; nil means no probe signal.
+	Probes SIPProbeResults
+	// ProbeEvents, when set, delivers fleets whose probe or node lease signal changed (the prober's and
+	// NodeLeases' KamailioEvents).
+	ProbeEvents <-chan event.GenericEvent
+	// NodeLeases reads when each node's lease was last seen renewed; nil means a node is lost only by its Ready
+	// condition.
+	NodeLeases NodeLeaseResults
 }
 
 // +kubebuilder:rbac:groups=sip.instruments.com,resources=kamailioclusters,verbs=get;list;watch;create;update;patch;delete
@@ -143,12 +155,12 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	pods := podList.Items
 	slices.SortFunc(pods, func(a, b corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
 
-	var nodes map[string]*corev1.Node
-	if cfg.addressSource == sipv1alpha1.ExternalAddressNodeExternalIP {
-		var err error
-		if nodes, err = podNodes(ctx, r.Client, pods); err != nil {
-			return ctrl.Result{}, err
-		}
+	nodes, err := podNodes(ctx, r.Client, pods)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.deletePodsOnFencedNodes(ctx, pods, nodes); err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := syncExternalAddresses(ctx, r.Client, cfg.addressSource, cfg.addressPool, pods, nodes); err != nil {
 		return ctrl.Result{}, err
@@ -179,7 +191,12 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	members, ready, updated := fleetMembers(pods, sts.Status.UpdateRevision)
-	status.Members = members
+	status.Members = make([]sipv1alpha1.KamailioMember, len(members))
+	for i, m := range members {
+		status.Members[i] = sipv1alpha1.KamailioMember{Member: m}
+	}
+	healthAgain, healthErr := r.syncHealth(ctx, &kc, fleet, cfg, pods, nodes, status)
+	requeue = minPositive(requeue, healthAgain)
 	status.Replicas = int32(len(pods))
 	status.ReadyReplicas = ready
 	status.UpdatedReplicas = updated
@@ -205,7 +222,44 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			return ctrl.Result{}, err
 		}
 	}
+	if healthErr != nil {
+		return ctrl.Result{}, healthErr
+	}
 	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+// deletePodsOnFencedNodes deletes at once, with no drain, each pod on a fenced node. A fence is a failover's (or a
+// person's) verdict that the node has failed: pools take their addresses off it, so a Kamailio there serves nothing,
+// and the StatefulSet starts its replacement on another node only once the pod is gone. A lost node may never run a
+// drain, so none is waited for.
+func (r *KamailioClusterReconciler) deletePodsOnFencedNodes(ctx context.Context, pods []corev1.Pod, nodes map[string]*corev1.Node) error {
+	for i := range pods {
+		p := &pods[i]
+		if n := nodes[p.Spec.NodeName]; n == nil || !nodeFenced(n) {
+			continue
+		}
+		deleted, err := deleteAtOnce(ctx, r.Client, p)
+		if err != nil {
+			return fmt.Errorf("deleting pod %s on fenced node %s: %w", p.Name, p.Spec.NodeName, err)
+		}
+		if deleted {
+			logf.FromContext(ctx).Info("deleted a pod on a fenced node, to start it on another", "pod", p.Name, "node", p.Spec.NodeName)
+		}
+	}
+	return nil
+}
+
+// deleteAtOnce deletes the pod with no grace period. deleted is false when it was already gone, or already replaced
+// by a new pod of the same name (the UID precondition conflicts).
+func deleteAtOnce(ctx context.Context, c client.Client, p *corev1.Pod) (deleted bool, err error) {
+	uid := p.UID
+	switch err := c.Delete(ctx, p, client.Preconditions{UID: &uid}, client.GracePeriodSeconds(0)); {
+	case apierrors.IsNotFound(err), apierrors.IsConflict(err):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *KamailioClusterReconciler) now() time.Time {
@@ -579,7 +633,7 @@ func (r *KamailioClusterReconciler) syncDispatcher(ctx context.Context, kc *sipv
 }
 
 // newlyActive reports whether a pod is active now that wasn't in the members the status last recorded.
-func newlyActive(before []sipv1alpha1.Member, pods []corev1.Pod) bool {
+func newlyActive(before []sipv1alpha1.KamailioMember, pods []corev1.Pod) bool {
 	was := map[string]bool{}
 	for _, m := range before {
 		if m.State == sipv1alpha1.MemberActive {
@@ -674,7 +728,11 @@ func (r *KamailioClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return out
 	})
 
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr)
+	if r.ProbeEvents != nil {
+		b = b.WatchesRawSource(source.Channel(r.ProbeEvents, &handler.EnqueueRequestForObject{}))
+	}
+	return b.
 		For(&sipv1alpha1.KamailioCluster{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).

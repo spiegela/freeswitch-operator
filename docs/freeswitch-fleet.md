@@ -240,7 +240,7 @@ kubectl taint node <node> sip.instruments.com/fenced- && kubectl label node <nod
 The operator needs `patch` on nodes for the label and the taint.
 
 Fencing a node takes every pool address off it, whatever fleet uses it: a Kamailio pod on a fenced node loses its
-address too.
+address too, and the operator deletes that pod so it starts elsewhere ([Kamailio](kamailio.md#on-a-fenced-node)).
 
 **A failed member's calls survive only with recovery on start**, call tracking in a shared PostgreSQL, and a spare
 that comes up with the failed member's address; they are silent from the node's loss until the replacement has

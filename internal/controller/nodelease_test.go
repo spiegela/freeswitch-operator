@@ -83,12 +83,14 @@ func TestNodeLeasesSendsFleetsOnLapse(t *testing.T) {
 		return p
 	}
 	lease := nodeLease("b", t0, 40)
+	proxy := pod("proxy-0", "", "b")
+	proxy.Labels[sipv1alpha1.KamailioClusterLabel] = "proxy"
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithIndex(&corev1.Pod{}, podNodeNameField, func(o client.Object) []string { return []string{o.(*corev1.Pod).Spec.NodeName} }).
-		WithObjects(&lease, pod("edge-0", "edge", "a"), pod("edge-1", "edge", "b"), pod("other-0", "other", "b"), pod("kamailio-0", "", "b")).
+		WithObjects(&lease, pod("edge-0", "edge", "a"), pod("edge-1", "edge", "b"), pod("other-0", "other", "b"), pod("kamailio-0", "", "b"), proxy).
 		Build()
 	now := t0
-	l := &NodeLeases{Client: c, Events: make(chan event.GenericEvent, 8), Now: func() time.Time { return now }}
+	l := &NodeLeases{Client: c, Events: make(chan event.GenericEvent, 8), KamailioEvents: make(chan event.GenericEvent, 8), Now: func() time.Time { return now }}
 	ctx := context.Background()
 
 	l.tick(ctx)
@@ -111,5 +113,11 @@ func TestNodeLeasesSendsFleetsOnLapse(t *testing.T) {
 	}
 	if len(got) != 2 || !got["telephony/edge"] || !got["telephony/other"] {
 		t.Errorf("fleets sent: %v", got)
+	}
+	if len(l.KamailioEvents) != 1 {
+		t.Fatalf("%d Kamailio events, want one", len(l.KamailioEvents))
+	}
+	if ev := <-l.KamailioEvents; ev.Object.GetName() != "proxy" {
+		t.Errorf("Kamailio fleet sent: %s", ev.Object.GetName())
 	}
 }
