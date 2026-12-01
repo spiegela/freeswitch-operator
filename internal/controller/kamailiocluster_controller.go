@@ -48,6 +48,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	sipv1alpha1 "github.com/spiegela/freeswitch-operator/api/v1alpha1"
+	"github.com/spiegela/freeswitch-operator/internal/addresspool"
 )
 
 const (
@@ -180,13 +181,16 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, err
 	}
 
-	decision := nextPodToReplace(pods, sts.Status.UpdateRevision, cfg.replicas)
-	if err := replacePod(ctx, r.Client, fleet, decision, sts.Status.UpdateRevision); err != nil {
-		return ctrl.Result{}, err
+	var standby map[string]bool
+	if cfg.addressSource == sipv1alpha1.ExternalAddressAddressPool && cfg.requireAddress {
+		var pool sipv1alpha1.SIPAddressPool
+		if err := r.Get(ctx, types.NamespacedName{Name: cfg.addressPool}, &pool); client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, err
+		}
+		standby = settledStandbys(&pool.Status, fleet, pods, sts.Status.UpdateRevision)
 	}
-
-	requeue, err := r.syncDispatcher(ctx, &kc, fleet, cfg, token, sets, pods, status)
-	if err != nil {
+	decision := nextPodToReplace(pods, sts.Status.UpdateRevision, cfg.replicas, standby)
+	if err := replacePod(ctx, r.Client, fleet, decision, sts.Status.UpdateRevision); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -195,14 +199,21 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	for i, m := range members {
 		status.Members[i] = sipv1alpha1.KamailioMember{Member: m}
 	}
+	// Health first: syncDispatcher's JSON-RPC calls to a pod on a lost node each wait out their timeout, which would
+	// hold back the failover that moves its address.
 	healthAgain, healthErr := r.syncHealth(ctx, &kc, fleet, cfg, pods, nodes, status)
+
+	requeue, err := r.syncDispatcher(ctx, &kc, fleet, cfg, token, sets, pods, status)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	requeue = minPositive(requeue, healthAgain)
 	status.Replicas = int32(len(pods))
 	status.ReadyReplicas = ready
 	status.UpdatedReplicas = updated
 	status.CurrentRevision = sts.Status.CurrentRevision
 	status.UpdateRevision = sts.Status.UpdateRevision
-	setFleetConditions(&status.Conditions, kc.Generation, ready, cfg.replicas, decision)
+	setFleetConditions(&status.Conditions, kc.Generation, ready, cfg.replicas-int32(len(standby)), decision)
 	if len(problems) > 0 {
 		meta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: conditionSetConflict, Status: metav1.ConditionTrue, Reason: "FleetLeftOut", Message: strings.Join(problems, "; "), ObservedGeneration: kc.Generation})
 	} else {
@@ -247,6 +258,49 @@ func (r *KamailioClusterReconciler) deletePodsOnFencedNodes(ctx context.Context,
 		}
 	}
 	return nil
+}
+
+// settledStandbys returns the fleet's standbys: pods on the update revision, placed on a node, that wait unready for
+// an external address the pool has none left to give (more replicas than addresses, with one required). A roll
+// doesn't wait for them to become ready, and they don't count against the fleet being ready. Only once the pool is
+// settled: every address is Bound for pods that are on its node (or Fenced, or in a Conflict, so out of reach). An
+// address free, idle, in error or still binding, or claimed for a pod no longer on its node (deleted and recreated
+// elsewhere), may yet go to one of these pods, so meanwhile none counts, and a roll can't replace a second active
+// while the address the first held is on its way to the standby. A pool with no addresses settles nothing.
+func settledStandbys(pool *sipv1alpha1.SIPAddressPoolStatus, fleet fleetRef, pods []corev1.Pod, updateRevision string) map[string]bool {
+	if len(pool.Addresses) == 0 {
+		return nil
+	}
+	nodeOf := map[string]string{}
+	for i := range pods {
+		nodeOf[pods[i].Name] = pods[i].Spec.NodeName
+	}
+	held := map[string]bool{}
+	for i := range pool.Addresses {
+		a := &pool.Addresses[i]
+		switch {
+		case a.State == sipv1alpha1.PoolAddressFenced || a.State == sipv1alpha1.PoolAddressConflict:
+			continue
+		case a.State != sipv1alpha1.PoolAddressBound || len(a.ClaimedBy) == 0 ||
+			addresspool.AwaitingProvider(a) || addresspool.AwaitingAgent(a):
+			return nil
+		}
+		for _, c := range a.ClaimedBy {
+			if c.Kind == fleet.kind && c.Namespace == fleet.namespace && c.Name == fleet.name && nodeOf[c.Pod] != a.Node {
+				return nil
+			}
+		}
+		held[a.Node] = true
+	}
+	standby := map[string]bool{}
+	for i := range pods {
+		p := &pods[i]
+		if p.DeletionTimestamp == nil && p.Spec.NodeName != "" && !held[p.Spec.NodeName] && !podReady(p) &&
+			podRevision(p) == updateRevision {
+			standby[p.Name] = true
+		}
+	}
+	return standby
 }
 
 // deleteAtOnce deletes the pod with no grace period. deleted is false when it was already gone, or already replaced
@@ -594,8 +648,9 @@ func (r *KamailioClusterReconciler) syncDispatcher(ctx context.Context, kc *sipv
 
 	// Kamailio reads the mounted list when it starts, and the kubelet may not have caught that file up yet: a pod
 	// that has become ready since the last reconcile gets the reload and its check too, or it could keep a stale
-	// list while the status says every pod holds the current one.
-	if newlyActive(status.Members, pods) {
+	// list while the status says every pod holds the current one. (kc.Status holds the last reconcile's members;
+	// status.Members is already this one's.)
+	if newlyActive(kc.Status.Members, pods) {
 		status.DispatcherReloadedHash = ""
 	}
 	defer func() {

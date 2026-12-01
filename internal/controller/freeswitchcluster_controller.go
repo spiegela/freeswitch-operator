@@ -188,7 +188,7 @@ func (r *FreeswitchClusterReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	}
 
 	var requeue time.Duration
-	decision := nextPodToReplace(pods, sts.Status.UpdateRevision, cfg.replicas)
+	decision := nextPodToReplace(pods, sts.Status.UpdateRevision, cfg.replicas, nil)
 	if confErr != nil && decision.Outdated > 0 {
 		// The template being rolled to may mount what is now missing; don't trade a working node for one that
 		// can't start.
