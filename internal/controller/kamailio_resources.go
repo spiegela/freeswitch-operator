@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -177,7 +178,9 @@ func buildKamailioRouteService(kc *sipv1alpha1.KamailioCluster) *corev1.Service 
 // kamailioRouteManager marks the route EndpointSlice as the operator's, so Kubernetes' own controllers leave it be.
 const kamailioRouteManager = "freeswitch-operator"
 
-// buildKamailioRouteSlice names each of the fleet's pods, <pod>.<route Service>, at the address it runs on. Unlike
+// buildKamailioRouteSlice names each bind address, <address with dashes>.<route Service>, at the pod holding it, which
+// is what FreeSWITCH routes in-dialog requests to: after a takeover the name reaches the standby that took the
+// address. It also names each of the fleet's pods, <pod>.<route Service>, at the address it runs on. Unlike
 // the names a StatefulSet's own Service gives, these outlast the pod: while a pod has no address (deleted, or a
 // replacement not running yet) its name keeps the address it had in prev. So FreeSWITCH, whose in-dialog requests
 // go to the name, still finds a Kamailio restarting in place where it was, and retransmits until it answers,
@@ -234,8 +237,38 @@ func buildKamailioRouteSlice(kc *sipv1alpha1.KamailioCluster, pods []corev1.Pod,
 			{Name: ptr.To(portSIPTCP), Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(cfg.sipPort)},
 		},
 	}
+	names := make([]string, 0, cfg.replicas)
 	for i := range cfg.replicas {
-		name := fmt.Sprintf("%s-%d", kamailioName(kc), i)
+		names = append(names, fmt.Sprintf("%s-%d", kamailioName(kc), i))
+	}
+	// Each bind address's name, at the pod holding the address (a ready one, while two claim it) and otherwise at
+	// the last one that did. Address names stay once made: a pool's addresses are few and fixed.
+	podNames := map[string]bool{}
+	for _, n := range names {
+		podNames[n] = true
+	}
+	var addrNames []string
+	for h := range held {
+		if !podNames[h] && !strings.HasPrefix(h, kamailioName(kc)+"-") {
+			addrNames = append(addrNames, h)
+		}
+	}
+	for i := range pods {
+		p := &pods[i]
+		bind := p.Annotations[sipv1alpha1.BindAddressAnnotation]
+		if bind == "" || bind == p.Status.PodIP || p.DeletionTimestamp != nil || familyOf(p.Status.PodIP) != family {
+			continue
+		}
+		label := bindAddressLabel(bind)
+		if _, seen := current[label]; !seen {
+			addrNames = append(addrNames, label)
+		} else if !podReady(p) {
+			continue
+		}
+		current[label] = p.Status.PodIP
+	}
+	slices.Sort(addrNames)
+	for _, name := range append(names, slices.Compact(addrNames)...) {
 		addrs := held[name]
 		if ip, ok := current[name]; ok {
 			addrs = []string{ip}
@@ -250,6 +283,17 @@ func buildKamailioRouteSlice(kc *sipv1alpha1.KamailioCluster, pods []corev1.Pod,
 		})
 	}
 	return slice
+}
+
+// bindAddressLabel is a bind address's label in the route Service, as the start script writes it: every character
+// but a letter or digit becomes a dash.
+func bindAddressLabel(addr string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, addr)
 }
 
 // buildKamailioStatefulSet renders the proxy fleet. configName is the snapshot holding the rendered kamailio.cfg,

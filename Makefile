@@ -172,8 +172,9 @@ check-kamailio-cfg: ## Render the KamailioCluster config template's test cases a
 	  echo "kamailio -c $$name.cfg with a bind address: ok"; \
 	  docker run --rm -v "$(KAMAILIO_CFG_DIR):/cfg:ro" $(KAMAILIO_IMAGE) -c -f "/cfg/$$name.cfg" \
 	    -A PUBLIC_ADDR=192.0.2.10 -A PRIVATE_ADDR=127.0.0.1 -A BIND_ADDR=127.0.0.2 \
-	    -A 'PRIVATE_NAME="proxy-kamailio-0.proxy-kamailio-route.default.svc.cluster.local"' >/dev/null || exit 1; \
-	  echo "kamailio -c $$name.cfg with a bind address and a pod name: ok"; \
+	    -A 'PRIVATE_NAME="proxy-kamailio-0.proxy-kamailio-route.default.svc.cluster.local"' \
+	    -A 'BIND_NAME="127-0-0-2.proxy-kamailio-route.default.svc.cluster.local"' >/dev/null || exit 1; \
+	  echo "kamailio -c $$name.cfg with a bind address and its name: ok"; \
 	  docker run --rm -v "$(KAMAILIO_CFG_DIR):/cfg:ro" $(KAMAILIO_IMAGE) -c -f "/cfg/$$name.cfg" \
 	    -A PUBLIC_ADDR=192.0.2.10 -A PRIVATE_ADDR=127.0.0.1 \
 	    -A 'PRIVATE_NAME="proxy-kamailio-0.proxy-kamailio-route.default.svc.cluster.local"' >/dev/null || exit 1; \
@@ -185,7 +186,7 @@ check-kamailio-capture: check-kamailio-cfg ## Run Kamailio with spec.capture and
 	hack/check-kamailio-capture.sh "$(KAMAILIO_CFG_DIR)" "$(KAMAILIO_IMAGE)"
 
 .PHONY: check-kamailio-name
-check-kamailio-name: check-kamailio-cfg ## Run Kamailio with a bind address and its pod's name, and check FreeSWITCH's route back uses the name (needs docker)
+check-kamailio-name: check-kamailio-cfg ## Run Kamailio with a bind address and its name, and check FreeSWITCH's route back uses the name, across a takeover (needs docker)
 	hack/check-kamailio-name.sh "$(KAMAILIO_CFG_DIR)" "$(KAMAILIO_IMAGE)"
 
 .PHONY: check-kamailio-trust

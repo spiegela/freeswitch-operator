@@ -26,21 +26,23 @@ fleet. So a node that has stopped answering leaves rotation after two missed pro
 last node is passed on as `503`.
 
 **The route back from FreeSWITCH.** With a bind address of its own (an [address pool](address-pools.md) that gives
-it one), Kamailio advertises its pod's route name to FreeSWITCH instead of the node's address:
-`<pod>.<name>-kamailio-route.<namespace>.svc.<cluster domain>`. The operator keeps these names itself, in a headless
-Service with no selector and an EndpointSlice it writes: each name points at the pod's address, and keeps the last
-one while the pod has none. So a Kamailio restarting in place is found where it was, and FreeSWITCH's in-dialog
-requests retransmit until it answers, rather than failing at once on a name that doesn't resolve; and a replacement
-on another node is found as soon as it has its address. A call FreeSWITCH recovers on a spare after Kamailio's node
-is lost (both on one node, as on a one-node cluster) sends its re-INVITE and BYE to the name, which reaches
-Kamailio's replacement once there is one: a StatefulSet replaces a pod on a lost node only once that pod is deleted,
-which the operator does as soon as the node is [fenced](#on-a-fenced-node), and until then the name keeps the lost
-node's address. Without a bind address Kamailio has one listener and advertises its public address on both sides: a
+it one), Kamailio advertises the bind address's route name to FreeSWITCH instead of the node's address:
+`<address, with dashes>.<name>-kamailio-route.<namespace>.svc.<cluster domain>`, such as
+`172-18-255-204.proxy-kamailio-route.telephony.svc.cluster.local`. The name follows the address, not the pod: the
+operator keeps it in a headless Service with no selector and an EndpointSlice it writes, pointing at whichever pod
+holds the address, and at the last one that did while none does. So a Kamailio restarting in place is found where it
+was, and FreeSWITCH's in-dialog requests retransmit until it answers, rather than failing at once on a name that
+doesn't resolve; a replacement on another node is found as soon as it has its address; and after a
+[takeover](#on-a-fenced-node) the calls that were up route through the standby that took the address, which answers
+to the name as its own. A call FreeSWITCH recovers on a spare after Kamailio's node is lost (both on one node, as on
+a one-node cluster) sends its re-INVITE and BYE to the name, which reaches whichever Kamailio has the address next.
+Each pod also keeps its own name, `<pod>.<name>-kamailio-route...`, which FreeSWITCH got before address names
+existed: dialogs recorded with it still route through that pod. Without a bind address Kamailio has one listener and advertises its public address on both sides: a
 pool's address moves with the pod. The start script finds the cluster domain in the pod's DNS search list, and falls
 back to the address if it can't.
 
-Kamailio takes its route name as its own whether or not it advertises it (an `alias`), so calls set up through the
-name keep routing through the pod after a restart that came up without a bind address. A Kamailio from before this
+Kamailio takes both names as its own (an `alias`), so calls set up through a name keep routing through the pod after
+a restart that came up without a bind address. A Kamailio from before this
 was built doesn't know the name: rolling the operator back while calls set up through the name are up loses their
 in-dialog requests (each loops back into Kamailio until `483`, or is dropped as untrusted), so let those calls end
 first.
@@ -69,8 +71,9 @@ defaults stop at 32 KB). Every refusal and silent drop is counted and logged ([m
 
 `make check-kamailio-cfg` runs `kamailio -c` on rendered cases in the pinned image, in the lint workflow.
 `make check-kamailio-trust` checks that a trusted source gets an answer and an untrusted one gets none.
-`make check-kamailio-name` checks that, with a bind address, FreeSWITCH gets the pod's name in Record-Route and
-Kamailio takes requests routed to that name as its own (in the lint workflow too).
+`make check-kamailio-name` checks that, with a bind address, FreeSWITCH gets the address's name in Record-Route,
+that Kamailio, and another pod that takes the address over, take requests routed to that name as their own, and that
+the pod's name stays its own (in the lint workflow too).
 
 ## Membership is live
 
