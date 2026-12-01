@@ -19,7 +19,10 @@ import (
 	"github.com/spiegela/freeswitch-operator/internal/addresspool"
 )
 
-const ns = "freeswitch-operator-system"
+const (
+	ns      = "freeswitch-operator-system"
+	poolUID = types.UID("pool-uid")
+)
 
 func setup(t *testing.T, objs ...client.Object) (*Provider, client.Client) {
 	t.Helper()
@@ -34,7 +37,7 @@ func setup(t *testing.T, objs ...client.Object) (*Provider, client.Client) {
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, node)...).Build()
 	pool := &sipv1alpha1.SIPAddressPool{
-		ObjectMeta: metav1.ObjectMeta{Name: "edge-media"},
+		ObjectMeta: metav1.ObjectMeta{Name: "edge-media", UID: poolUID},
 		Spec: sipv1alpha1.SIPAddressPoolSpec{MetalLB: &sipv1alpha1.MetalLBPool{
 			Addresses: []string{"172.18.255.200", "172.18.255.201", "172.18.255.202"}, IPAddressPool: "sip",
 		}},
@@ -207,6 +210,40 @@ func TestPrune(t *testing.T) {
 	}
 	if len(svcs.Items) != 1 || svcs.Items[0].Name != "sip-edge-media-172-18-255-201" || len(eps.Items) != 1 {
 		t.Errorf("after pruning: Services %d, EndpointSlices %d", len(svcs.Items), len(eps.Items))
+	}
+}
+
+// Prune makes the pool the controller of a Service of its own that it doesn't own (made before pools owned their
+// Services, or by an earlier pool of the same name), so that deleting the pool deletes it.
+func TestPruneAdopts(t *testing.T) {
+	ctx := context.Background()
+	p, c := setup(t)
+	obs, _ := p.Observe(ctx)
+	if err := p.Bind(ctx, obs[0], "edge-a"); err != nil {
+		t.Fatal(err)
+	}
+	var svc corev1.Service
+	key := types.NamespacedName{Namespace: ns, Name: "sip-edge-media-172-18-255-200"}
+	if err := c.Get(ctx, key, &svc); err != nil {
+		t.Fatal(err)
+	}
+	if !metav1.IsControlledBy(&svc, &sipv1alpha1.SIPAddressPool{ObjectMeta: metav1.ObjectMeta{UID: poolUID}}) {
+		t.Fatalf("Bind made a Service the pool doesn't control: %+v", svc.OwnerReferences)
+	}
+	stale := svc.OwnerReferences[0]
+	stale.UID = "earlier-pool"
+	svc.OwnerReferences = []metav1.OwnerReference{stale, {APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "cm"}}
+	if err := c.Update(ctx, &svc); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &svc); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.OwnerReferences) != 2 || svc.OwnerReferences[0].Kind != "ConfigMap" || svc.OwnerReferences[1].UID != poolUID {
+		t.Errorf("after Prune, owners %+v", svc.OwnerReferences)
 	}
 }
 

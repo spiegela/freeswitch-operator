@@ -33,6 +33,7 @@ import (
 
 	sipv1alpha1 "github.com/spiegela/freeswitch-operator/api/v1alpha1"
 	"github.com/spiegela/freeswitch-operator/internal/addresspool"
+	"github.com/spiegela/freeswitch-operator/internal/addresspool/metallb"
 )
 
 var poolCounter int
@@ -244,6 +245,42 @@ var _ = Describe("SIPAddressPool controller", func() {
 		_, pool = reconcilePool(w)
 		Expect(w.fake.CallLog()).To(BeEmpty())
 		Expect(pool.Status.Addresses[0].State).To(Equal(sipv1alpha1.PoolAddressConflict))
+	})
+
+	It("makes the pool the controller of its MetalLB Services, so deleting the pool deletes them", func() {
+		w := setup("203.0.113.90") // an AWS pool, made a MetalLB one below
+		opNS := newNamespace(ctx)
+		w.r.NewProvider = metallb.NewFactory(k8sClient, opNS)
+		var pool sipv1alpha1.SIPAddressPool
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: w.pool}, &pool)).To(Succeed())
+		pool.Spec.AWSElasticIP, pool.Spec.MetalLB = nil, &sipv1alpha1.MetalLBPool{Addresses: []string{"172.18.255.210"}}
+		Expect(k8sClient.Update(ctx, &pool)).To(Succeed())
+		a := node(w, "a")
+		var n corev1.Node
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: a}, &n)).To(Succeed())
+		n.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "172.18.0.5"}}
+		Expect(k8sClient.Status().Update(ctx, &n)).To(Succeed())
+		Expect(k8sClient.Create(ctx, fsPod(w.ns, "edge-0", a, "r1"))).To(Succeed())
+
+		reconcilePool(w)
+		var svc corev1.Service
+		key := types.NamespacedName{Namespace: opNS, Name: fmt.Sprintf("sip-%s-172-18-255-210", w.pool)}
+		Expect(k8sClient.Get(ctx, key, &svc)).To(Succeed())
+		// The API server accepts a namespaced object's reference to a cluster-scoped owner; envtest runs no garbage
+		// collector, so the owner reference is what deletes the Service with the pool.
+		Expect(metav1.IsControlledBy(&svc, &pool)).To(BeTrue(), "owners %+v", svc.OwnerReferences)
+
+		By("a Service the pool doesn't own gets the pool as its owner on the next pass")
+		svc.OwnerReferences = nil
+		Expect(k8sClient.Update(ctx, &svc)).To(Succeed())
+		reconcilePool(w)
+		Expect(k8sClient.Get(ctx, key, &svc)).To(Succeed())
+		Expect(metav1.IsControlledBy(&svc, &pool)).To(BeTrue(), "owners %+v", svc.OwnerReferences)
+
+		By("a deleted pool's reconcile leaves its Services to the garbage collector")
+		Expect(k8sClient.Delete(ctx, &pool)).To(Succeed())
+		_, err := w.r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: w.pool}})
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	It("leaves alone an address another pool lists too, in both pools", func() {
