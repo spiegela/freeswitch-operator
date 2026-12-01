@@ -57,16 +57,21 @@ metadata:
   name: carrier-a                     # the peer's tag: X-Edge-Peer, metrics label, permissions tag
 spec:
   parentRefs: [{name: edge}]          # KamailioCluster(s), same namespace (#46)
-  sources: [203.0.113.0/28]           # recognise the peer by source address (#46)
+  sources: [203.0.113.0/28, sip.carrier-a.example]   # addresses or DNS names (#46)
+  # match: {header: {name: X-Twilio-AccountSid, value: AC...}}  # with sources another Peer shares (#46)
   destinations:                       # where calls to the peer go, in failover order (#49)
   - uri: sip:sip.carrier-a.example:5060;transport=udp
   - uri: sip:sip2.carrier-a.example:5060;transport=udp
     healthCheck: false                # default true: probed with OPTIONS
-  numbers:                            # how the peer writes numbers (#48)
-    format: E164                      # E164 | E164NoPlus | National
+  numbers:                            # how the peer writes numbers, each way (#48)
+    inbound: National                 # E164 | E164NoPlus | National
+    outbound: E164NoPlus
     countryCode: "1"                  # with National
-    requestURIHost: termination.carrier-a.example
+  hosts:                              # (#48)
+    from: sbc.instruments.com
+    requestURI: termination.carrier-a.example   # and To
   authSecretRef: {name: carrier-a}    # answer the peer's 401/407 at the edge (#48)
+  # inboundAuthSecretRef: {...}       # challenge the peer, or take its registrations (#79)
   refer: Edge                         # Edge | Pass (#48, #52)
   registrations:                      # (#50)
   - user: "+15550100"
@@ -76,6 +81,7 @@ spec:
   # tls: {caSecretRef, verify}        # (#53)
   # media: {encryption: Required}     # (#54)
   # dtmf: INFO                        # (#55)
+  # sessionTimers: true               # (#80)
 status:
   parents:
   - parentRef: {name: edge}
@@ -92,28 +98,38 @@ What each part decides:
 
 - **The name is the tag.** #46 sketched a separate tag field; the name already is unique where it matters (one
   namespace, one parent) and is what people will search metrics and logs for.
-- **`sources`** become `permissions` address rows. Two Peers claiming overlapping sources set `Accepted=False`
-  (`Conflicted`) on the newer one; the older keeps working. `spec.trustedPeers` renders into the same table, each
+- **`sources`** become `permissions` address rows. A DNS name is resolved by the operator, again at its TTL, with
+  the addresses in status (TeamUp is known by its name). Twilio, Genesys Cloud, Zoom and ElevenLabs signal from
+  addresses their other tenants share, so two Peers may share sources when each says how to tell them apart: a
+  header value (`X-Twilio-AccountSid`), the called number (Zoom, ElevenLabs), or the credential the peer logs in with
+  (Genesys Cloud, #79). Overlapping sources with nothing to tell them apart set `Accepted=False` (`Conflicted`) on
+  the newer Peer; the older keeps working. `spec.trustedPeers` renders into the same table, each
   entry as an address row with its name as the tag, and a `Deprecated` condition on the `KamailioCluster`.
 - **`destinations`** become the peer's dispatcher set. The list order is the failover order (dispatcher's priority
   algorithm). Each is probed unless `healthCheck: false`. The probe interval and thresholds stay cluster-wide,
   because the dispatcher's are global; a per-peer interval would need a second probing mechanism, so the API doesn't
   offer one.
-- **`numbers`** is the peer's dialect. Inbound from the peer, numbers are normalised to E.164; outbound to it, they
-  are written in its format with its Request-URI host. Inside the edge (routes, FreeSWITCH, backends) every number is
-  E.164, so a route never needs to know which peer's format a number came in. Rendered as fixed `dialplan` rules per
-  peer, generated from the enum.
+- **`numbers`** is the peer's dialect, each way: TeamUp sends our numbers as 10 digits and takes 1 plus 10. Numbers
+  from the peer are normalised to E.164, and numbers to it are written in its format, in the Request-URI, From, To,
+  Refer-To and Referred-By. The called user isn't always a number: customer trunks dial a name we give them (up to
+  20 characters, eONE's DNIS limit), and voice AI platforms are reached by SIP user name. Those pass untouched. The
+  backend fleet has a format of its own too (the eONE media servers use 10 digits), set on the `FreeswitchCluster`.
+  Rendered as fixed `dialplan` rules per peer, generated from the enum.
+- **`hosts`** set the From host (TeamUp needs `sbc.instruments.com`, a domain, never an IP) and the Request-URI and To
+  host (Zoom needs its own address). Toward every peer the edge also sets User-Agent and Server, removes Organization
+  and Warning, and replaces the SDP session name.
 - **`authSecretRef`** feeds `uac_auth()` through AVPs filled from the peer's credentials (the #44 spike confirms
-  this works).
+  this works). A route's `backendRef` can name other credentials: a customer's calls to ElevenLabs log in as a
+  different user than the carrier's calls do.
 - **`refer`, `media`, `dtmf`** are flags FreeSWITCH acts on. Each becomes an `htable` entry, and Kamailio stamps it
   as an `X-Edge-*` header on calls to and from the peer. This is the one mechanism every per-peer FreeSWITCH
   behaviour uses (see [Extension points](#extension-points)).
-- **A registered peer gets From right without a field.** The registrar on the deployment this edge replaces requires
-  From to be the registered user, with the caller's number in `P-Asserted-Identity` (#50). The edge does that for any
-  peer with `registrations`; it isn't a separate setting.
+- **A registered peer needs no special caller ID rule.** TeamUp, which we register with, takes the caller's number
+  as the From user, `sbc.instruments.com` as the From host, no `P-Asserted-Identity`, and each INVITE's 407 answered
+  with the registration's login (#50). That is `hosts.from` and `authSecretRef`, nothing registration-specific.
 
 Left out until a peer needs it: per-destination weights and round-robin (`strategy`), `perReplica` registrations,
-inside-network peers, symmetric signaling (#45 decides it, [Open questions](#open-questions)).
+inside-network peers, a codec list (everyone gets G.711 µ-law today).
 
 ## SIPRoute
 
@@ -133,6 +149,8 @@ spec:
     backendRefs:                       # in failover order, like spec.dispatch
     - {kind: FreeswitchCluster, name: edge-east}
     - {kind: FreeswitchCluster, name: edge-west}
+  - matches: [{user: {exact: "+15550199"}, fromPeer: carrier-a}]   # or a name, a SIP user
+    backendRefs: [{kind: Peer, name: voice-ai, authSecretRef: {name: voice-ai-carrier-a}}]
 ---
 kind: SIPRoute
 metadata:
@@ -145,7 +163,6 @@ spec:
     - type: SetCallerID                # (#51) the edge owns the caller ID
       setCallerID: {numbers: ["+15550100", "+15550101"], default: "+15550100"}
     backendRefs: [{kind: Peer, name: carrier-a}, {kind: Peer, name: carrier-b}]
-    maxConcurrentCalls: 50             # (#51), see Open questions
     suspended: false                   # (#51) kill switch: refuse new calls at once
   - matches: [{number: {prefix: "+1900"}}]
     filters: [{type: Reject, reject: {code: 403}}]
@@ -153,7 +170,10 @@ spec:
 
 - **Inbound with no matching route** keeps today's behaviour (`spec.dispatch`), so existing clusters don't change.
 - **Outbound with no matching route is refused** (403, counted). Default deny (#51).
-- **Precedence:** longest prefix, then `fromPeer` over none, then the oldest route. Two rules equal on all three set
+- **Matches:** a number prefix, or an exact user (a number, a name, a SIP user name). An inbound route may send to a
+  Peer as well as a fleet: four of our TeamUp numbers go to a voice AI platform.
+- **Admission is per fleet,** not per route (#51): today's SBC has only its box-wide licence.
+- **Precedence:** exact user, then longest prefix, then `fromPeer` over none, then the oldest route. Two rules equal on all three set
   `Conflicted` on the newer route.
 - **Filters in M5:** `SetCallerID`, `Reject`, `RewriteNumber` (regex; the one escape hatch, for what the Peer's
   `numbers` enum can't say). Rendered into `dialplan` rules, ordered by prefix length.
@@ -170,6 +190,7 @@ a recurrence engine), `SetHeader`, `drouting` and least-cost routing, cross-name
 | `Peer.numbers`, `RewriteNumber`, route matches | `dialplan` | `dialplan.reload` | #48, #31 |
 | `Peer` flags, route IDs, caller ID lists | `htable` `peer`, `route` | `htable.reload` | #48, #51 |
 | `Peer.authSecretRef`, registration secrets | `htable` `cred`, `uacreg` (Secret) | `htable.reload`, `uac.reg_reload` | #48, #50 |
+| `Peer.inboundAuthSecretRef` | `htable` `subscriber` (Secret) | `htable.reload` | #79 |
 | `Peer.registrations` | `uacreg` | `uac.reg_reload`, `uac.reg_enable` per pod | #50 |
 
 - **One `db_text` directory per fleet,** mounted from a projected volume: the non-secret tables from a ConfigMap,
@@ -206,7 +227,7 @@ A reconcile loop is the right place for *desired* state and the wrong place for 
 - **Speed.** The dispatcher probes every 10 s and drops a destination after two misses, per pod, and a `503` drops
   it at once. An operator-driven failover would add a watch, a render and a file sync on top of detection.
 - **Source address.** Peers allow-list the edge's signaling address. Kamailio's probes come from it; the operator's
-  would come from a pod address, or, behind #45's load balancer, a NAT egress the peer may refuse.
+  would come from a pod address the peer may refuse.
 - **Blast radius.** With the operator down, routing must still fail over. The data plane can't depend on it.
 
 So the operator's part is to set the probing flag per destination (`healthCheck`), and to observe:
@@ -235,8 +256,8 @@ waits for it.
 - **Name the common case; escape only where proven.** Enums for number format, REFER handling, transport,
   encryption and DTMF cover the peers we know of. One regex filter, on routes, covers the rest. A new enum value is
   cheaper for users than a regex they have to get right.
-- **Normalise at the boundary.** Numbers are E.164 inside. Peers translate in and out, so routes stay simple and
-  are matched once.
+- **Normalise at the boundary.** Numbers are E.164 between Kamailio's peer side and its routes; each peer and the
+  backend fleet translate in and out, so routes stay simple and are matched once. Names pass as they are.
 - **Data, not code.** Every lookup in the routing script is a hash or table lookup keyed by peer tag or number
   prefix. Adding the hundredth peer adds rows, not script, and costs what the first did.
 - **Reload, never roll.** User-layer changes never restart Kamailio. Only changed tables reload.
@@ -269,8 +290,11 @@ Places later work plugs into without reshaping anything:
 | #49 | Ordered destinations; per-destination `healthCheck`; health from Kamailio's own metrics, status on transitions. |
 | #50 | Operator-driven pod choice through `uac.reg_enable`, not a Lease. |
 | #31 | Cut to prefix and peer matches, three filters, ordered backends. Weights and schedules wait. |
-| #51 | `SetCallerID`, default deny, `suspended`; caps need the decision below. |
+| #51 | `SetCallerID`, default deny, `suspended`; a per-fleet limit, no per-route caps. |
 | #52–#57 | Fields and filters on the same two resources, using the extension points above. |
+| #79 | Peers that log in to us: `inboundAuthSecretRef`, a challenge or a registrar. |
+| #80 | Per-peer call handling: session timers, offers, redirects, UPDATE, quiet backends. |
+| #81 | The addresses a peer allow-lists, in status and docs (#82 for one media address). |
 
 ## Rejected
 
@@ -282,15 +306,19 @@ Places later work plugs into without reshaping anything:
 - **Generated FreeSWITCH XML per peer or route.** FreeSWITCH config stays fixed; Kamailio decides and says so in
   headers.
 
+## Settled by the SBC review (2026-12-01)
+
+- **Concurrent-call caps (#51):** none per route or per customer today, only the box-wide licence, so a per-fleet
+  limit is enough.
+- **Symmetric signaling:** Kamailio runs active with a standby on one pool address, so signaling comes from one
+  address both ways, and #45's load balancer is ruled out.
+- **Peers sharing source addresses:** they do (Twilio, Genesys Cloud, Zoom, ElevenLabs), and are told apart as in
+  [Peer](#peer).
+- **Audio from one address (#81):** each FreeSWITCH node sends media from its own pool address. Peers allow-list the
+  pool's addresses, which are fixed and move with a failover. One media address for a peer that can't take a list
+  is a follow-up (#82).
+
 ## Open questions
 
-- **Concurrent-call caps (#51).** Kamailio is transaction-stateful only, and after #45 any pod can carry any
-  dialog, so it can't count calls without the `dialog` module and shared state. FreeSWITCH holds the calls, but its
-  `limit` hash is per node. Options: per-node caps (the route's cap divided across nodes, approximate), or a shared
-  counter. Decide before #51.
-- **Symmetric signaling (#45).** A Peer needing one address both ways (some PBX trunks, a registrar that answers
-  the REGISTER's source) needs `addressing: Node` or a pinned egress. Likely a Peer field once #45 settles how.
-- **Peers sharing source addresses.** A platform used by two customers signals from the same addresses. Today that's
-  a conflict. If it happens, a Peer also matches on the Request-URI host or the called number.
 - **Is the number format enum enough?** It covers every peer known so far. A peer that needs more gets
   `RewriteNumber` on its routes until a pattern repeats.
