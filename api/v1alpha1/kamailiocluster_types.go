@@ -238,6 +238,10 @@ type KamailioFailoverSpec struct {
 	// +kubebuilder:default=20
 	// +optional
 	NotReadySeconds *int32 `json:"notReadySeconds,omitempty"`
+	// rpcProbe configures the probes of each pod's JSON-RPC port: HTTP requests, each a new connection, that any
+	// answer passes. Its fields and defaults are FreeswitchCluster's sipProbe's.
+	// +optional
+	RPCProbe SIPProbeSpec `json:"rpcProbe,omitzero"`
 }
 
 // KamailioMember is one Kamailio pod, with the operator's verdict on its health.

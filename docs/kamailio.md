@@ -41,6 +41,11 @@ existed: dialogs recorded with it still route through that pod. Without a bind a
 pool's address moves with the pod. The start script finds the cluster domain in the pod's DNS search list, and falls
 back to the address if it can't.
 
+Everything Kamailio sends FreeSWITCH leaves from the pod's own address, the dispatcher's OPTIONS probes included;
+only peers see the bind address. Sent from the bind address, a request can be translated by the node on its way out
+(kind's nodes do it), and the translation outlives the address: once the address has moved on, it catches
+FreeSWITCH's replies to the pod's own address and sends them nowhere.
+
 Kamailio takes both names as its own (an `alias`), so calls set up through a name keep routing through the pod after
 a restart that came up without a bind address. A Kamailio from before this
 was built doesn't know the name: rolling the operator back while calls set up through the name are up loses their
@@ -134,7 +139,9 @@ That also gives an active and a standby on one address. Run more replicas than t
 is fenced the pool moves the address to it, as long as the pool may take addresses off a fenced node (`Authoritative`
 fencing, or `allowAdvisoryFencing`: see [address pools](address-pools.md)). The standby then starts Kamailio.
 
-A standby is never ready, so the fleet doesn't count it. A roll replaces it first, then the active without waiting
+A standby is never ready, so the fleet doesn't count it. Readiness needs Kamailio running in the pod as well as the
+SIP port answering: on a node that comes back, the lost pod's Kamailio can hold the port for a few seconds while it
+drains, and the new standby waiting there would otherwise read ready, be probed, and be failed over. A roll replaces it first, then the active without waiting
 for it. Deleting the active frees the address, which goes to the standby, and the roll waits for that pod to become
 ready before it goes on. `Ready` and `Degraded` compare the ready pods with the replicas less the standbys, so the
 fleet is `Ready` with its standby waiting. A pod counts as a standby only while the pool is settled: every address is
@@ -150,7 +157,7 @@ one of its own in place of `SIPUnreachable`:
 
 | Signal | Fails when |
 | --- | --- |
-| `RPCUnreachable` | 3 HTTP requests in a row to the pod's JSON-RPC port, one every 2 s, get no answer within 2 s |
+| `RPCUnreachable` | `rpcProbe.failureThreshold` HTTP requests in a row to the pod's JSON-RPC port, one every `periodSeconds`, get no answer within `timeoutSeconds` (by default 3, 2 s and 2 s, as FreeSWITCH's `sipProbe`) |
 
 Any HTTP answer counts: without the pod's token Kamailio answers `401`, which shows it running and reachable. A SIP
 probe wouldn't do here, since with `spec.trustedPeers` Kamailio drops the operator's requests unanswered. Only pods
@@ -163,6 +170,7 @@ spec:
     signalsRequired: 2     # 1 or 2
     failAfterSeconds: 5
     notReadySeconds: 20
+    rpcProbe: {periodSeconds: 2, timeoutSeconds: 2, failureThreshold: 3}
 ```
 
 Failing a pod over records it in `status.lastFailover`, fences its node, so the pool moves the address (to the
@@ -172,6 +180,21 @@ over whatever the mode, automatic failovers go one at a time, and the operator n
 once a pod other than the failed one has become ready since it started (the standby, or a replacement on a spare
 node); until then another automatic failover waits, so one with nowhere to go doesn't fence node after node. The
 alerts on member health and failover cover Kamailio fleets too (their `kind` label says which).
+
+### How fast a standby takes over
+
+The failover starts as a FreeSWITCH member's does
+([how fast a lost node is failed over](freeswitch-fleet.md#how-fast-a-lost-node-is-failed-over)), with the JSON-RPC
+probe in place of the SIP one: once the node's lease and `rpcProbe` both count, plus `failAfterSeconds`. With the
+defaults that is 11 to 20 s after the node goes dark; with kind's fast settings (10 s node leases, `rpcProbe` every
+1 s with a 1 s timeout and a threshold of 2, `failAfterSeconds: 2`) 4 to 6 s. The rest takes about 2 s: the fence
+and the delete, the pool moving the address to the standby's node, the standby's start script finding it (it looks
+each second), Kamailio starting, and the next readiness probe (every 2 s).
+
+On kind, sipbench's `proxy-node-lost-mid-call` measured the standby ready 8.1 to 8.6 s after the active's node went
+dark with the fast settings (three runs; the failover started 5 to 6 s after), and 15 s with the default probe. The
+calls that were up kept their audio throughout, since media never runs through Kamailio, and a new call placed
+straight after connected.
 
 ## One Kamailio fleet by default
 

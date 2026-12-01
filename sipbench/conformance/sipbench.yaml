@@ -216,6 +216,18 @@ cases:
     status: covered
     scenarios: [node-lost-mid-call]
 
+  - id: sb-proxy-node-lost-mid-call
+    ref: proxy-node-lost-mid-call
+    title: Losing the active Kamailio's node keeps the calls that were up, and the standby takes new ones
+    area: resilience
+    component: operator
+    expect: >
+      With Kamailio as an active and a standby on one address, the active's node going dark moves the address to
+      the standby, which is ready within 45 s. The calls that were up keep their audio throughout, and each ends
+      cleanly through the standby, from the caller and from the backend; a call placed then connects.
+    status: covered
+    scenarios: [proxy-node-lost-mid-call]
+
   - id: sb-node-blip-mid-call
     ref: node-blip-mid-call
     title: A node dark long enough to be failed over comes back without hanging up the call it lost

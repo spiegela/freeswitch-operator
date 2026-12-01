@@ -1,5 +1,6 @@
-# A local edge: two proxy nodes for Kamailio and three tainted edge nodes for FreeSWITCH, one pod per node on the
-# host network, as on the real edge node groups. Everything else (the operator, the bench) runs on the proxy nodes.
+# A local edge: two proxy nodes for Kamailio (an active and a standby) and three tainted edge nodes for FreeSWITCH,
+# one pod per node on the host network, as on the real edge node groups. Everything else (the operator, MetalLB's
+# controller, the database, monitoring, the bench) runs on the control-plane node, which no scenario takes dark.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: freeswitch-operator

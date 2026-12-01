@@ -45,6 +45,8 @@ type fakeFleet struct {
 	moveAddress string
 	// unfenced are the nodes unfenced.
 	unfenced []string
+	// proxies hold the edge's address, in turn: the first whose node isn't dark holds it.
+	proxies []fleet.ProxyPod
 	// draining are the pods deleted gracefully, whose drain has started.
 	draining map[string]bool
 	// failovers are the pods the runner asked the operator to fail over; each comes back on spare, as one deleted
@@ -73,6 +75,17 @@ func newFakeFleet() *fakeFleet {
 }
 
 func (f *fakeFleet) Name() string { return "telephony/edge" }
+
+func (f *fakeFleet) ProxyHolding(context.Context, string) (fleet.ProxyPod, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.proxies {
+		if !slices.ContainsFunc(slices.Collect(maps.Values(f.blackouts)), func(b fakeBlackout) bool { return b.node == p.Node }) {
+			return p, true, nil
+		}
+	}
+	return fleet.ProxyPod{}, false, nil
+}
 
 func (f *fakeFleet) PodTimes(_ context.Context, pod string) (fleet.PodTimes, error) {
 	f.mu.Lock()
@@ -471,6 +484,45 @@ actions:
 }
 
 // Without an image to run, a blackout fails the timeline rather than skipping silently.
+// The active Kamailio's node goes dark, and the standby takes the edge's address over.
+func TestTimelineProxyBlackout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("places real calls over loopback")
+	}
+	f := newFakeFleet()
+	f.proxies = []fleet.ProxyPod{{Pod: "proxy-kamailio-0", Node: "p0", Ready: true}, {Pod: "proxy-kamailio-1", Node: "p1", Ready: true}}
+	r := withFleet(startMock(t, longRoute), f)
+	r.cfg.BlackoutImage = "sipbench:test"
+	r.cfg.Caps[scenario.BlackoutCapability] = true
+	r.cfg.Caps[scenario.ProxyStandbyCapability] = true
+	res := runScenario(t, r, `
+name: proxy-dark
+requires: [mock, fleet, node-blackout, proxy-standby]
+calls:
+  - id: a
+    to: long
+    steps:
+      - tone: {hz: 600, ms: 20000}
+    expect: {status: 200}
+actions:
+  - {afterAnswered: a, afterMs: 300, blackoutProxy: {forMs: 1500}}
+  - {waitProxyTakeover: {timeoutMs: 1000}}
+  - {hangup: a}
+`)
+	if len(f.blackouts) != 1 || f.blackouts["sipbench-blackout-0"].node != "p0" {
+		t.Errorf("blackouts %v, want one on p0 (the active Kamailio's node)", f.blackouts)
+	}
+	tl := strings.Join(res.Timeline, "\n  ")
+	for _, want := range []string{"Kamailio proxy-kamailio-0 holds 127.0.0.1; p0 is dark for 1.5s", "Kamailio proxy-kamailio-1 on p1 holds 127.0.0.1 and is ready"} {
+		if !strings.Contains(tl, want) {
+			t.Errorf("timeline lacks %q:\n  %s", want, tl)
+		}
+	}
+	if res.Status == statusFail {
+		t.Errorf("failed: %v", res.Failures)
+	}
+}
+
 func TestTimelineBlackoutNeedsAnImage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("places real calls over loopback")

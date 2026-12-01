@@ -203,10 +203,22 @@ type Fleet interface {
 	PodTimes(ctx context.Context, pod string) (PodTimes, error)
 	// Container reports on one of a pod's containers. A pod that is gone reads as a stopped container.
 	Container(ctx context.Context, pod, container string) (ContainerState, error)
+	// ProxyHolding returns the Kamailio pod in the fleet's namespace whose external address is addr (a ready one,
+	// if two claim it), and whether there is one.
+	ProxyHolding(ctx context.Context, addr string) (ProxyPod, bool, error)
 	// RecoversCalls reports whether the fleet keeps its calls in a shared recovery table and recovers them when
 	// FreeSWITCH starts: its spec.env sets TRACK_CALLS to "true" and CORE_DB_DSN (sipbench's FreeSWITCH config reads
 	// both), and spec.recovery is set.
 	RecoversCalls(ctx context.Context) (bool, error)
+}
+
+// KamailioClusterLabel marks a KamailioCluster's pods with the cluster's name.
+const KamailioClusterLabel = "sip.instruments.com/kamailio-cluster"
+
+// ProxyPod is a Kamailio pod as the runner sees it.
+type ProxyPod struct {
+	Pod, Node string
+	Ready     bool
 }
 
 // ContainerState is what the runner sees of a container.
@@ -498,6 +510,27 @@ func (k *kube) ExternalAddresses(ctx context.Context) (map[string]string, error)
 		}
 	}
 	return out, nil
+}
+
+func (k *kube) ProxyHolding(ctx context.Context, addr string) (ProxyPod, bool, error) {
+	pods, err := k.core.CoreV1().Pods(k.ns).List(ctx, metav1.ListOptions{LabelSelector: KamailioClusterLabel})
+	if err != nil {
+		return ProxyPod{}, false, err
+	}
+	var out ProxyPod
+	found := false
+	for _, p := range pods.Items {
+		if p.Annotations[ExternalAddressAnnotation] != addr || p.DeletionTimestamp != nil {
+			continue
+		}
+		ready := slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		})
+		if !found || ready && !out.Ready {
+			out, found = ProxyPod{Pod: p.Name, Node: p.Spec.NodeName, Ready: ready}, true
+		}
+	}
+	return out, found, nil
 }
 
 func (k *kube) SetConfigMapKey(ctx context.Context, name, key, value string) error {

@@ -220,3 +220,17 @@ func TestSettledStandbys(t *testing.T) {
 		})
 	}
 }
+
+// spec.failover.rpcProbe sets the JSON-RPC probes' timing; left out, they keep sipProbe's defaults.
+func TestKamailioRPCProbeSettings(t *testing.T) {
+	kc := &sipv1alpha1.KamailioCluster{Spec: sipv1alpha1.KamailioClusterSpec{Failover: &sipv1alpha1.KamailioFailoverSpec{
+		RPCProbe: sipv1alpha1.SIPProbeSpec{PeriodSeconds: 1, TimeoutSeconds: 1, FailureThreshold: 2},
+	}}}
+	if f := resolveKamailio(kc).failover; f.probePeriod != time.Second || f.probeTimeout != time.Second || f.probeThreshold != 2 {
+		t.Errorf("set: %+v", f)
+	}
+	kc.Spec.Failover.RPCProbe = sipv1alpha1.SIPProbeSpec{}
+	if f := resolveKamailio(kc).failover; f.probePeriod != 2*time.Second || f.probeTimeout != 2*time.Second || f.probeThreshold != 3 {
+		t.Errorf("defaults: %+v", f)
+	}
+}

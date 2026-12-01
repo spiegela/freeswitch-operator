@@ -11,3 +11,13 @@ resources:
   - kamailio-sip.yaml
   - freeswitchcluster.yaml
   - kamailiocluster.yaml
+# The mock backend on the control-plane node, which no scenario takes dark (postgres/ pins the database there too).
+patches:
+  - target: {kind: Deployment, name: mockbackend}
+    patch: |
+      - op: add
+        path: /spec/template/spec/nodeSelector
+        value: {node-role.kubernetes.io/control-plane: ""}
+      - op: add
+        path: /spec/template/spec/tolerations
+        value: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]

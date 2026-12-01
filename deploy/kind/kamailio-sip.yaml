@@ -1,6 +1,6 @@
-# One load-balanced address for in-cluster callers to reach Kamailio's SIP port. The sipbench runner uses
-# proxy-kamailio (the headless Service: each node's own address) instead, as peers outside do, because a call that
-# sends its in-dialog requests from the INVITE's socket can't go through this VIP (see sipbench/k8s/runner-job.yaml).
+# One load-balanced address for in-cluster callers to reach Kamailio's SIP port. The sipbench runner uses the
+# proxies' pool address (hack/kind.sh bench) instead, as peers outside do, because a call that sends its in-dialog
+# requests from the INVITE's socket can't go through this VIP (see sipbench/k8s/runner-job.yaml).
 apiVersion: v1
 kind: Service
 metadata:

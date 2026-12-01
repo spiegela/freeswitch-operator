@@ -21,3 +21,18 @@ spec:
       - eipalloc-0123456789abcdef0
       - eipalloc-0123456789abcdef1
       - eipalloc-0123456789abcdef2
+---
+apiVersion: sip.instruments.com/v1alpha1
+kind: SIPAddressPool
+metadata:
+  labels:
+    app.kubernetes.io/name: freeswitch-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: proxy-signaling
+spec:
+  # Kamailio's one signaling address, held by the active with a standby waiting for it (the KamailioCluster sample
+  # runs two replicas on it). AWS fencing is Authoritative: a failover can take the address off a lost node.
+  awsElasticIP:
+    region: us-east-1
+    allocationIDs:
+      - eipalloc-0123456789abcdef3

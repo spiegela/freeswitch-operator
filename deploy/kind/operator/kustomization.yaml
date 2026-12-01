@@ -12,11 +12,18 @@ images:
     newName: freeswitch-operator
     newTag: dev
 patches:
+  # On the control-plane node, which no scenario takes dark: losing a proxy node must not take the operator too.
   - target: {kind: Deployment, name: controller-manager}
     patch: |
       - op: add
         path: /spec/template/spec/containers/0/imagePullPolicy
         value: IfNotPresent
+      - op: add
+        path: /spec/template/spec/nodeSelector
+        value: {node-role.kubernetes.io/control-plane: ""}
+      - op: add
+        path: /spec/template/spec/tolerations
+        value: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
   - target: {kind: DaemonSet, name: address-agent}
     patch: |
       - op: add

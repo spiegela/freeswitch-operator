@@ -340,6 +340,38 @@ spec:
                     maximum: 3600
                     minimum: 0
                     type: integer
+                  rpcProbe:
+                    description: |-
+                      rpcProbe configures the probes of each pod's JSON-RPC port: HTTP requests, each a new connection, that any
+                      answer passes. Its fields and defaults are FreeswitchCluster's sipProbe's.
+                    properties:
+                      failureThreshold:
+                        default: 3
+                        description: failureThreshold is how many probes in a row
+                          must go unanswered before the signal fails.
+                        format: int32
+                        maximum: 100
+                        minimum: 1
+                        type: integer
+                      periodSeconds:
+                        default: 2
+                        description: periodSeconds between probes of each member.
+                        format: int32
+                        maximum: 300
+                        minimum: 1
+                        type: integer
+                      timeoutSeconds:
+                        default: 2
+                        description: timeoutSeconds each probe waits for an answer,
+                          retransmitting over UDP as a SIP client would.
+                        format: int32
+                        maximum: 60
+                        minimum: 1
+                        type: integer
+                    type: object
+                    x-kubernetes-validations:
+                    - message: timeoutSeconds must not exceed periodSeconds
+                      rule: self.timeoutSeconds <= self.periodSeconds
                   signalsRequired:
                     default: 2
                     description: |-

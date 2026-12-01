@@ -68,6 +68,10 @@ fleet drills run as scenarios:
 - **`node-lost-mid-call`:** take a call's node off the network for two minutes, check the rest of the fleet keeps
   taking calls, and wait for the operator to fence the node and start the member on the spare (the runner unfences
   the node once it is back).
+- **`proxy-node-lost-mid-call`:** take the active Kamailio's node off the network with calls up. The operator fences
+  it and the standby takes the address; the calls keep audio, end from either side through the standby, and a new
+  call connects. The runner reports how long the takeover took (`deploy/kind` runs Kamailio as an active and a
+  standby on one MetalLB address, on two proxy nodes that host nothing else).
 
 These take a few minutes and leave the fleet as they found it (nodes uncordoned, config restored), apart from the
 `SIPBENCH_ROLL` variable `rollFleet` sets.

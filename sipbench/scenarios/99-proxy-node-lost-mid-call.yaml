@@ -1,0 +1,71 @@
+name: proxy-node-lost-mid-call
+area: fleet
+long: true
+description: >
+  The active Kamailio's node goes dark with calls up. Kamailio runs as an active and a standby on one pool address,
+  the edge's address here: the operator finds the active's node lost, fences it, and the pool moves the address to
+  the standby, which starts Kamailio and takes over. Media never runs through Kamailio, so the calls' audio carries
+  on throughout. Once the standby is ready, the calls that were up end, each from one side, and the BYE must get
+  through the standby both ways: from the caller to the address, and from FreeSWITCH to the address's route name,
+  which the operator moves to the standby. A call placed then connects. When the node comes back the runner unfences
+  it, and the lost pod's replacement starts there as the new standby.
+requires: [mock, fleet, node-blackout, proxy-standby]
+timeoutMs: 300000
+backend:
+  routes:
+    long:
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 150000}
+    # Hangs up once the standby has taken over (within the takeover's bound below).
+    hangsup:
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 60000}
+        - hangup: {}
+calls:
+  - id: a
+    to: long
+    steps:
+      - tone: {hz: 600, ms: 150000}
+    maxDurationMs: 160000
+    expect:
+      status: 200
+      tonesHeard: [1000]
+      maxAudioGapMs: 2000
+      endedBy: local
+      backend: {answered: true, tonesHeard: [600], maxAudioGapMs: 2000, endedBy: remote}
+  - id: b
+    to: hangsup
+    steps:
+      - tone: {hz: 600, ms: 150000}
+    maxDurationMs: 160000
+    expect:
+      status: 200
+      tonesHeard: [1000]
+      maxAudioGapMs: 2000
+      endedBy: remote
+      backend: {answered: true, tonesHeard: [600], maxAudioGapMs: 2000, endedBy: local}
+  # Placed once the standby holds the address and is ready.
+  - id: c
+    to: agent
+    startAfter: takeover
+    steps:
+      - tone: {hz: 600, ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      maxSetupMs: 2000
+      tonesHeard: [1000]
+      backend: {answered: true, tonesHeard: [600]}
+actions:
+  - name: dark
+    afterAnswered: b
+    afterMs: 5000
+    blackoutProxy: {forMs: 90000}
+  # The bound on a takeover: the node found lost, fenced, the address moved and bound on the standby's node,
+  # Kamailio started there and ready.
+  - name: takeover
+    waitProxyTakeover: {timeoutMs: 45000}
+  - afterMs: 5000
+    hangup: a
