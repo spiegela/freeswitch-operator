@@ -116,6 +116,51 @@ func TestKamailioRouteSlice(t *testing.T) {
 	}
 }
 
+// A bind address's name follows the address from pod to pod: to the standby that takes it over, while the lost
+// active's name keeps pointing where it was.
+func TestKamailioRouteSliceNamesBindAddresses(t *testing.T) {
+	kc := testKamailioCluster()
+	pod := func(name, ip, bind string, ready bool) corev1.Pod {
+		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.PodStatus{PodIP: ip}}
+		if bind != "" {
+			p.Annotations = map[string]string{sipv1alpha1.BindAddressAnnotation: bind}
+		}
+		if ready {
+			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		}
+		return p
+	}
+	addrs := func(s *discoveryv1.EndpointSlice) map[string]string {
+		out := map[string]string{}
+		for _, ep := range s.Endpoints {
+			out[*ep.Hostname] = strings.Join(ep.Addresses, ",")
+		}
+		return out
+	}
+	// The active holds 172.18.255.204; the standby waits with none.
+	s := buildKamailioRouteSlice(kc, []corev1.Pod{pod("proxy-kamailio-0", "10.0.0.5", "172.18.255.204", true), pod("proxy-kamailio-1", "10.0.0.6", "", false)}, nil)
+	if got := addrs(s); got["172-18-255-204"] != "10.0.0.5" || len(got) != 3 {
+		t.Fatalf("active: %v", got)
+	}
+	// The active's node is lost: its pod is gone and the address has no pod yet. The name keeps its last address.
+	s = buildKamailioRouteSlice(kc, []corev1.Pod{pod("proxy-kamailio-1", "10.0.0.6", "", false)}, s)
+	if got := addrs(s); got["172-18-255-204"] != "10.0.0.5" {
+		t.Fatalf("address moving: %v", got)
+	}
+	// The standby takes the address; the lost pod's replacement, not ready, still claims it as well.
+	s = buildKamailioRouteSlice(kc, []corev1.Pod{pod("proxy-kamailio-0", "10.0.0.7", "172.18.255.204", false), pod("proxy-kamailio-1", "10.0.0.6", "172.18.255.204", true)}, s)
+	if got := addrs(s); got["172-18-255-204"] != "10.0.0.6" || got["proxy-kamailio-0"] != "10.0.0.7" {
+		t.Fatalf("taken over: %v", got)
+	}
+	// A bind address that is the pod's own address gets no name: the start script advertises none for it.
+	if got := addrs(buildKamailioRouteSlice(kc, []corev1.Pod{pod("proxy-kamailio-0", "10.0.0.5", "10.0.0.5", true)}, nil)); len(got) != 1 {
+		t.Fatalf("bind address is the pod's own: %v", got)
+	}
+	if got := bindAddressLabel("fd00::1"); got != "fd00--1" {
+		t.Fatalf("IPv6 label: %q", got)
+	}
+}
+
 func TestKamailioPodMountsAndPorts(t *testing.T) {
 	spec := buildKamailioStatefulSet(testKamailioCluster(), "proxy-kamailio-cfg-abc", "abc").Spec.Template.Spec
 	c := spec.Containers[0]

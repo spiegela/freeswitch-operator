@@ -137,22 +137,23 @@ func TestKamailioStartScriptNamesThePodToFreeswitch(t *testing.T) {
 	const search = "telephony.svc.cluster.local svc.cluster.local cluster.local"
 	out := runKamailioStart(t, "10.0.0.6", search)
 	for _, want := range []string{"-A PUBLIC_ADDR=203.0.113.10", "-A PRIVATE_ADDR=10.0.0.5", "-A BIND_ADDR=10.0.0.6",
-		`-A PRIVATE_NAME="proxy-kamailio-0.proxy-kamailio-route.telephony.svc.cluster.local"`} {
+		`-A PRIVATE_NAME="proxy-kamailio-0.proxy-kamailio-route.telephony.svc.cluster.local"`,
+		`-A BIND_NAME="10-0-0-6.proxy-kamailio-route.telephony.svc.cluster.local"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("with a bind address: no %q in\n%s", want, out)
 		}
 	}
 	// One listener for both sides: the config doesn't advertise the name there, but still knows it as its own.
-	if out := runKamailioStart(t, "", search); !strings.Contains(out, `-A PRIVATE_NAME="proxy-kamailio-0.proxy-kamailio-route.telephony.svc.cluster.local"`) || strings.Contains(out, "BIND_ADDR") {
+	if out := runKamailioStart(t, "", search); !strings.Contains(out, `-A PRIVATE_NAME="proxy-kamailio-0.proxy-kamailio-route.telephony.svc.cluster.local"`) || strings.Contains(out, "BIND_") {
 		t.Errorf("without a bind address:\n%s", out)
 	}
 	// A pod from before these variables, running the new script after a restart (the StatefulSet rolls OnDelete,
 	// and the scripts' ConfigMap updates in place): it starts, with the address.
-	if out := runKamailioStart(t, "10.0.0.6", search, "POD_NAMESPACE", "KAMAILIO_SERVICE"); strings.Contains(out, "PRIVATE_NAME") || !strings.Contains(out, "-A BIND_ADDR=10.0.0.6") {
+	if out := runKamailioStart(t, "10.0.0.6", search, "POD_NAMESPACE", "KAMAILIO_SERVICE"); strings.Contains(out, "_NAME=") || !strings.Contains(out, "-A BIND_ADDR=10.0.0.6") {
 		t.Errorf("without POD_NAMESPACE and KAMAILIO_SERVICE:\n%s", out)
 	}
 	// A cluster domain we can't find: the address, as before.
-	if out := runKamailioStart(t, "10.0.0.6", "example.internal"); strings.Contains(out, "PRIVATE_NAME") || !strings.Contains(out, "-A BIND_ADDR=10.0.0.6") {
+	if out := runKamailioStart(t, "10.0.0.6", "example.internal"); strings.Contains(out, "_NAME=") || !strings.Contains(out, "-A BIND_ADDR=10.0.0.6") {
 		t.Errorf("without the namespace in the search list:\n%s", out)
 	}
 }

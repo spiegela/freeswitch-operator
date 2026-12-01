@@ -36,10 +36,9 @@ addr=""
 bind=""
 [ -s ` + bindAddrFile + ` ] && bind=$(cat ` + bindAddrFile + `)
 set -- -A "PUBLIC_ADDR=$addr" -A "PRIVATE_ADDR=$POD_IP"
-# The pod's route name, which the operator keeps in DNS: with a bind address FreeSWITCH gets it in Record-Route, not
-# the node's address, so a call another node recovers routes back through this pod's replacement, wherever it
-# runs. It is one of Kamailio's own names either way, so a dialog that recorded it still routes through this pod
-# after a restart that came up without one. The cluster domain is the one in our search list.
+# The pod's route name, which the operator keeps in DNS. FreeSWITCH got it in Record-Route before bind addresses had
+# names of their own (below); it stays one of Kamailio's own names, so a dialog that recorded it still routes through
+# this pod. The cluster domain is the one in our search list.
 name=""
 domain=$(awk -v ns="${POD_NAMESPACE:-}.svc." '$1 == "search" { for (i = 2; i <= NF; i++) if (index($i, ns) == 1) { print $i; exit } }' /etc/resolv.conf 2>/dev/null || true)
 if [ -n "${POD_NAMESPACE:-}" ] && [ -n "$domain" ] && [ -n "${KAMAILIO_SERVICE:-}" ]; then
@@ -50,7 +49,11 @@ fi
 if [ -n "$bind" ] && [ "$bind" != "$POD_IP" ]; then
   set -- "$@" -A "BIND_ADDR=$bind"
   if [ -n "$name" ]; then
-    echo "freeswitch-operator: advertising $addr, peers on $bind, nodes on $POD_IP as $name, JSON-RPC on $POD_IP"
+    # FreeSWITCH gets the bind address's name, not the pod's: whichever pod holds the address (this one after a
+    # restart or a move, a standby after a takeover) answers to it, and the operator points it at that pod.
+    bname="$(printf '%s' "$bind" | sed 's/[^A-Za-z0-9]/-/g').$KAMAILIO_SERVICE.$domain"
+    set -- "$@" -A "BIND_NAME=\"$bname\""
+    echo "freeswitch-operator: advertising $addr, peers on $bind, nodes on $POD_IP as $bname (and $name), JSON-RPC on $POD_IP"
   else
     echo "freeswitch-operator: advertising $addr, peers on $bind, nodes and JSON-RPC on $POD_IP (no pod name: no cluster domain in /etc/resolv.conf, or no POD_NAMESPACE or KAMAILIO_SERVICE)"
   fi
