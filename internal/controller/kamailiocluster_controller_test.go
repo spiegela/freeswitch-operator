@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -363,6 +364,33 @@ var _ = Describe("KamailioCluster controller", func() {
 		reconcileProxy(r, ns)
 		Expect(gone("proxy-kamailio-0")).To(BeFalse(), "never two at once")
 		Expect(meta.IsStatusConditionTrue(getProxy(ns).Status.Conditions, conditionProgressing)).To(BeTrue())
+	})
+
+	It("deletes its pod on a fenced node at once, and keeps its pods off fenced nodes", func() {
+		ns := newNamespace(ctx)
+		Expect(k8sClient.Create(ctx, newProxy(ns, nil))).To(Succeed())
+		r := &KamailioClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		reconcileProxy(r, ns)
+		var sts appsv1.StatefulSet
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "proxy-kamailio"}, &sts)).To(Succeed())
+		Expect(sts.Spec.Template.Spec.Affinity.NodeAffinity).To(Equal(avoidFencedNodes()))
+
+		fenced := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: ns + "-a", Labels: map[string]string{sipv1alpha1.FencedLabel: fencedValue}}}
+		healthy := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: ns + "-b"}}
+		for i, n := range []*corev1.Node{fenced, healthy} {
+			Expect(k8sClient.Create(ctx, n)).To(Succeed())
+			p := kamailioPod(ns, fmt.Sprintf("proxy-kamailio-%d", i), fmt.Sprintf("10.0.9.%d", i+1), "r1")
+			p.Spec.NodeName = n.Name
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		}
+		reconcileProxy(r, ns)
+		gone := func(name string) bool {
+			var p corev1.Pod
+			err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &p)
+			return apierrors.IsNotFound(err) || (err == nil && p.DeletionTimestamp != nil)
+		}
+		Expect(gone("proxy-kamailio-0")).To(BeTrue(), "on the fenced node")
+		Expect(gone("proxy-kamailio-1")).To(BeFalse(), "on a healthy node")
 	})
 
 	It("takes trusted peers as named CIDR lists and refuses anything else", func() {

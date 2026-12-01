@@ -309,6 +309,48 @@ spec:
                 x-kubernetes-validations:
                 - message: addressPoolRef is set exactly when source is AddressPool
                   rule: (has(self.source) && self.source == 'AddressPool') == has(self.addressPoolRef)
+              failover:
+                description: |-
+                  failover configures how the operator watches each Kamailio pod's health and what it does about one that has
+                  failed. Unset, it reports health only.
+                properties:
+                  failAfterSeconds:
+                    default: 5
+                    description: failAfterSeconds is how long that many signals must
+                      keep failing before the pod is Failed.
+                    format: int32
+                    maximum: 3600
+                    minimum: 0
+                    type: integer
+                  mode:
+                    default: Detect
+                    description: |-
+                      mode is Detect (report health; fail over only pods a person annotates sip.instruments.com/fail-over) or
+                      Automatic (also fail over a pod found Failed, one at a time, and only one that has been ready).
+                    enum:
+                    - Detect
+                    - Automatic
+                    type: string
+                  notReadySeconds:
+                    default: 20
+                    description: |-
+                      notReadySeconds is how long a pod that has been ready must stay unready before readiness counts as a failing
+                      signal.
+                    format: int32
+                    maximum: 3600
+                    minimum: 0
+                    type: integer
+                  signalsRequired:
+                    default: 2
+                    description: |-
+                      signalsRequired is how many independent signals must fail together before a pod is Failed. With 2, a node
+                      whose kubelet is lost but whose Kamailio still answers stays Suspect. The readiness signal doesn't count while
+                      the node is lost, so 2 is the most there can be.
+                    format: int32
+                    maximum: 2
+                    minimum: 1
+                    type: integer
+                type: object
               image:
                 description: image is the Kamailio image (6.0 or later), with kamailio,
                   /bin/sh, wget and nc. Pin it by digest.
@@ -551,8 +593,9 @@ spec:
               conditions:
                 description: |-
                   conditions: Ready (every member ready and current), Available (at least one member takes calls),
-                  Progressing (a rolling update is under way), Degraded (fewer ready members than replicas) and SetConflict
-                  (a fleet in dispatch is left out: missing, without spec.dispatcher, or sharing another's setID).
+                  Progressing (a rolling update is under way), Degraded (fewer ready members than replicas), SetConflict
+                  (a fleet in dispatch is left out: missing, without spec.dispatcher, or sharing another's setID) and
+                  MembersHealthy (no pod Suspect or Failed, and no failover waiting for a pod to take over).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -627,10 +670,70 @@ spec:
                 description: dispatcherUpdatedAt is when the combined list last changed.
                 format: date-time
                 type: string
+              lastFailover:
+                description: |-
+                  lastFailover is the fleet's latest failover. Another automatic failover waits until a pod has become ready
+                  since it started (a standby that took the address over, or the replacement), so a failover with nowhere to go
+                  doesn't fence node after node.
+                properties:
+                  completedAt:
+                    description: completedAt is when the replacement pod became ready,
+                      or when the fleet was scaled down past the pod.
+                    format: date-time
+                    type: string
+                  failedAt:
+                    description: |-
+                      failedAt is, for an automatic failover, when the member became Failed: its signals counted for
+                      failAfterSeconds.
+                    format: date-time
+                    type: string
+                  node:
+                    description: node the pod ran on, which the operator fenced.
+                    type: string
+                  pod:
+                    description: pod failed over.
+                    type: string
+                  podDeletedAt:
+                    description: podDeletedAt is when the operator had fenced the
+                      node and deleted the pod.
+                    format: date-time
+                    type: string
+                  podUID:
+                    description: podUID of the pod that was deleted, so its replacement
+                      can be told apart.
+                    type: string
+                  reason:
+                    description: reason gives the signals or the request behind the
+                      failover.
+                    type: string
+                  replacementNode:
+                    description: replacementNode is where the replacement pod runs.
+                    type: string
+                  signalsSince:
+                    description: |-
+                      signalsSince is, for an automatic failover, when the earliest of the counted signals behind it began: for
+                      NodeLost the node's last lease renewal, for SIPUnreachable the first probe that failed.
+                    format: date-time
+                    type: string
+                  startedAt:
+                    description: startedAt is when the operator decided to fail the
+                      member over and recorded it, before fencing the node.
+                    format: date-time
+                    type: string
+                  trigger:
+                    description: trigger is Automatic or Manual.
+                    type: string
+                required:
+                - pod
+                - podUID
+                - startedAt
+                - trigger
+                type: object
               members:
                 description: members, one per pod, in name order.
                 items:
-                  description: Member is one FreeSWITCH pod as the operator sees it.
+                  description: KamailioMember is one Kamailio pod, with the operator's
+                    verdict on its health.
                   properties:
                     address:
                       description: 'address Kamailio dispatches to: the node''s private
@@ -639,6 +742,54 @@ spec:
                     externalAddress:
                       description: externalAddress the pod advertises to peers.
                       type: string
+                    health:
+                      description: health is the operator's verdict on the pod, from
+                        its signals.
+                      properties:
+                        message:
+                          description: message says why the member is in its state,
+                            and what the operator will or won't do about it.
+                          type: string
+                        signals:
+                          description: |-
+                            signals failing now. A signal still within its grace period (notReadySeconds, the probe's failureThreshold)
+                            isn't listed yet.
+                          items:
+                            description: HealthSignal is one failing view of a member.
+                            properties:
+                              counted:
+                                description: |-
+                                  counted is false when the signal fails for every member of the fleet at once and so doesn't count toward
+                                  Failed.
+                                type: boolean
+                              message:
+                                description: 'message gives the detail: the node''s
+                                  condition, the last probe''s error.'
+                                type: string
+                              since:
+                                description: since is when the problem the signal
+                                  reports began.
+                                format: date-time
+                                type: string
+                              type:
+                                description: 'type of signal: NodeLost, NotReady or
+                                  SIPUnreachable.'
+                                type: string
+                            required:
+                            - counted
+                            - since
+                            - type
+                            type: object
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - type
+                          x-kubernetes-list-type: map
+                        state:
+                          description: state is Healthy, Suspect or Failed.
+                          type: string
+                      required:
+                      - state
+                      type: object
                     node:
                       description: node the pod runs on.
                       type: string

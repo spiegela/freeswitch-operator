@@ -148,6 +148,8 @@ const (
 	SignalNotReady HealthSignalType = "NotReady"
 	// SignalSIPUnreachable means the operator's SIP OPTIONS probes to the member's SIP port go unanswered.
 	SignalSIPUnreachable HealthSignalType = "SIPUnreachable"
+	// SignalRPCUnreachable means the operator's probes to a Kamailio pod's JSON-RPC port go unanswered.
+	SignalRPCUnreachable HealthSignalType = "RPCUnreachable"
 )
 
 // FailoverTrigger says what started a failover.

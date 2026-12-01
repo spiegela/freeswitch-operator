@@ -507,4 +507,18 @@ func TestDecideFenced(t *testing.T) {
 			t.Errorf("plan: %s", got)
 		}
 	})
+	t.Run("one address: a standby takes it from the fenced active", func(t *testing.T) {
+		// Two Kamailio pods and one address: proxy-1 on b waits for one, as a standby. Fencing a moves it to b.
+		in := Input{
+			Observed: []Address{addr("eip1", "i-a")}, Nodes: nodes("a", "b"), MayFence: true,
+			Claimants: []Claimant{claimant("proxy-0", "a"), claimant("proxy-1", "b")},
+		}
+		if p := Decide(in); summary(p) != " | eip1:Bound@a" || p.Waiting["b"] == "" {
+			t.Fatalf("before the fence: %s, waiting %v", summary(p), p.Waiting)
+		}
+		in.Fenced = map[string]bool{"a": true}
+		if got := summary(Decide(in)); got != "unbind eip1, bind eip1 b | eip1:Bound@b" {
+			t.Errorf("after the fence: %s", got)
+		}
+	})
 }
