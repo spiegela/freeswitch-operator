@@ -284,7 +284,7 @@ Places later work plugs into without reshaping anything:
 | Story | Change from this design |
 | --- | --- |
 | #44 spike | Also check: `db_text` from a projected volume (ConfigMap and Secret in one directory, with its `version` table); `uac.reg_enable` / `reg_disable` per pod; `dispatcher:dst-down` updating a metric. |
-| #45 LoadBalancer | Unchanged here; it decides symmetric signaling, which becomes a Peer field. |
+| #45 | Ruled out as a LoadBalancer (see [Settled](#settled-by-the-sbc-review-2026-12-01)); now an active and a standby on one pool address. |
 | #46 Peer | Name as tag; `parentRefs`; `status.parents`; the generalised table loop with `permissions` as its second table. |
 | #48 | `numbers` as an enum, not regex rules; `refer` builds the `X-Edge-*` mechanism. |
 | #49 | Ordered destinations; per-destination `healthCheck`; health from Kamailio's own metrics, status on transitions. |
