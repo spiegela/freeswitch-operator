@@ -1,0 +1,48 @@
+== setup
+/dbtext in the pod:
+      total 4
+      drwxrwxrwt    3 root     root           220 Dec  2 22:43 .
+      drwxr-xr-x    1 root     root          4096 Dec  2 22:43 ..
+      drwxr-xr-x    2 root     root           180 Dec  2 22:43 ..2026_12_02_22_43_41.1212868766
+      lrwxrwxrwx    1 root     root            32 Dec  2 22:43 ..data -> ..2026_12_02_22_43_41.1212868766
+      lrwxrwxrwx    1 root     root            14 Dec  2 22:43 address -> ..data/address
+      lrwxrwxrwx    1 root     root            11 Dec  2 22:43 cred -> ..data/cred
+      lrwxrwxrwx    1 root     root            15 Dec  2 22:43 dialplan -> ..data/dialplan
+      lrwxrwxrwx    1 root     root            22 Dec  2 22:43 dispatcher.list -> ..data/dispatcher.list
+      lrwxrwxrwx    1 root     root            11 Dec  2 22:43 peer -> ..data/peer
+      lrwxrwxrwx    1 root     root            13 Dec  2 22:43 uacreg -> ..data/uacreg
+      lrwxrwxrwx    1 root     root            14 Dec  2 22:43 version -> ..data/version
+
+== 3a. db_text from a projected volume (ConfigMap + Secret in one directory, with version)
+PASS  loads: 127.0.0.1 isn't in the address table yet (403)
+      SIP/2.0 403 Unknown Peer
+PASS  the Secret's cred table loaded into htable cred
+      {"jsonrpc":"2.0","result":{"item":{"name":"mockpeer::password","value":"first","flags":2,"expire":"NEVER"}},"id":1}
+PASS  ConfigMap edit: the kubelet updated the file in place
+      after 2s
+PASS  before a reload, Kamailio still answers from the old table (403)
+      SIP/2.0 403 Unknown Peer
+PASS  after permissions.addressReload: 127.0.0.1 is kind-peer
+      SIP/2.0 200 OK X-Edge-Peer: kind-peer
+PASS  Secret edit: the kubelet updated the files in place
+      after 4s
+PASS  after htable.reload cred: the new password
+      {"jsonrpc":"2.0","result":{"item":{"name":"mockpeer::password","value":"second","flags":2,"expire":"NEVER"}},"id":1}
+PASS  after uac.reg_reload: the Secret's uacreg row (flags 1: disabled)
+      {"l_uuid":"reg1","r_domain":"192.0.2.1","flags":1}
+
+PASS  the pod never restarted
+      restartCount 0
+      total 4
+      drwxrwxrwt    3 root     root           220 Dec  2 22:44 .
+      drwxr-xr-x    1 root     root          4096 Dec  2 22:43 ..
+      drwxr-xr-x    2 root     root           180 Dec  2 22:44 ..2026_12_02_22_44_06.264046701
+      lrwxrwxrwx    1 root     root            31 Dec  2 22:44 ..data -> ..2026_12_02_22_44_06.264046701
+      lrwxrwxrwx    1 root     root            14 Dec  2 22:43 address -> ..data/address
+      lrwxrwxrwx    1 root     root            11 Dec  2 22:43 cred -> ..data/cred
+      lrwxrwxrwx    1 root     root            15 Dec  2 22:43 dialplan -> ..data/dialplan
+      lrwxrwxrwx    1 root     root            22 Dec  2 22:43 dispatcher.list -> ..data/dispatcher.list
+      lrwxrwxrwx    1 root     root            11 Dec  2 22:43 peer -> ..data/peer
+      lrwxrwxrwx    1 root     root            13 Dec  2 22:43 uacreg -> ..data/uacreg
+      lrwxrwxrwx    1 root     root            14 Dec  2 22:43 version -> ..data/version
+== 9 passed, 0 failed

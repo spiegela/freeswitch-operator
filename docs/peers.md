@@ -52,9 +52,9 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
 - **Everything reloads live.** Peer data lives in `db_text` tables the operator renders: `permissions` addresses,
   `dialplan` rules, `uac` registrations, and an `htable` for per-peer flags and digest credentials. Each reloads
   over JSON-RPC, so none of it restarts the fleet. `spec.trustedPeers` moves into the `permissions` table too.
-  `uac_auth()` would read credentials from AVPs filled from that table, not from the static `credential` parameter.
-  The module docs don't fully settle whether that works without the parameter, so sipbench's challenging peer mock
-  has to confirm it, and confirm that `db_text` serves each module, before we rely on them.
+  `uac_auth()` reads credentials from AVPs filled from that htable, with no static `credential` parameter. The #44
+  spike checked all of this against sipbench's peer mock, and found what the build has to get right
+  ([below](#what-the-44-spike-settled)).
 - **Health checks are per destination.** Kamailio already runs `ds_probing_mode 3`, which probes only the
   destinations that carry the probing flag (`8`). The operator sets that flag on every FreeSWITCH node, and would
   set it on a peer's destinations unless that peer asked for no health checks.
@@ -77,8 +77,8 @@ source address, or challenge each call. So this is built when the first peer nee
 
 - Kamailio's `uac` module registers for each configured number and re-registers before expiry. The carrier then
   sends calls to Kamailio, which dispatches them like any other.
-- Credentials come from a Kubernetes Secret. The operator renders the registrations table and reloads it over
-  JSON-RPC.
+- Credentials come from a Kubernetes Secret. The operator renders the registrations table and loads each changed
+  row over JSON-RPC (`uac.reg_refresh`).
 - **Registration mode is per peer,** because carriers treat several contacts for one number differently: some try
   each one, some keep only the latest, some reject the second.
   - `single` (the default) registers from one Kamailio pod. When that pod drains, the operator moves the
@@ -108,3 +108,54 @@ FreeSWITCH advertises would send their RTP somewhere they can't reach.
   audio flows both ways.
 
 This stays in the one Kamailio fleet; an inside peer isn't a reason for a second one.
+
+## What the #44 spike settled
+
+Before the Peer resource (#46) was built on these modules, the #44 spike ran each against Kamailio 6.0.8 (the
+pinned image) and sipbench's mock as a peer: a table edited, reloaded over JSON-RPC, and the next request checked,
+with no restart. The config, tables and scripts are in [`hack/spike-44`](../hack/spike-44) (`run.sh` on docker
+compose, `kind.sh` on the kind cluster), with their output in `hack/spike-44/results/`.
+
+| Claim | Result |
+| --- | --- |
+| `permissions` address table from `db_text`, `permissions.addressReload` | Works. A new row turns a source's 403 into its peer tag (`peer_tag_avp`). Needs `load_backends 1` (no `trusted` table). |
+| `htable` from `db_text`, `htable.reload <name>` | Works, for per-peer flags (`peer`) and credentials (`cred`) alike. |
+| `dialplan` from `db_text`, `dialplan.reload` | Works: `2125550199` from a National peer reaches the peer mock as `+12125550199` after one rule and a reload. |
+| `uac` registrations from `db_text` (`uacreg`), reloaded over JSON-RPC | Works, through the registrar's 401, with credentials from the table. With limits, below. |
+| `uac_auth()` from AVPs, no `credential` parameter | Works for 407 and 401. A wrong password gets the peer's second challenge passed back, not a loop. |
+| `db_text` from a projected volume (ConfigMap and Secret in one directory, with `version`) | Works on kind: the kubelet replaces the files in place (symlinks into `..data`), and a reload picks the change up. Until the reload, Kamailio keeps answering from the old table. |
+| `uac.reg_enable` / `reg_disable` per pod, every pod holding the same `uacreg` | Works, with the protocol below. |
+| `event_route[dispatcher:dst-down]` / `dst-up` setting a gauge | Works: `peer_destination_up{peer,uri}` goes to 0 when the peer stops answering probes and back to 1. |
+
+What the build has to get right, none of which the module docs say plainly:
+
+- **`db_text` caches every table unless `db_mode` is 1.** By default it reads each file once, at startup, and a
+  module's reload reads that copy: the first run of the spike reloaded and saw nothing change. With
+  `modparam("db_text", "db_mode", 1)` it re-reads a file whose modification time has changed. The shipped template
+  needs it.
+- **Render `db_text` exactly.** An empty field is NULL, so a column that may be empty is declared `(string,null)` in
+  the header (`uacreg`'s `auth_ha1`, `contact_addr`, `socket`). `dialplan` refuses a NULL `attrs`, so every rule
+  carries one (the peer's tag). `:` and `\` in a value are escaped (`\:`, `\\`), which every htable key
+  (`carrier-a::refer`) and SIP URI needs. **A last row without a trailing newline is silently dropped**, so every
+  row ends in one. Each table also needs its row in `version` (`address` 6, `dialplan` 2, `htable` 2 for each
+  htable's table, `uacreg` 5).
+- **The realm is optional.** With `$avp(auth_realm)` unset, `uac_auth()` answers whatever realm the peer names; set,
+  it must match or the challenge goes unanswered. A Peer's credentials Secret needs only a username and password.
+- **`uac.reg_reload` runs at most once per 30 s per pod** (`reload_delta`): a second one sooner fails with "Failed
+  to shift records". The guard protects records that in-flight transactions still point at, so it isn't lowered.
+  Change registrations one row at a time instead: `uac.reg_refresh <l_uuid>` loads an added or changed row (no
+  limit), and `uac.reg_remove <l_uuid>` drops a deleted one.
+- **A registration's on/off state comes from the table on every load.** `reg_refresh` and `reg_reload` reset it to
+  the row's `flags`. So for `single` mode the operator renders the row disabled (`flags` 1) on every pod, and
+  `uac.reg_enable` on the chosen pod, again after every refresh that touches the row. A pod that restarts comes up
+  disabled, which is the safe way round. `perReplica` renders `flags` 0.
+- **`reg_disable` sends nothing.** The carrier keeps the old contact until it expires. `uac.reg_unregister` sends
+  `Expires: 0` at once, but leaves the pod's copy of the row with expires 0, so a later `reg_enable` there registers
+  nothing until a `reg_refresh` restores the row. Moving a registration is therefore: `reg_refresh` and `reg_enable`
+  on the new pod, then `reg_disable` and `reg_unregister` on the old one (or the old one first, for a carrier that
+  refuses a second contact).
+- **The dispatcher's event routes know only the destination's URI** (`$ru`; `$du` is empty, and there is no set ID
+  or attribute). The operator renders a `dst::<uri>` key per destination into the `peer` htable to name its peer
+  for the gauge's label. The series exists only after a destination's first transition, so "all of a peer's
+  destinations are down" has to be written over `== 0`, not over absent series, and a removed destination's series
+  stays until the pod restarts.
