@@ -173,6 +173,9 @@ func (r *FreeswitchClusterReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := syncKamailioSources(ctx, r.Client, fsc.Namespace, fsc.Name, pods); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	if confErr == nil && stsErr == nil {
 		keep := map[string]bool{}
@@ -771,7 +774,11 @@ func (r *FreeswitchClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			seen[key] = true
 			out = append(out, reconcile.Request{NamespacedName: key})
 		}
-		return out
+		return append(out, nodeToDispatchedFleets(ctx, r.Client, o.(*corev1.Node))...)
+	})
+	// A KamailioCluster's dispatch list and nodeSelector decide its fleets' Kamailio sources.
+	proxyToFleets := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
+		return dispatchedFleets(o.(*sipv1alpha1.KamailioCluster))
 	})
 
 	b := ctrl.NewControllerManagedBy(mgr)
@@ -787,6 +794,7 @@ func (r *FreeswitchClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Pod{}, podToCluster).
 		Watches(&discoveryv1.EndpointSlice{}, sliceToCluster).
 		Watches(&corev1.Node{}, nodeToClusters).
+		Watches(&sipv1alpha1.KamailioCluster{}, proxyToFleets).
 		Watches(&corev1.ConfigMap{}, configToClusters).
 		Watches(&sipv1alpha1.SIPAddressPool{}, fleetsUsingPool(mgr.GetClient(), func() client.ObjectList { return &sipv1alpha1.FreeswitchClusterList{} })).
 		Named("freeswitchcluster").

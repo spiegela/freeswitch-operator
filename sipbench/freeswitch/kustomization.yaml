@@ -32,5 +32,6 @@ configMapGenerator:
   - name: freeswitch-bin           # path: bin
     files:
       - conf/bin/env.sh
+      - conf/bin/kamailio-acl.sh
       - conf/bin/podinfo.sh
       - conf/bin/profile-name.sh

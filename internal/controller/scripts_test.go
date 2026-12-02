@@ -39,12 +39,20 @@ func runScript(t *testing.T, name, status, sofia string, env ...string) (int, st
 	// The command is fs_cli's last argument; FAKE_ARGS, when set, collects every call's arguments. FAKE_MISS, when
 	// set, names a file the first call creates, answering nothing.
 	fake := "#!/bin/sh\nfor a; do last=$a; done\n[ -n \"$FAKE_ARGS\" ] && echo \"$*\" >>\"$FAKE_ARGS\"\n" +
-		"if [ -n \"$FAKE_MISS\" ] && [ ! -e \"$FAKE_MISS\" ]; then : >\"$FAKE_MISS\"; exit 1; fi\ncase \"$last\" in\n  status) cat '" + bin + "/status.out' ;;\n  'sofia status') cat '" + bin + "/sofia.out' ;;\nesac\n"
+		"if [ -n \"$FAKE_MISS\" ] && [ ! -e \"$FAKE_MISS\" ]; then : >\"$FAKE_MISS\"; exit 1; fi\ncase \"$last\" in\n  status) cat '" + bin + "/status.out' ;;\n  'sofia status') cat '" + bin + "/sofia.out' ;;\n" +
+		"  'reloadacl reloadxml') [ -z \"$FAKE_RELOAD_FAILS\" ] && echo '+OK acl reloaded' ;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(bin, "fs_cli"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("/bin/sh", filepath.Join(dir, name))
-	cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin"}, env...)
+	// Readiness needs the operator's list of Kamailio's addresses; by default it has one, already loaded.
+	sources, loaded := filepath.Join(bin, "kamailio-sources"), filepath.Join(bin, "kamailio-sources-loaded")
+	for _, f := range []string{sources, loaded} {
+		if err := os.WriteFile(f, []byte("10.0.0.5"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin", "FS_KAMAILIO_SOURCES_FILE=" + sources, "FS_KAMAILIO_SOURCES_LOADED=" + loaded}, env...)
 	out, err := cmd.CombinedOutput()
 	if exit, ok := err.(*exec.ExitError); ok {
 		return exit.ExitCode(), string(out)
@@ -90,6 +98,42 @@ func TestReadyScriptRunsTheStartupChecks(t *testing.T) {
 	}
 	if code, out := runScript(t, readyScriptName, fsReady, sofiaTwoProfiles, "FS_SIP_PORT=5060", "FS_REQUIRE_EXTERNAL_ADDRESS=true"); code == 0 || !strings.Contains(out, "external address") {
 		t.Fatalf("a required external address must be checked first: %d %q", code, out)
+	}
+}
+
+// Readiness waits for the operator's list of Kamailio's addresses, and reloads FreeSWITCH's ACLs once for each
+// change to it: a pod isn't ready on a list it hasn't loaded.
+func TestReadyScriptLoadsKamailiosAddresses(t *testing.T) {
+	dir := t.TempDir()
+	sources, loaded, args := filepath.Join(dir, "sources"), filepath.Join(dir, "loaded"), filepath.Join(dir, "args")
+	ready := func(extra ...string) (int, string) {
+		return runScript(t, readyScriptName, fsReady, sofiaTwoProfiles, append([]string{"FS_SIP_PORT=5060",
+			"FS_KAMAILIO_SOURCES_FILE=" + sources, "FS_KAMAILIO_SOURCES_LOADED=" + loaded, "FAKE_ARGS=" + args}, extra...)...)
+	}
+	reloads := func() int {
+		b, _ := os.ReadFile(args)
+		return strings.Count(string(b), "reloadacl reloadxml")
+	}
+	if code, out := ready(); code == 0 || !strings.Contains(out, "Kamailio") {
+		t.Fatalf("no list yet: exit %d %q", code, out)
+	}
+	if err := os.WriteFile(sources, []byte("10.0.0.5\n10.0.0.6"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := ready("FAKE_RELOAD_FAILS=1"); code == 0 || !strings.Contains(out, "reloading") {
+		t.Fatalf("failed reload: exit %d %q", code, out)
+	}
+	if code, out := ready(); code != 0 || reloads() != 2 {
+		t.Fatalf("new list: exit %d %q, %d reloads", code, out, reloads())
+	}
+	if code, out := ready(); code != 0 || reloads() != 2 {
+		t.Fatalf("same list: exit %d %q, %d reloads, want no more", code, out, reloads())
+	}
+	if err := os.WriteFile(sources, []byte("10.0.0.7"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := ready(); code != 0 || reloads() != 3 {
+		t.Fatalf("changed list: exit %d %q, %d reloads", code, out, reloads())
 	}
 }
 
@@ -295,7 +339,7 @@ func TestScriptsUseTheEventSocketPassword(t *testing.T) {
 	if got, _ := os.ReadFile(args); !strings.HasPrefix(string(got), "-P 8022 -p s3cret ") {
 		t.Fatalf("fs_cli called with %q", got)
 	}
-	for name, script := range map[string]string{"drain": drainScript, "startup": startupScript, "live": liveScript, "recover": recoverScript} {
+	for name, script := range map[string]string{"drain": drainScript, "startup": startupScript, "ready": readyScript, "live": liveScript, "recover": recoverScript} {
 		for line := range strings.Lines(script) {
 			if strings.Contains(line, "fs_cli -") && !strings.Contains(line, `-P "${ESL_PORT:-8021}" -p "${ESL_PASSWORD:-ClueCon}"`) {
 				t.Errorf("%s: fs_cli without the event socket's port and password: %s", name, line)

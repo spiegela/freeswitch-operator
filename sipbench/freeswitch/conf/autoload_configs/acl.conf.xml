@@ -7,6 +7,11 @@
       <node type="allow" cidr="192.168.0.0/16"/>
       <node type="allow" cidr="127.0.0.0/8"/>
     </list>
+    <!-- Who may send to the trunks profile: Kamailio's addresses on a cluster (the operator's list), the bench
+         network in compose. bin/kamailio-acl.sh writes the nodes. -->
+    <list name="kamailio" default="deny">
+      <X-PRE-PROCESS cmd="exec" data="/bin/sh /usr/local/freeswitch/conf/bin/kamailio-acl.sh"/>
+    </list>
     <!-- Matches nothing: the trunks profile's local-network-acl (sip_profiles/trunks.xml). -->
     <list name="nowhere" default="deny"/>
   </network-lists>

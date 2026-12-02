@@ -32,8 +32,8 @@
     -->
     <param name="local-network-acl" value="nowhere"/>
     <param name="sip-port" value="5060"/>
-    <!-- A real edge lists each trunk's addresses in an ACL; the bench allows its own network. -->
-    <param name="apply-inbound-acl" value="bench"/>
+    <!-- Only Kamailio: anything else reaching the node's SIP port directly would skip its checks (acl.conf.xml). -->
+    <param name="apply-inbound-acl" value="kamailio"/>
     <param name="auth-calls" value="false"/>
     <!-- vars.xml. enable-chat-api-proto stays unset: FreeSWITCH 1.11.3+ then refuses a MESSAGE to api+<command>. -->
     <param name="auth-messages" value="$${auth_messages}"/>

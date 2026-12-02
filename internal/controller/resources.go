@@ -264,11 +264,13 @@ func buildStatefulSet(fsc *sipv1alpha1.FreeswitchCluster, conf configLayout) *ap
 		{Name: "FS_RTP_START_PORT", Value: strconv.Itoa(int(cfg.rtpStart))},
 		{Name: "FS_RTP_END_PORT", Value: strconv.Itoa(int(cfg.rtpEnd))},
 		{Name: "FS_EXTERNAL_ADDRESS_FILE", Value: externalAddrFile},
+		{Name: "FS_KAMAILIO_SOURCES_FILE", Value: kamailioSourcesFile},
 		{Name: "FS_MAX_DRAIN_SECONDS", Value: strconv.FormatInt(cfg.maxDrainSeconds, 10)},
 		{Name: "FS_REQUIRE_EXTERNAL_ADDRESS", Value: strconv.FormatBool(cfg.requireAddress)},
 	}, eventSocketEnv(cfg.eventSocket), livenessEnv(cfg.liveness), bindAddressEnv(cfg.addressSource), fsc.Spec.Env)
 
-	podInfo := podInfoItems(cfg.addressSource)
+	podInfo := append(podInfoItems(cfg.addressSource), corev1.DownwardAPIVolumeFile{Path: "kamailio-sources",
+		FieldRef: &corev1.ObjectFieldSelector{FieldPath: fmt.Sprintf("metadata.annotations['%s']", sipv1alpha1.KamailioSourcesAnnotation)}})
 	if cfg.recovery {
 		// The drain keeps a member's calls when a person fails it over (drainScript).
 		podInfo = append(podInfo, corev1.DownwardAPIVolumeFile{Path: "fail-over",

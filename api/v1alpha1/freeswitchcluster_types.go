@@ -34,6 +34,10 @@ const (
 	// address, the external address reaches only it: whatever listens elsewhere (FreeSWITCH's SIP, on the pod's
 	// own address) must not advertise the external address (ext-sip-ip), or in-dialog requests sent to it are lost.
 	BindAddressAnnotation = "sip.instruments.com/bind-address"
+	// KamailioSourcesAnnotation is set by the operator on each FreeSWITCH pod: the addresses Kamailio sends to the
+	// fleet from, one per line (every InternalIP of each node a KamailioCluster dispatching to it may run on), or
+	// "none". The pod reads it from its downward-API volume; readiness reloads FreeSWITCH's ACLs when it changes.
+	KamailioSourcesAnnotation = "sip.instruments.com/kamailio-sources"
 	// AgentBindAddressesAnnotation is set by the address agent on its own pod: the pools' bind addresses its node
 	// has on an interface, comma-separated and sorted.
 	AgentBindAddressesAnnotation = "sip.instruments.com/bind-addresses"
