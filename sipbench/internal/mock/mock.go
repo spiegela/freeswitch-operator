@@ -87,7 +87,8 @@ func (c *Config) clone() *Config {
 	out.DetectHz = append([]float64(nil), c.DetectHz...)
 	out.Routes = make(map[string]Route, len(c.Routes))
 	for k, v := range c.Routes {
-		out.Routes[k] = Route{Steps: append([]script.Step(nil), v.Steps...)}
+		v.Steps = append([]script.Step(nil), v.Steps...)
+		out.Routes[k] = v
 	}
 	return &out
 }
@@ -296,6 +297,22 @@ func (s *Server) Handler() http.Handler {
 		delete(s.bindings, run)
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
+	})
+	// The contacts registered now for each registrar user, for the run named by ?run= (none: requests without a
+	// run header).
+	mux.HandleFunc("GET /bindings", func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		out := map[string][]string{}
+		s.mu.RLock()
+		for user, bs := range s.bindings[r.URL.Query().Get("run")] {
+			for _, b := range bs {
+				if b.expires.After(now) {
+					out[user] = append(out[user], b.contact.String())
+				}
+			}
+		}
+		s.mu.RUnlock()
+		writeJSON(w, out)
 	})
 	mux.HandleFunc("GET /config", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, s.config())

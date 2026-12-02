@@ -1,6 +1,9 @@
 package mock
 
 import (
+	"encoding/json"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -63,5 +66,39 @@ func TestRequire(t *testing.T) {
 	}
 	if got, _ := (*Require)(nil).check(sip.Uri{}); got != 0 {
 		t.Errorf("no requirement refused with %d", got)
+	}
+}
+
+func TestBindingsAPI(t *testing.T) {
+	cfg, err := ParseConfig([]byte("routes: {agent: {steps: [{answer: {}}]}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	now := time.Now()
+	s.bindings[""] = map[string][]binding{"+15550100": {
+		{contact: sip.Uri{Scheme: "sip", User: "a", Host: "192.0.2.1"}, expires: now.Add(time.Minute)},
+		{contact: sip.Uri{Scheme: "sip", User: "b", Host: "192.0.2.2"}, expires: now.Add(-time.Second)},
+	}}
+	var got map[string][]string
+	if err := json.Unmarshal(do(t, s.Handler(), "GET", "/bindings", "").Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || len(got["+15550100"]) != 1 || got["+15550100"][0] != "sip:a@192.0.2.1" {
+		t.Errorf("bindings: %v", got)
+	}
+}
+
+// A config's peer settings survive the copies the server keeps of it (at start and on /reset).
+func TestConfigKeepsPeerSettings(t *testing.T) {
+	cfg, err := ParseConfig([]byte(`routes: {peer: {challenge: {realm: r, username: u, password: p}, require: {e164: true},
+  registrar: {mode: all}, steps: [{answer: {}}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	do(t, s.Handler(), "POST", "/reset", "")
+	if r := s.config().Routes["peer"]; r.Challenge == nil || r.Require == nil || r.Registrar == nil {
+		t.Errorf("peer settings lost: %+v", r)
 	}
 }
