@@ -169,11 +169,8 @@ func (r *FreeswitchClusterReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	pods := podList.Items
 	slices.SortFunc(pods, func(a, b corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
 
-	nodes, err := r.syncPods(ctx, cfg, pods)
+	nodes, err := r.syncPods(ctx, &fsc, cfg, pods)
 	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := syncKamailioSources(ctx, r.Client, fsc.Namespace, fsc.Name, pods); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -255,14 +252,17 @@ func setWriteProblem(conds *[]metav1.Condition, gen int64, confErr, stsErr error
 	meta.SetStatusCondition(conds, metav1.Condition{Type: conditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: msg, ObservedGeneration: gen})
 }
 
-// syncPods reads the pods' nodes, and writes on each pod its external address and whether it has been ready. It
-// returns the nodes (podNodes), for the fleet's health.
-func (r *FreeswitchClusterReconciler) syncPods(ctx context.Context, cfg settings, pods []corev1.Pod) (map[string]*corev1.Node, error) {
+// syncPods reads the pods' nodes, and writes on each pod its external address, the addresses Kamailio sends from, and
+// whether it has been ready. It returns the nodes (podNodes), for the fleet's health.
+func (r *FreeswitchClusterReconciler) syncPods(ctx context.Context, fsc *sipv1alpha1.FreeswitchCluster, cfg settings, pods []corev1.Pod) (map[string]*corev1.Node, error) {
 	nodes, err := podNodes(ctx, r.Client, pods)
 	if err != nil {
 		return nil, err
 	}
 	if err := syncExternalAddresses(ctx, r.Client, cfg.addressSource, cfg.addressPool, pods, nodes); err != nil {
+		return nil, err
+	}
+	if err := syncKamailioSources(ctx, r.Client, fsc.Namespace, fsc.Name, pods); err != nil {
 		return nil, err
 	}
 	return nodes, markFirstReady(ctx, r.Client, pods, r.now())
