@@ -1,0 +1,4 @@
+id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int) 
+1:carrier-a\:\:refer:0:0:edge:0
+2:carrier-a\:\:dpin:0:1:1:0
+3:dst\:\:sip\:172.31.44.20\:5060:0:0:mockpeer:0

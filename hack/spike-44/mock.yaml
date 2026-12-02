@@ -1,0 +1,19 @@
+# THROWAWAY (#44 spike): the sipbench mock as the peer "mockpeer". No default route: an unknown user gets 404.
+detectHz: [1000]
+holdMs: 2000
+routes:
+  # The dialplan check: reached only once the edge has rewritten 2125550199 to E.164.
+  "+12125550199":
+    steps: [{reject: {code: 486}}]
+  # The uac_auth checks: a proxy-style and a UA-style challenge, then 486 once authenticated.
+  "+15550177":
+    challenge: {code: 407, realm: mock, username: edgeuser, password: s3cret}
+    steps: [{reject: {code: 486}}]
+  "+15550178":
+    challenge: {code: 401, realm: mock, username: edgeuser, password: s3cret}
+    steps: [{reject: {code: 486}}]
+  # The registrations: a registrar keeping every contact, behind a 401.
+  "+15550100":
+    registrar: {mode: all}
+    challenge: {code: 401, realm: mock, username: reguser, password: regpass}
+    steps: [{answer: {}}]

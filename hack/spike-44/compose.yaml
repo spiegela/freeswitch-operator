@@ -1,0 +1,27 @@
+# THROWAWAY (#44 spike). Two Kamailio pods sharing one db_text directory, and the sipbench mock as a peer.
+# Run with run.sh, not by hand.
+name: spike44
+networks:
+  spike:
+    ipam: {config: [{subnet: 172.31.44.0/24}]}
+x-kamailio: &kamailio
+  image: ${KAMAILIO_IMAGE:-ghcr.io/kamailio/kamailio-ci:6.0-alpine@sha256:b3f60a1d3f3dd0602cb750859c2ac1458ae4159d0678ab31b22f6c598f8eca9f}
+  volumes:
+    - ./kamailio.cfg:/etc/kamailio/kamailio.cfg:ro
+    - ${SPIKE_TABLES:?run.sh sets it}:/dbtext
+services:
+  mock:
+    build: ../../sipbench
+    image: sipbench:spike44
+    entrypoint: ["mockbackend"]
+    command: ["-config", "/mock.yaml", "-sip", "0.0.0.0:5060", "-http", "0.0.0.0:8080"]
+    volumes: ["./mock.yaml:/mock.yaml:ro"]
+    networks: {spike: {ipv4_address: 172.31.44.20}}
+  kam1:
+    <<: *kamailio
+    command: ["-m", "64", "-M", "16", "-f", "/etc/kamailio/kamailio.cfg", "-A", "CONTACT_ADDR=\"172.31.44.10:5060\""]
+    networks: {spike: {ipv4_address: 172.31.44.10}}
+  kam2:
+    <<: *kamailio
+    command: ["-m", "64", "-M", "16", "-f", "/etc/kamailio/kamailio.cfg", "-A", "CONTACT_ADDR=\"172.31.44.11:5060\""]
+    networks: {spike: {ipv4_address: 172.31.44.11}}

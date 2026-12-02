@@ -1,0 +1,100 @@
+== up
+kamailio started: 2026-12-02T22:41:54.262874596Z 2026-12-02T22:41:54.374020596Z 
+
+== 1a. permissions: address table from db_text, permissions.addressReload
+PASS  unknown source refused
+      before: SIP/2.0 403 Unknown Peer
+PASS  after a row and a reload, the source is carrier-a
+      after: SIP/2.0 200 OK
+      X-Edge-Peer: carrier-a
+      X-Edge-Refer: edge
+      permissions.addressDump: [{"table":15,"group":1,"item":{"ip":"172.31.44.30","port":0,"tag":"carrier-a"}}]
+
+== 1b. htable peer from db_text, htable.reload
+PASS  carrier-a::refer is edge
+      before: SIP/2.0 200 OK
+      X-Edge-Peer: carrier-a
+      X-Edge-Refer: edge
+PASS  after an edit and a reload, carrier-a::refer is pass
+      after: SIP/2.0 200 OK
+      X-Edge-Peer: carrier-a
+      X-Edge-Refer: pass
+
+== 1c. dialplan from db_text, dialplan.reload
+PASS  2125550199 reaches the peer unchanged (the mock has no such user: 404)
+      before: SIP/2.0 404 No such route
+PASS  after a rule and a reload, it reaches the peer as +12125550199
+      after: SIP/2.0 486 Busy Here
+      mock saw: {"requestUri":"sip:+12125550199@172.31.44.10","peer":"carrier-a","rejected":486}
+      dialplan.dump: {"DPID":1,"ENTRIES":[{"ENTRY":{"PRIO":1,"MATCHOP":1,"MATCHEXP":"^[2-9][0-9]{9}$","MATCHLEN":0,"SUBSTEXP":"^([2-9][0-9]{9})$","REPLEXP":"+1\\1","ATTRS":"carrier-a"}}]}
+
+== 2. uac_auth() from htable cred, no credential parameter
+PASS  no credentials in cred: the peer's 407 goes back to the caller
+      before: SIP/2.0 407 Proxy Authentication Required
+PASS  a wrong password from cred: answered, refused again (407)
+      SIP/2.0 407 Proxy Authentication Required
+PASS  the right password from cred: 407 answered, the call reaches the peer (486)
+      SIP/2.0 486 Busy Here
+      mock saw: {"requestUri":"sip:+15550177@172.31.44.10","challenged":1,"rejected":486}
+PASS  a 401 (WWW-Authenticate) answered the same way
+      SIP/2.0 486 Busy Here
+      mock saw: {"requestUri":"sip:+15550178@172.31.44.10","challenged":1,"rejected":486}
+PASS  realm AVP 'other' against the challenge's 'mock': not answered (407)
+      SIP/2.0 407 Proxy Authentication Required
+PASS  no realm in cred ($avp(auth_realm) null): answered with the challenge's realm
+      SIP/2.0 486 Busy Here
+      kam1 log:  1(7) INFO: <script>: answered mockpeer's 401 as edgeuser  2(8) INFO: uac [auth.c:438]: uac_auth_mode(): no credential for realm "mock"  1(7) INFO: <script>: answered mockpeer's 407 as edgeuser 
+
+== 1d / 3b. uac registrations from db_text (uacreg), reloaded over JSON-RPC, enabled per pod
+PASS  no registrations yet
+      bindings: {}
+PASS  after a row and uac.reg_reload on both pods, both registered (through the registrar's 401)
+      bindings: {"+15550100":["sip:reg1@172.31.44.10:5060","sip:reg1@172.31.44.11:5060"]}
+      kam1 uac.reg_info: {"l_uuid":"reg1","auth_username":"reguser","flags":20,"contact_addr":"172.31.44.10:5060"}
+PASS  a second uac.reg_reload within reload_delta (30s) is refused
+      wget: server returned error: HTTP/1.1 500 Failed to shift records - check log messages
+PASS  uac.reg_disable on kam2 sends nothing: its contact is still bound
+      bindings: {"+15550100":["sip:reg1@172.31.44.10:5060","sip:reg1@172.31.44.11:5060"]}; kam2 flags 21 (bit 1 = disabled)
+PASS  uac.reg_unregister on kam2 removes its contact at once; kam1's stays
+      bindings: {"+15550100":["sip:reg1@172.31.44.10:5060"]}
+      (waiting 35s: kam1 has to refresh its 30s registration, kam2 must not)
+PASS  35s on: kam1 refreshed, kam2 stayed off
+      bindings: {"+15550100":["sip:reg1@172.31.44.10:5060"]}
+PASS  uac.reg_enable after reg_unregister, with no refresh: kam2 does not come back (its record keeps expires 0)
+      bindings: {"+15550100":["sip:reg1@172.31.44.10:5060"]}
+PASS  uac.reg_refresh reg1 on kam2 (the row from the table, no rate limit): kam2 registers again
+      bindings: {"+15550100":["sip:reg1@172.31.44.10:5060","sip:reg1@172.31.44.11:5060"]}; kam2 flags 20
+
+   -- single mode: the row disabled in the table (flags=1), one pod enabled
+PASS  flags=1, reg_refresh and reg_unregister on both: nobody registered
+      bindings: {}; flags kam1 5 kam2 1
+PASS  uac.reg_enable on kam1 alone: kam1 alone registers
+      bindings: {"+15550100":["sip:reg1@172.31.44.10:5060"]}
+      (waiting 35s: kam1 refreshes, kam2 stays disabled)
+PASS  35s on: still kam1 alone
+      bindings: {"+15550100":["sip:reg1@172.31.44.10:5060"]}
+PASS  a table change reaching kam1 (reg_refresh) disables it again: flags come from the row
+      kam1 flags after reg_refresh: 1
+   -- move kam1 -> kam2, register-first order
+PASS  reg_enable kam2, then reg_disable + reg_unregister kam1: kam2 alone
+      both up: {"+15550100":["sip:reg1@172.31.44.10:5060","sip:reg1@172.31.44.11:5060"]}
+      after:   {"+15550100":["sip:reg1@172.31.44.11:5060"]}
+   -- a row added and removed one at a time, with no reg_reload (no 30s limit)
+PASS  uac.reg_refresh of an l_uuid not in memory loads the new row
+      {"l_uuid":"reg2","r_username":"+15550101","flags":1}
+PASS  uac.reg_remove drops a deleted row
+      wget: server returned error: HTTP/1.1 404 Record not found
+
+== 3c. event_route[dispatcher:dst-down] / dst-up set a gauge
+INFO  before any transition: '<no peer_destination_up series>'
+PASS  peer paused: dst-down sets the gauge to 0
+      kamailio_peer_destination_up{peer="mockpeer", uri="sip:172.31.44.20:5060"} 0.000000 1796251513074
+      log:  3(9) NOTICE: <script>: dst-down ru=sip:172.31.44.20:5060 du=<null> peer=mockpeer
+PASS  peer back: dst-up sets it to 1
+      kamailio_peer_destination_up{peer="mockpeer", uri="sip:172.31.44.20:5060"} 1.000000 1796251521250
+      log:  2(8) NOTICE: <script>: dst-up ru=sip:172.31.44.20:5060 du=<null> peer=mockpeer
+
+PASS  no Kamailio restarted during the run
+      2026-12-02T22:41:54.262874596Z 2026-12-02T22:41:54.374020596Z 
+
+== 30 passed, 0 failed

@@ -118,8 +118,8 @@ What each part decides:
 - **`hosts`** set the From host (TeamUp needs `sbc.instruments.com`, a domain, never an IP) and the Request-URI and To
   host (Zoom needs its own address). Toward every peer the edge also sets User-Agent and Server, removes Organization
   and Warning, and replaces the SDP session name.
-- **`authSecretRef`** feeds `uac_auth()` through AVPs filled from the peer's credentials (the #44 spike confirms
-  this works). A route's `backendRef` can name other credentials: a customer's calls to ElevenLabs log in as a
+- **`authSecretRef`** feeds `uac_auth()` through AVPs filled from the peer's credentials, a username and password
+  (the realm is optional; #44 confirmed both). A route's `backendRef` can name other credentials: a customer's calls to ElevenLabs log in as a
   different user than the carrier's calls do.
 - **`refer`, `media`, `dtmf`** are flags FreeSWITCH acts on. Each becomes an `htable` entry, and Kamailio stamps it
   as an `X-Edge-*` header on calls to and from the peer. This is the one mechanism every per-peer FreeSWITCH
@@ -189,13 +189,16 @@ a recurrence engine), `SetHeader`, `drouting` and least-cost routing, cross-name
 | `Peer.destinations` | dispatcher list (sets 100+) | `dispatcher.reload` (exists) | #49 |
 | `Peer.numbers`, `RewriteNumber`, route matches | `dialplan` | `dialplan.reload` | #48, #31 |
 | `Peer` flags, route IDs, caller ID lists | `htable` `peer`, `route` | `htable.reload` | #48, #51 |
-| `Peer.authSecretRef`, registration secrets | `htable` `cred`, `uacreg` (Secret) | `htable.reload`, `uac.reg_reload` | #48, #50 |
+| `Peer.authSecretRef`, registration secrets | `htable` `cred`, `uacreg` (Secret) | `htable.reload`, `uac.reg_refresh` per row | #48, #50 |
 | `Peer.inboundAuthSecretRef` | `htable` `subscriber` (Secret) | `htable.reload` | #79 |
-| `Peer.registrations` | `uacreg` | `uac.reg_reload`, `uac.reg_enable` per pod | #50 |
+| `Peer.registrations` | `uacreg` | `uac.reg_refresh` / `uac.reg_remove` per row, `uac.reg_enable` per pod | #50 |
 
 - **One `db_text` directory per fleet,** mounted from a projected volume: the non-secret tables from a ConfigMap,
   the credential tables from a Secret, so a password never lands in a ConfigMap. The volume updates in place, so the
-  existing `reloadDelaySeconds` wait applies to every table, not just the dispatcher's.
+  existing `reloadDelaySeconds` wait applies to every table, not just the dispatcher's. `db_text` runs with
+  `db_mode 1`, or it never re-reads a file, and renders its format exactly ([what #44 found](peers.md#what-the-44-spike-settled)).
+- **`uacreg` changes row by row.** `uac.reg_reload` is refused more than once per 30 s per pod, so the loop uses
+  `uac.reg_refresh` for a row added or changed and `uac.reg_remove` for one deleted.
 - **The `admitted` htable stays memory-only.** Reloading a db-backed table replaces it, so peer data goes in its own
   htables.
 - **Modules load whether or not a Peer exists.** Adding the first Peer must not roll the fleet. M5's first release
@@ -233,7 +236,9 @@ A reconcile loop is the right place for *desired* state and the wrong place for 
 So the operator's part is to set the probing flag per destination (`healthCheck`), and to observe:
 `event_route[dispatcher:dst-down]` and `dst-up` set a gauge per destination in Kamailio's own metrics
 (`peer_destination_up{peer,uri}`), which carries the detail and drives the alert when all of a peer's destinations
-are down (#49). The reconciler reads `dispatcher.list` on its periodic pass and sets the Peer's `Available`
+are down (#49). The event routes see only the destination's URI, so the operator renders a `dst::<uri>` key per
+destination into the `peer` htable to name its peer. A series appears at a destination's first transition, so the
+alert is written over `== 0`, not over missing series. The reconciler reads `dispatcher.list` on its periodic pass and sets the Peer's `Available`
 condition, writing status only when the count changes, so a flapping destination costs metrics samples, not API
 writes.
 
@@ -241,10 +246,14 @@ writes.
 
 Registrations are state at the carrier, which Kubernetes can't see, so here the operator does drive:
 
-- **It picks the registering pod** (in `single` mode, the first ready pod), enables the registration there with
-  `uac.reg_enable` and disables it on the others. All pods hold the same `uacreg` table; only one sends.
-- **It moves the registration** when that pod drains or goes unready: unregister-all (`Contact: *`, `Expires: 0`)
-  first where the carrier keeps stale bindings (#50's comment), then register from the new pod.
+- **It picks the registering pod** (in `single` mode, the first ready pod) and enables the registration there with
+  `uac.reg_enable`. All pods hold the same `uacreg` table, with `single` rows rendered disabled (`flags` 1), so a pod
+  sends only once enabled, and a restarted pod comes up silent. A refresh of the row resets it to the table's
+  `flags`, so the operator enables it again on the chosen pod after each one.
+- **It moves the registration** when that pod drains or goes unready: `uac.reg_refresh` and `uac.reg_enable` on
+  the new pod, then `uac.reg_disable` and `uac.reg_unregister` (`Expires: 0`) on the old one, or the old one first
+  where the carrier refuses a second contact or keeps stale bindings (#50's comment). `reg_disable` alone sends
+  nothing: the carrier would keep the old contact until it expired.
 - **It reads `uac.reg_info`** back into the Peer's `status.parents[].registrations` and a metric.
 
 The operator already reaches every pod over JSON-RPC and already tracks readiness, so this needs no Lease or leader
@@ -283,12 +292,12 @@ Places later work plugs into without reshaping anything:
 
 | Story | Change from this design |
 | --- | --- |
-| #44 spike | Also check: `db_text` from a projected volume (ConfigMap and Secret in one directory, with its `version` table); `uac.reg_enable` / `reg_disable` per pod; `dispatcher:dst-down` updating a metric. |
+| #44 spike | Done: every module and check held, with the conditions in [what #44 settled](peers.md#what-the-44-spike-settled). |
 | #45 | Ruled out as a LoadBalancer (see [Settled](#settled-by-the-sbc-review-2026-12-01)); now an active and a standby on one pool address. |
-| #46 Peer | Name as tag; `parentRefs`; `status.parents`; the generalised table loop with `permissions` as its second table. |
-| #48 | `numbers` as an enum, not regex rules; `refer` builds the `X-Edge-*` mechanism. |
-| #49 | Ordered destinations; per-destination `healthCheck`; health from Kamailio's own metrics, status on transitions. |
-| #50 | Operator-driven pod choice through `uac.reg_enable`, not a Lease. |
+| #46 Peer | Name as tag; `parentRefs`; `status.parents`; the generalised table loop with `permissions` as its second table. The template loads `db_text` with `db_mode 1` and `permissions` with `load_backends 1`; one `db_text` renderer (NULL columns, escaping, a newline after every row, `version` rows) serves every table. |
+| #48 | `numbers` as an enum, not regex rules; `refer` builds the `X-Edge-*` mechanism. Each `dialplan` rule carries `attrs` (the peer's tag); credentials need no realm. |
+| #49 | Ordered destinations; per-destination `healthCheck`; health from Kamailio's own metrics, status on transitions. `dst::<uri>` keys name each destination's peer for the gauge. |
+| #50 | Operator-driven pod choice through `uac.reg_enable`, not a Lease. Rows change one at a time (`reg_refresh`, `reg_remove`); `single` rows render disabled and are re-enabled after each refresh; a move unregisters explicitly. |
 | #31 | Cut to prefix and peer matches, three filters, ordered backends. Weights and schedules wait. |
 | #51 | `SetCallerID`, default deny, `suspended`; a per-fleet limit, no per-route caps. |
 | #52–#57 | Fields and filters on the same two resources, using the extension points above. |

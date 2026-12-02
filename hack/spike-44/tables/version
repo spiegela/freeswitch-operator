@@ -1,0 +1,6 @@
+id(int,auto) table_name(string) table_version(int) 
+1:address:6
+2:dialplan:2
+3:peer:2
+4:cred:2
+5:uacreg:5
