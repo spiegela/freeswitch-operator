@@ -344,6 +344,18 @@ cases:
     status: covered
     scenarios: [raw-node-only-from-kamailio]
 
+  - id: sb-raw-methods-not-allowed
+    ref: raw-methods-not-allowed
+    title: Kamailio refuses methods a call doesn't use, MESSAGE included (CVE-2026-116779)
+    area: security
+    component: proxy
+    expect: >
+      A MESSAGE to api+version, a SUBSCRIBE, a PUBLISH and a MESSAGE inside a dialog each get Kamailio's 405 with
+      the methods it takes in Allow; none reaches a node or the backend, and each counts in
+      kamailio_rejected_requests_total{reason="method"}.
+    status: covered
+    scenarios: [raw-methods-not-allowed]
+
   - id: sb-silent-node-stays-in-rotation
     ref: silent-node-stays-in-rotation
     title: A request every node discards doesn't take the nodes out of rotation

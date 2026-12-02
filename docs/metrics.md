@@ -9,8 +9,9 @@ Each pod serves `/metrics` on `spec.metrics.port` (default 5071), on its own add
 Kamailio's own statistics (`kamailio_tm_*`, `kamailio_sl_*`, `kamailio_core_*`, ...) and the edge's counters.
 
 - `kamailio_rejected_requests_total{reason}`: refused before any node saw it. `display_name` (a From or To FreeSWITCH
-  would discard), `sanity` (the sanity module's own `4xx`), `uri_scheme` (`416`), `untrusted_source` (dropped
-  unanswered, with `spec.trustedPeers` set).
+  would discard), `sanity` (the sanity module's own `4xx`), `uri_scheme` (`416`), `method` (`405`: a method
+  outside the `Allow` list, such as MESSAGE, SUBSCRIBE or REGISTER), `untrusted_source` (dropped unanswered, with
+  `spec.trustedPeers` set).
 - `kamailio_node_silent_timeouts_total`: a node didn't answer within 5 s.
 - `kamailio_silent_drops_total{cause}`: every node tried stayed silent and the caller got `408`.
   - `cause="request"`: a node answered something else meanwhile, so the nodes are up and discarded this request.

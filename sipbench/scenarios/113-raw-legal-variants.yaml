@@ -3,12 +3,12 @@ area: proxy-validation
 description: >
   Requests that are odd but legal, each of which a node must get rather than a 400 from Kamailio. New requests from
   a peer all go to a FreeSWITCH node, so the answer shows whose it is: a call that reaches the backend, or a refusal
-  carrying the node's User-Agent. A method Kamailio doesn't know, and one that only looks like REGISTER, get the
-  node's 501; escaped URIs, a semicolon in the user part, very long header values, unusual transports in lower Via
+  carrying the node's User-Agent. A method Kamailio doesn't know, one that only looks like REGISTER, and a MESSAGE
+  with a binary multipart body get Kamailio's 405 (the edge takes only the methods a call uses), not a 400; escaped URIs, a semicolon in the user part, very long header values, unusual transports in lower Via
   values, a Date in a local time zone, odd but legal From, To and Contact URIs, several Via values in one header,
   escaped headers in the Request-URI and trailing spaces on the request line all reach the node (the last two are
   among the forms RFC 4475 allows a proxy to accept). A body of an unknown type, and an Accept that rules out SDP,
-  get the node's 415 and 406; a MESSAGE with a binary multipart body gets the node's answer (407 here). A scheme we
+  get the node's 415 and 406. A scheme we
   don't route, and an OPTIONS keepalive whose branch is the bare magic cookie, Kamailio answers itself.
 requires: [proxy, mock]
 raw:
@@ -27,7 +27,7 @@ raw:
       X-Sipbench-Call: {{bench}}
       Subject: "a \"quoted\" string, a \\ and UTF-8: été"
       Content-Length: 0
-    expect: {status: 501, headers: {User-Agent: sipbench-edge}}
+    expect: {status: 405, headers: {Server: kamailio, Allow: INVITE}}
   # RFC 4475 3.1.1.5: % in a method is just a token character; this is not REGISTER.
   - id: percent-method
     message: |
@@ -41,7 +41,7 @@ raw:
       Contact: <sip:sipbench@{{local}}>
       X-Sipbench-Call: {{bench}}
       Content-Length: 0
-    expect: {status: 501, headers: {User-Agent: sipbench-edge}}
+    expect: {status: 405, headers: {Server: kamailio, Allow: INVITE}}
   # RFC 4475 3.1.1.3: escapes in the Request-URI user part (%61 is a) and parameters, and in the From user part.
   - id: uri-escapes
     message: |
@@ -315,7 +315,7 @@ raw:
       a=rtpmap:0 PCMU/8000
     expect: {status: 406, headers: {User-Agent: sipbench-edge}, backend: {calls: 0}}
   # RFC 4475 3.1.1.11: a MESSAGE with a multipart body, one part binary with zero bytes in it, framed by Content-
-  # Length. The node's answer (407: the bench profile challenges MESSAGE) comes back.
+  # Length. Parsed, not refused as malformed: Kamailio answers 405, as the edge takes no MESSAGE.
   - id: multipart-binary-message
     message: |
       MESSAGE sip:agent@{{edge}} SIP/2.0
@@ -339,7 +339,7 @@ raw:
 
       {{nul}}{{nul}}binary{{nul}}
       --sb-boundary--
-    expect: {status: 407, headers: {User-Agent: sipbench-edge}}
+    expect: {status: 405, headers: {Server: kamailio}}
   # RFC 4475 3.3.3: a registered scheme we never route (pres:). Kamailio answers 416 itself.
   - id: atypical-scheme
     message: |

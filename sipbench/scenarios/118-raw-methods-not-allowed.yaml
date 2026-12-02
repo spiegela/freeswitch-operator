@@ -1,0 +1,70 @@
+name: raw-methods-not-allowed
+area: security
+description: >
+  Kamailio takes only the methods a call through the edge uses (INVITE, ACK, BYE, CANCEL, OPTIONS, INFO, UPDATE,
+  REFER, NOTIFY) and answers anything else 405 with that list in Allow, in a dialog or out of one, so no node ever
+  sees it. A MESSAGE to api+version (the CVE-2026-116779 path), a SUBSCRIBE, a PUBLISH and a MESSAGE inside a dialog
+  each get Kamailio's 405, none reaches the backend, and each is counted.
+requires: [proxy, mock]
+metrics:
+  - {query: 'sum(kamailio_rejected_requests_total{reason="method"})', increase: 4}
+raw:
+  - id: message-api
+    message: |
+      MESSAGE sip:api+version@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:api+version@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 MESSAGE
+      X-Sipbench-Call: {{bench}}
+      Content-Type: text/plain
+      Content-Length: {{len}}
+
+      version
+    expect: {status: 405, headers: {Server: kamailio, Allow: "INVITE, ACK, BYE, CANCEL, OPTIONS, INFO, UPDATE, REFER, NOTIFY"}, backend: {calls: 0}}
+  - id: subscribe
+    message: |
+      SUBSCRIBE sip:agent@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:agent@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 SUBSCRIBE
+      Contact: <sip:sipbench@{{local}}>
+      Event: presence
+      Expires: 60
+      X-Sipbench-Call: {{bench}}
+      Content-Length: 0
+    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}, backend: {calls: 0}}
+  - id: publish
+    message: |
+      PUBLISH sip:agent@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:agent@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 PUBLISH
+      Event: presence
+      Expires: 60
+      X-Sipbench-Call: {{bench}}
+      Content-Length: 0
+    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}, backend: {calls: 0}}
+  # Inside a dialog (a To tag): refused before the route set is followed.
+  - id: message-in-dialog
+    message: |
+      MESSAGE sip:agent@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:agent@{{edge}}>;tag=elsewhere
+      Call-ID: {{callId}}
+      CSeq: 2 MESSAGE
+      Content-Type: text/plain
+      Content-Length: {{len}}
+
+      hello
+    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}}
