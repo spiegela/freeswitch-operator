@@ -100,7 +100,9 @@ backend:
 
 `at: mock` on a call or raw message sends it to the mock's SIP address (`-mock-sip`, by default `-mock`'s host on
 port 5060) instead of the edge; in a raw message `{{edge}}` is then the mock's address, and `{{target}}` is the
-runner's transfer target, which answers any call.
+runner's transfer target, which answers any call. `at: node` on a raw message sends it straight to an Active
+FreeSWITCH member's own address (port 5060, or the message's `port`), past Kamailio, as anything else in the cluster
+could; it needs `requires: [fleet]`.
 
 ## Results
 

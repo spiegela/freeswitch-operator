@@ -80,6 +80,9 @@ fleet drills run as scenarios:
 These take a few minutes and leave the fleet as they found it (nodes uncordoned, config restored), apart from the
 `SIPBENCH_ROLL` variable `rollFleet` sets.
 
+Also on kind, `raw-node-only-from-kamailio` sends an INVITE straight to a member's SIP port (`at: node`): the node
+refuses it with 403, since its trunks profile takes calls only from Kamailio ([the fleet](freeswitch-fleet.md#only-kamailio-reaches-the-sip-port)).
+
 Checked by hand, not by a scenario: JSON-RPC without the token gets `401`; a deleted edge pod shows inactive on both
 Kamailios within a second; a change to the rendered Kamailio config rolls the proxies one pod at a time; a draining
 Kamailio answers new INVITEs with `503 Draining`.

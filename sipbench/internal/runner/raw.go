@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spiegela/freeswitch-operator/sipbench/internal/fleet"
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/rawsip"
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/scenario"
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/uas"
@@ -48,7 +49,15 @@ func (r *Runner) rawExchange(ctx context.Context, x scenario.Raw, bench string) 
 		res.Error = err.Error()
 		return res, []string{err.Error()}
 	}
-	dest := rawEdge(r.dest(x.At), x.Port)
+	target := r.dest(x.At)
+	if x.At == scenario.AtNode {
+		addr, err := r.activeMemberAddress(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		target = net.JoinHostPort(addr, "5060")
+	}
+	dest := rawEdge(target, x.Port)
 	conn, err := rawsip.Dial(ctx, res.Transport, dest)
 	if err != nil {
 		return fail(fmt.Errorf("connecting to %s: %w", dest, err))
@@ -296,4 +305,18 @@ func rawEdge(edge string, port int) string {
 		host = edge
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// activeMemberAddress is the own address of an Active member of the fleet, for raw messages sent at: node.
+func (r *Runner) activeMemberAddress(ctx context.Context) (string, error) {
+	st, err := r.cfg.Fleet.Status(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, m := range st.Members {
+		if m.State == fleet.MemberActive && m.Address != "" {
+			return m.Address, nil
+		}
+	}
+	return "", fmt.Errorf("no Active member of the fleet to send to")
 }
