@@ -87,6 +87,9 @@ func (f *fakeNotifier) Reload(_ context.Context, want map[int32][]string) error 
 
 var nsCounter int
 
+// eventSocket is spec.eventSocket for unstructured fixtures: the password every fleet needs.
+var eventSocket = map[string]any{"passwordSecretRef": map[string]any{"name": "esl", "key": "password"}}
+
 func newNamespace(ctx context.Context) string {
 	nsCounter++
 	name := fmt.Sprintf("fsc-test-%d", nsCounter)
@@ -97,7 +100,9 @@ func newNamespace(ctx context.Context) string {
 func newCluster(ns string, mutate func(*sipv1alpha1.FreeswitchCluster)) *sipv1alpha1.FreeswitchCluster {
 	fsc := &sipv1alpha1.FreeswitchCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "edge", Namespace: ns},
-		Spec:       sipv1alpha1.FreeswitchClusterSpec{Image: "example/freeswitch:1"},
+		Spec: sipv1alpha1.FreeswitchClusterSpec{Image: "example/freeswitch:1", EventSocket: sipv1alpha1.EventSocketSpec{
+			PasswordSecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "esl"}, Key: "password"},
+		}},
 	}
 	if mutate != nil {
 		mutate(fsc)
@@ -138,6 +143,21 @@ var _ = Describe("FreeswitchCluster controller", func() {
 		return res
 	}
 
+	It("refuses a fleet without an event socket password", func() {
+		ns := newNamespace(ctx)
+		for name, spec := range map[string]map[string]any{
+			"no-event-socket": {"image": "example/freeswitch:1"},
+			"no-password":     {"image": "example/freeswitch:1", "eventSocket": map[string]any{"port": int64(8021)}},
+		} {
+			err := k8sClient.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": sipv1alpha1.GroupVersion.String(), "kind": "FreeswitchCluster",
+				"metadata": map[string]any{"name": name, "namespace": ns},
+				"spec":     spec,
+			}})
+			Expect(err).To(MatchError(ContainSubstring("eventSocket.passwordSecretRef is required")), name)
+		}
+	})
+
 	It("takes spec.metrics with or without a sip section, and refuses a metrics port on the SIP port", func() {
 		ns := newNamespace(ctx)
 		// Unstructured, so the sip section can be left out entirely: the Go type always sends sip: {}.
@@ -150,14 +170,14 @@ var _ = Describe("FreeswitchCluster controller", func() {
 			return u
 		}
 		Expect(k8sClient.Create(ctx, obj("no-sip", map[string]any{
-			"image": "example/freeswitch:1", "metrics": map[string]any{"exporterImage": "example/exporter:1"},
+			"image": "example/freeswitch:1", "eventSocket": eventSocket, "metrics": map[string]any{"exporterImage": "example/exporter:1"},
 		}))).To(Succeed())
 		Expect(k8sClient.Create(ctx, obj("other-port", map[string]any{
-			"image": "example/freeswitch:1", "sip": map[string]any{"port": int64(5080)},
+			"image": "example/freeswitch:1", "eventSocket": eventSocket, "sip": map[string]any{"port": int64(5080)},
 			"metrics": map[string]any{"exporterImage": "example/exporter:1", "port": int64(5060)},
 		}))).To(Succeed())
 		err := k8sClient.Create(ctx, obj("clash", map[string]any{
-			"image": "example/freeswitch:1", "metrics": map[string]any{"exporterImage": "example/exporter:1", "port": int64(5060)},
+			"image": "example/freeswitch:1", "eventSocket": eventSocket, "metrics": map[string]any{"exporterImage": "example/exporter:1", "port": int64(5060)},
 		}))
 		Expect(err).To(MatchError(ContainSubstring("metrics.port must differ from sip.port")))
 	})
@@ -165,7 +185,7 @@ var _ = Describe("FreeswitchCluster controller", func() {
 	It("takes spec.recovery only with a required external address and a fence image", func() {
 		ns := newNamespace(ctx)
 		obj := func(name string, address map[string]any) *unstructured.Unstructured {
-			spec := map[string]any{"image": "example/freeswitch:1", "recovery": map[string]any{"fenceImage": "example/exporter:1"}}
+			spec := map[string]any{"image": "example/freeswitch:1", "eventSocket": eventSocket, "recovery": map[string]any{"fenceImage": "example/exporter:1"}}
 			if address != nil {
 				spec["externalAddress"] = address
 			}

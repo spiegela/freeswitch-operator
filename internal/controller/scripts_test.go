@@ -286,6 +286,24 @@ func TestLiveScript(t *testing.T) {
 	}
 }
 
+// Every fs_cli call reaches the event socket with ESL_PORT and ESL_PASSWORD: the socket refuses the stock password.
+func TestScriptsUseTheEventSocketPassword(t *testing.T) {
+	args := filepath.Join(t.TempDir(), "args")
+	if code, out := runScript(t, liveScriptName, fsReady, "", "ESL_PORT=8022", "ESL_PASSWORD=s3cret", "FAKE_ARGS="+args); code != 0 {
+		t.Fatalf("exit %d %q", code, out)
+	}
+	if got, _ := os.ReadFile(args); !strings.HasPrefix(string(got), "-P 8022 -p s3cret ") {
+		t.Fatalf("fs_cli called with %q", got)
+	}
+	for name, script := range map[string]string{"drain": drainScript, "startup": startupScript, "live": liveScript, "recover": recoverScript} {
+		for line := range strings.Lines(script) {
+			if strings.Contains(line, "fs_cli -") && !strings.Contains(line, `-P "${ESL_PORT:-8021}" -p "${ESL_PASSWORD:-ClueCon}"`) {
+				t.Errorf("%s: fs_cli without the event socket's port and password: %s", name, line)
+			}
+		}
+	}
+}
+
 func TestLiveScriptKeepsUnderTheProbeTimeout(t *testing.T) {
 	for timeout, want := range map[string]string{"15": "-t 13000", "5": "-t 3000", "3": "-t 2000"} {
 		args := filepath.Join(t.TempDir(), "args")

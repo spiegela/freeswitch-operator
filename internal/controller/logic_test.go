@@ -550,18 +550,16 @@ func TestBuildStatefulSetExporter(t *testing.T) {
 	fsc := &sipv1alpha1.FreeswitchCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "edge", Namespace: "telephony"},
 		// No external address, so no address wait: the exporter is the only init container there may be.
-		Spec: sipv1alpha1.FreeswitchClusterSpec{Image: "freeswitch:test", ExternalAddress: sipv1alpha1.ExternalAddressSpec{Source: sipv1alpha1.ExternalAddressNone}},
+		Spec: sipv1alpha1.FreeswitchClusterSpec{Image: "freeswitch:test", ExternalAddress: sipv1alpha1.ExternalAddressSpec{Source: sipv1alpha1.ExternalAddressNone},
+			EventSocket: sipv1alpha1.EventSocketSpec{PasswordSecretRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "esl"}, Key: "password",
+			}}},
 	}
 	if n := len(buildStatefulSet(fsc, configLayout{mountPath: configDir}).Spec.Template.Spec.InitContainers); n != 0 {
 		t.Fatalf("no spec.metrics: %d init containers, want none", n)
 	}
 
-	fsc.Spec.Metrics = &sipv1alpha1.FreeswitchMetricsSpec{
-		ExporterImage: "freeswitch-exporter:test",
-		EventSocket: sipv1alpha1.EventSocketSpec{PasswordSecretRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: "esl"}, Key: "password",
-		}},
-	}
+	fsc.Spec.Metrics = &sipv1alpha1.FreeswitchMetricsSpec{ExporterImage: "freeswitch-exporter:test"}
 	spec := buildStatefulSet(fsc, configLayout{mountPath: configDir}).Spec.Template.Spec
 	if len(spec.InitContainers) != 1 {
 		t.Fatalf("init containers = %d, want the exporter", len(spec.InitContainers))
@@ -588,6 +586,14 @@ func TestBuildStatefulSetExporter(t *testing.T) {
 	}
 	if ref := env["ESL_PASSWORD"].ValueFrom; ref == nil || ref.SecretKeyRef == nil || ref.SecretKeyRef.Name != "esl" {
 		t.Error("ESL_PASSWORD must come from the Secret")
+	}
+	// FreeSWITCH's config and the scripts' fs_cli get the same port and password.
+	fsEnv := map[string]corev1.EnvVar{}
+	for _, e := range spec.Containers[0].Env {
+		fsEnv[e.Name] = e
+	}
+	if ref := fsEnv["ESL_PASSWORD"].ValueFrom; fsEnv["ESL_PORT"].Value != "8021" || ref == nil || ref.SecretKeyRef == nil || ref.SecretKeyRef.Name != "esl" {
+		t.Errorf("FreeSWITCH container env = %+v, want ESL_PORT and ESL_PASSWORD from the Secret", spec.Containers[0].Env)
 	}
 	if c.SecurityContext == nil || c.SecurityContext.RunAsNonRoot == nil || !*c.SecurityContext.RunAsNonRoot {
 		t.Error("the exporter runs as non-root")

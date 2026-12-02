@@ -30,6 +30,7 @@ services:
       FALLBACK_TONE_HZ: "1400"
       FALLBACK_TONE_MS: "3000"
       AUTH_MESSAGES: "false"   # raw-message-api-proto: a MESSAGE reaches the chat protocol selector
+      ESL_ACL: bench           # the runner reaches the event socket from the bench network (admission tests)
     healthcheck:
       test: ["CMD-SHELL", "/usr/local/freeswitch/bin/fs_cli -x 'sofia status' | grep -q 'trunks.*RUNNING'"]
       interval: 2s

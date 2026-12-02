@@ -41,8 +41,8 @@ and serves `/metrics` on the pod's own address (default port 9282):
 
 The exporter runs as a native sidecar, so it keeps reporting while the node drains and stops only after FreeSWITCH
 has. It is its own image, versioned apart from the operator: it is part of the pod template, so changing its image
-rolls the fleet, which an operator upgrade alone never does. It reads the event socket password from
-`spec.metrics.eventSocket.passwordSecretRef`, or uses FreeSWITCH's default as `fs_cli` does. It also relays
+rolls the fleet, which an operator upgrade alone never does. It reads the event socket's port and password from
+`spec.eventSocket`, as the operator's scripts do ([the event socket](freeswitch-fleet.md#the-event-socket)). It also relays
 [barge-in](barge-in.md) detections.
 
 ## The operator

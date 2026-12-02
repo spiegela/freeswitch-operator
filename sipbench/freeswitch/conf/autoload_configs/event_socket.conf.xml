@@ -1,11 +1,12 @@
 <configuration name="event_socket.conf" description="Socket Client">
-  <!-- The bench uses the event socket for admission tests (fsctl max_sessions). Never expose it beyond the
-       bench network; on a cluster bind it to 127.0.0.1 (ESL_LISTEN_IP, see vars.xml) and use a secret password. -->
+  <!-- The compose bench uses the event socket for admission tests (fsctl max_sessions), from the bench network
+       (ESL_ACL=bench). On a cluster it takes loopback connections only, with the password from the operator's
+       Secret, on 127.0.0.1 (ESL_LISTEN_IP); see vars.xml. -->
   <settings>
     <param name="nat-map" value="false"/>
     <param name="listen-ip" value="$${esl_listen_ip}"/>
-    <param name="listen-port" value="8021"/>
-    <param name="password" value="ClueCon"/>
-    <param name="apply-inbound-acl" value="bench"/>
+    <param name="listen-port" value="$${esl_port}"/>
+    <param name="password" value="$${esl_password}"/>
+    <param name="apply-inbound-acl" value="$${esl_acl}"/>
   </settings>
 </configuration>

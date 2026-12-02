@@ -40,6 +40,9 @@ spec:
       - {name: edge-freeswitch-profiles, path: sip_profiles}
   drain:
     maxDrainSeconds: 7200
+  # The event socket's password: a Secret from the cluster's secret store (an ExternalSecret), letters and digits.
+  eventSocket:
+    passwordSecretRef: {name: edge-event-socket, key: password}
   dispatcher:
     setID: 1
     configMapName: edge-dispatcher

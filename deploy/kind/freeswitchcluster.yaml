@@ -1,3 +1,12 @@
+# kind only: a throwaway event socket password. On a real cluster this Secret comes from the cloud's secret store.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: freeswitch-event-socket
+type: Opaque
+stringData:
+  password: eslkind1
+---
 # Two FreeSWITCH nodes running sipbench's edge configuration, behind the KamailioCluster "proxy". kind has three
 # edge nodes: the third is the spare a lost node's pod moves to (sipbench's moved-call-in-dialog).
 apiVersion: sip.instruments.com/v1alpha1
@@ -71,6 +80,8 @@ spec:
     # goes dark (docs/freeswitch-fleet.md, "How fast a lost node is failed over", gives what it costs).
     failAfterSeconds: 2
     sipProbe: {periodSeconds: 1, timeoutSeconds: 1, failureThreshold: 2}
+  eventSocket:
+    passwordSecretRef: {name: freeswitch-event-socket, key: password}
   dispatcher:
     setID: 1
     configMapName: edge-dispatcher

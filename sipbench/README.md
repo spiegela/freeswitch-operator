@@ -480,7 +480,7 @@ A minimal SBC, deliberately small enough to read in one sitting:
   `X-Barge-In-VAD-Engine`; both are `mod_speech_detect`'s, which is loaded for it. See [barge-in](../docs/barge-in.md).
 - **Variables** come from the environment at start through `X-PRE-PROCESS cmd="exec-set"` (`bin/env.sh`):
   `BACKEND_HOST`, `LIVEKIT_HOST`, `TRANSFER_HOST`, `UNREACHABLE_HOST`, `RING_TIMEOUT`, `FALLBACK_TONE_HZ`,
-  `FALLBACK_TONE_MS`, `ESL_LISTEN_IP`, `BARGE_IN_VAD`, `BARGE_IN_VAD_ENGINE`, `BARGE_IN_ECHO_CANCEL`, `AUTH_MESSAGES`
+  `FALLBACK_TONE_MS`, `ESL_LISTEN_IP`, `ESL_PORT`, `ESL_PASSWORD`, `ESL_ACL`, `BARGE_IN_VAD`, `BARGE_IN_VAD_ENGINE`, `BARGE_IN_ECHO_CANCEL`, `AUTH_MESSAGES`
   (`auth-messages` on both profiles, `true` by default; compose sets `false` so a MESSAGE reaches the chat protocol
   selector, for `message-api-proto`).
 - **External address.** `ext-rtp-ip` on `trunks` comes from
@@ -493,9 +493,10 @@ A minimal SBC, deliberately small enough to read in one sitting:
   `nowhere`, an ACL that matches nothing (`acl.conf.xml`): every caller, sipbench inside the cluster too, is offered
   the external address. With the default (`localnet.auto`) an AWS pool's carriers were offered the private bind
   address, and their media never arrived.
-- **Event socket** on 8021 (password `ClueCon`, limited to private ranges by the `bench` ACL), on all addresses
-  by default for the compose runner. On a cluster set `ESL_LISTEN_IP=127.0.0.1`: `fs_cli` and the operator's ready
-  and drain scripts reach it there. Change the password before exposing it anywhere.
+- **Event socket** on `ESL_PORT` (8021) with `ESL_PASSWORD` (`ClueCon` when unset, for compose only), taking
+  connections only from loopback unless `ESL_ACL` names another list: compose sets `bench` (private ranges) for the
+  runner's admission tests. On a cluster the operator sets the port and password from `spec.eventSocket`; also set
+  `ESL_LISTEN_IP=127.0.0.1`, where `fs_cli` and the operator's scripts reach it.
 
 ### Image
 

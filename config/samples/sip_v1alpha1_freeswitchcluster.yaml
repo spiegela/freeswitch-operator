@@ -39,6 +39,10 @@ spec:
       - {name: edge-freeswitch-profiles, path: sip_profiles}
   drain:
     maxDrainSeconds: 7200
+  # The event socket's password, required: a Secret in this namespace (from your secret store), letters and digits.
+  # The operator gives it to FreeSWITCH (ESL_PASSWORD), its probe and drain scripts, and the exporter.
+  eventSocket:
+    passwordSecretRef: {name: edge-event-socket, key: password}
   dispatcher:
     setID: 1
     configMapName: edge-dispatcher
@@ -51,8 +55,6 @@ spec:
   # metrics:
   #   exporterImage: ghcr.io/spiegela/freeswitch-exporter@sha256:<digest>
   #   port: 9282
-  #   eventSocket:
-  #     passwordSecretRef: {name: edge-event-socket, key: password}
   # Health monitoring and failover to a spare node (docs/freeswitch-fleet.md). Health is reported either way; Automatic
   # also fences a Failed member's node and starts its pod on the spare. Keep a spare edge node, and let the
   # operator's pods reach the edge nodes' SIP port for its OPTIONS probes.

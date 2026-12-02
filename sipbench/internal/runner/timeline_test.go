@@ -244,6 +244,10 @@ func (f *fakeFleet) RequestFailover(ctx context.Context, pod string) error {
 func (f *fakeFleet) Exec(_ context.Context, pod, container string, cmd ...string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// fsCLI wraps fs_cli in sh for the event socket's password; record it as the fs_cli command it runs.
+	if len(cmd) == 5 && slices.Equal(cmd, fsCLI(cmd[4])) {
+		cmd = []string{"fs_cli", "-x", cmd[4]}
+	}
 	line := strings.Join(cmd, " ")
 	f.execs = append(f.execs, pod+": "+line)
 	switch {
