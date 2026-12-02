@@ -12,6 +12,9 @@ name: Publish images
 # Each is built for linux/amd64 and linux/arm64. A release (a push to main) is tagged `latest` and
 # `sha-<short commit>`; a `v*` tag adds its version (`1.2.3` and `1.2`). It runs only on the public GitHub
 # repository, whose own token pushes the packages; in a fork or mirror the job is skipped.
+#
+# Every image is scanned for CVEs (hack/cve-scan.sh: syft, then grype) before it is pushed, and a critical finding
+# with a fix available stops it; .grype.yaml lists the accepted ones. cve-rescan.yml rescans what is published daily.
 on:
   push:
     branches: [main]
@@ -58,6 +61,37 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Built and scanned before anything is pushed; the push below comes from the same build's cache.
+      - name: Build for the scan
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/freeswitch-base
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: scan/freeswitch-base:${{ matrix.arch }}
+          provenance: false
+          cache-from: type=gha,scope=freeswitch-base-${{ matrix.arch }}
+
+      - name: Download syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.57.2
+
+      - name: Download grype
+        id: grype
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          grype-version: v0.122.1
+
+      # Fails on a critical finding with a fix available, less those accepted in .grype.yaml.
+      - name: Scan for CVEs
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+          IMAGE: docker:scan/freeswitch-base:${{ matrix.arch }}
+        run: hack/cve-scan.sh "$IMAGE" --fail-on critical --only-fixed
 
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -181,6 +215,41 @@ jobs:
             org.opencontainers.image.vendor=Computer Instruments
           annotations: |
             org.opencontainers.image.description=${{ matrix.description }}
+
+      # Built and scanned before anything is pushed; the push below comes from the same build's cache.
+      # shortcut: scans the amd64 build only; arm64 has the same packages at the same versions. Scan both if they part.
+      - name: Build for the scan
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          load: true
+          tags: scan/${{ matrix.image }}
+          build-args: |
+            BASE=${{ needs.base-merge.outputs.image }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+
+      - name: Download syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.57.2
+
+      - name: Download grype
+        id: grype
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          grype-version: v0.122.1
+
+      # Fails on a critical finding with a fix available, less those accepted in .grype.yaml. images/freeswitch
+      # carries an SBOM naming the FreeSWITCH and sofia-sip it builds from source, which the scan reads.
+      - name: Scan for CVEs
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+          IMAGE: docker:scan/${{ matrix.image }}
+        run: hack/cve-scan.sh "$IMAGE" --fail-on critical --only-fixed
 
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

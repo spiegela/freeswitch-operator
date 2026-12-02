@@ -1,0 +1,22 @@
+# Grype's allow-list: findings the project has looked at and accepted. hack/cve-scan.sh, the publish gate
+# (publish.yml) and the daily rescan (cve-rescan.yml) all run grype from the repository root, where it reads this file.
+#
+# Each entry says why it is accepted, and is as narrow as it can be: the CVE and the package it was found in, so the
+# same CVE turning up somewhere else is still reported. Rule fields: https://github.com/anchore/grype#specifying-matches-to-ignore
+ignore:
+  # images/freeswitch copies Debian's Kerberos libraries out of the base (libkrb5.so.3 and friends, which mod_pgsql's
+  # libpq loads) without their dpkg records, so syft finds them by the version string in the binary: upstream
+  # 1.20.1. Debian backports these fixes into bookworm's 1.20.1, and the image has 1.20.1-2+deb12u5; the tracker
+  # (security-tracker.debian.org/tracker/source-package/krb5) has bookworm fixed in deb12u1 to deb12u3.
+  - vulnerability: CVE-2024-37371
+    reason: fixed in Debian bookworm's krb5 1.20.1-2+deb12u2; grype sees the copied library's upstream version
+    package: {name: krb5, type: binary}
+  - vulnerability: CVE-2024-37370
+    reason: fixed in Debian bookworm's krb5 1.20.1-2+deb12u2; grype sees the copied library's upstream version
+    package: {name: krb5, type: binary}
+  - vulnerability: CVE-2025-24528
+    reason: fixed in Debian bookworm's krb5 1.20.1-2+deb12u3; grype sees the copied library's upstream version
+    package: {name: krb5, type: binary}
+  - vulnerability: CVE-2023-36054
+    reason: fixed in Debian bookworm's krb5 1.20.1-2+deb12u1; grype sees the copied library's upstream version
+    package: {name: krb5, type: binary}
