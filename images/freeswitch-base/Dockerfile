@@ -85,5 +85,19 @@ RUN fetch https://github.com/signalwire/freeswitch.git "$FREESWITCH_VERSION" "$F
     done \
  && cd / && rm -rf /src && ldconfig
 
+# FreeSWITCH and sofia-sip are built from source, so no package database names them and an image scan would not
+# see them. This SBOM does, with the CPEs NVD files their CVEs under; images/freeswitch carries it along with the
+# rest of /usr/local/freeswitch. The scans (publish.yml, cve-rescan.yml) read it with syft's sbom-cataloger.
+RUN fs=${FREESWITCH_VERSION#v} sip=${SOFIA_SIP_VERSION#v} \
+ && printf '%s\n' \
+      '{"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": [' \
+      "  {\"type\": \"application\", \"name\": \"freeswitch\", \"version\": \"$fs\"," \
+      "   \"cpe\": \"cpe:2.3:a:freeswitch:freeswitch:$fs:*:*:*:*:*:*:*\"," \
+      "   \"purl\": \"pkg:github/signalwire/freeswitch@v$fs\"}," \
+      "  {\"type\": \"library\", \"name\": \"sofia-sip\", \"version\": \"$sip\"," \
+      "   \"cpe\": \"cpe:2.3:a:signalwire:sofia-sip:$sip:*:*:*:*:*:*:*\"," \
+      "   \"purl\": \"pkg:github/freeswitch/sofia-sip@v$sip\"}]}" \
+    > /usr/local/freeswitch/freeswitch.cdx.json
+
 ENV PATH=/usr/local/freeswitch/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CMD ["freeswitch", "-nonat", "-nf", "-nc"]
