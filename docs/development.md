@@ -72,6 +72,10 @@ fleet drills run as scenarios:
   it and the standby takes the address; the calls keep audio, end from either side through the standby, and a new
   call connects. The runner reports how long the takeover took (`deploy/kind` runs Kamailio as an active and a
   standby on one MetalLB address, on two proxy nodes that host nothing else).
+- **`published-addresses`:** the addresses peers allow-list ([peers](peers.md#what-a-peer-allow-lists)) are the ones
+  the edge uses: the answer comes from one of the KamailioCluster's `status.signalingAddresses`, and the answer's media
+  address and the RTP's source are among `status.media`'s. `proxy-node-lost-mid-call` and `node-lost-mid-call` check
+  the same after a takeover and a failover move an address.
 
 These take a few minutes and leave the fleet as they found it (nodes uncordoned, config restored), apart from the
 `SIPBENCH_ROLL` variable `rollFleet` sets.

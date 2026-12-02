@@ -117,6 +117,10 @@ type Proxy struct {
 	Destinations int32
 	// Loaded reports whether every ready Kamailio pod holds that list.
 	Loaded bool
+	// SignalingAddresses are what it publishes for peers to allow-list for signaling (status.signalingAddresses).
+	SignalingAddresses []string
+	// MediaAddresses are what it publishes for the fleet's media (its status.media entry for the fleet).
+	MediaAddresses []string
 }
 
 // Current reports whether every pod runs the latest template and takes calls, and every Kamailio that dispatches
@@ -365,8 +369,13 @@ func (k *kube) proxies(ctx context.Context) ([]Proxy, error) {
 					FreeswitchCluster string `json:"freeswitchCluster"`
 					Destinations      int32  `json:"destinations"`
 				} `json:"sets"`
-				DispatcherHash         string `json:"dispatcherHash"`
-				DispatcherReloadedHash string `json:"dispatcherReloadedHash"`
+				DispatcherHash         string   `json:"dispatcherHash"`
+				DispatcherReloadedHash string   `json:"dispatcherReloadedHash"`
+				SignalingAddresses     []string `json:"signalingAddresses"`
+				Media                  []struct {
+					FreeswitchCluster string   `json:"freeswitchCluster"`
+					Addresses         []string `json:"addresses"`
+				} `json:"media"`
 			} `json:"status"`
 		}
 		if err := json.Unmarshal(b, &obj); err != nil {
@@ -386,6 +395,12 @@ func (k *kube) proxies(ctx context.Context) ([]Proxy, error) {
 		for _, set := range obj.Status.Sets {
 			if set.FreeswitchCluster == k.name {
 				p.Destinations = set.Destinations
+			}
+		}
+		p.SignalingAddresses = obj.Status.SignalingAddresses
+		for _, m := range obj.Status.Media {
+			if m.FreeswitchCluster == k.name {
+				p.MediaAddresses = m.Addresses
 			}
 		}
 		out = append(out, p)

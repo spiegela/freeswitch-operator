@@ -1,8 +1,35 @@
 # Peers (planned)
 
-None of this is built yet; it is the design for the peer features on the [roadmap](../README.md#roadmap). Today the
-Kamailio fleet treats every trusted source the same ([Kamailio](kamailio.md)). The resources users write for
-this, and the loop behind them, are in [the edge's user API](edge-api.md).
+Apart from [what a peer allow-lists](#what-a-peer-allow-lists), none of this is built yet; it is the design for the
+peer features on the [roadmap](../README.md#roadmap). Today the Kamailio fleet treats every trusted source the same
+([Kamailio](kamailio.md)). The resources users write for this, and the loop behind them, are in
+[the edge's user API](edge-api.md).
+
+## What a peer allow-lists
+
+A peer's firewall admits the edge by address, for signaling and media separately, because they leave from different
+places:
+
+| | From | Addresses | Ports |
+| --- | --- | --- | --- |
+| Signaling | The active Kamailio, with a standby ready to take its address | `KamailioCluster` `status.signalingAddresses` | `spec.sip.port` (5060), UDP and TCP |
+| Media | Each FreeSWITCH node, from its own pool address | `status.media[].addresses`, one entry per fleet in `spec.dispatch` | Each fleet's `spec.rtp` range (16384–32768), UDP |
+
+```sh
+kubectl get kamailiocluster edge -o jsonpath='{.status.signalingAddresses}{"\n"}{.status.media}{"\n"}'
+```
+
+- **Give peers the whole list, not the addresses in use.** Each list is every address of the pool (an
+  [address pool](address-pools.md)), whichever node holds it now. A failover moves an address to another node and
+  never changes the list, so a peer allow-lists once.
+- **Media isn't the signaling address.** Today's SBC sends both from one address, so some customer firewalls admit
+  only that one for audio. Their list has to grow to the media addresses before their trunk moves. A peer that can
+  only take one media address waits for #82.
+- **The list changes only when a pool does** (an address added or released). Tell peers before the pool changes,
+  and keep the old address until each has allowed the new one.
+- **A fleet on node addresses has none to publish.** Its `status.media` entry is empty: its media comes from
+  whichever nodes it runs on, which change as nodes are replaced. Put a fleet that peers reach on a pool.
+- **Signaling's name** (the host peers send to, and the name in the certificate) comes with TLS (#53).
 
 ## Per-peer behaviour
 

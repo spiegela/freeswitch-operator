@@ -761,6 +761,31 @@ spec:
                 - startedAt
                 - trigger
                 type: object
+              media:
+                description: |-
+                  media lists, per fleet in spec.dispatch, what a peer allow-lists for audio: each FreeSWITCH node sends and
+                  receives media from its own pool address, not the signaling one.
+                items:
+                  description: FleetMediaAddresses are the addresses one FreeSWITCH
+                    fleet sends and receives media from.
+                  properties:
+                    addresses:
+                      description: |-
+                        addresses of the fleet's SIPAddressPool, sorted. Empty when the fleet doesn't draw from a pool: its media then
+                        comes from node addresses, which change as nodes do, so there is nothing fixed to allow-list.
+                      items:
+                        type: string
+                      type: array
+                    freeswitchCluster:
+                      description: freeswitchCluster the addresses belong to.
+                      type: string
+                  required:
+                  - freeswitchCluster
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - freeswitchCluster
+                x-kubernetes-list-type: map
               members:
                 description: members, one per pod, in name order.
                 items:
@@ -878,6 +903,15 @@ spec:
                   - setID
                   type: object
                 type: array
+              signalingAddresses:
+                description: |-
+                  signalingAddresses are what a peer allow-lists for signaling: every address of the SIPAddressPool in
+                  spec.externalAddress, sorted, whichever pod holds one. A failover moves an address, never changes the list.
+                  Empty when the fleet doesn't draw from a pool.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               updateRevision:
                 description: updateRevision is the revision pods are being moved to.
                 type: string

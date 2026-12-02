@@ -249,6 +249,48 @@ var _ = Describe("KamailioCluster controller", func() {
 		Expect(meta.IsStatusConditionFalse(getProxy(ns).Status.Conditions, conditionSetConflict)).To(BeTrue())
 	})
 
+	It("publishes the addresses a peer allow-lists: its pool's for signaling, each fleet's pool's for media", func() {
+		ns := newNamespace(ctx)
+		pool := func(name string, addrs ...sipv1alpha1.PoolAddress) {
+			p := &sipv1alpha1.SIPAddressPool{
+				ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec:       sipv1alpha1.SIPAddressPoolSpec{MetalLB: &sipv1alpha1.MetalLBPool{Addresses: []string{"192.0.2.1"}}},
+			}
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			p.Status.Addresses = addrs
+			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+		}
+		fromPool := func(name string) sipv1alpha1.ExternalAddressSpec {
+			return sipv1alpha1.ExternalAddressSpec{Source: sipv1alpha1.ExternalAddressAddressPool, AddressPoolRef: &sipv1alpha1.AddressPoolReference{Name: name}}
+		}
+		pool(ns+"-signaling", sipv1alpha1.PoolAddress{ID: "s", Address: "198.51.100.5", State: sipv1alpha1.PoolAddressBound})
+		// Every address, whatever its state; one not resolved yet is left out.
+		pool(ns+"-media",
+			sipv1alpha1.PoolAddress{ID: "b", Address: "203.0.113.20", State: sipv1alpha1.PoolAddressFenced},
+			sipv1alpha1.PoolAddress{ID: "a", Address: "203.0.113.10", State: sipv1alpha1.PoolAddressBound},
+			sipv1alpha1.PoolAddress{ID: "c", State: sipv1alpha1.PoolAddressError})
+		edge := newCluster(ns, func(f *sipv1alpha1.FreeswitchCluster) {
+			f.Name = "edge"
+			f.Spec.Dispatcher = &sipv1alpha1.DispatcherSpec{ConfigMapName: "edge-dispatcher", SetID: 1}
+			f.Spec.ExternalAddress = fromPool(ns + "-media")
+		})
+		Expect(k8sClient.Create(ctx, edge)).To(Succeed())
+		dispatchedFleet(ns, "nodes", 2)
+		Expect(k8sClient.Create(ctx, newProxy(ns, func(kc *sipv1alpha1.KamailioCluster) {
+			kc.Spec.ExternalAddress = fromPool(ns + "-signaling")
+			kc.Spec.Dispatch = []sipv1alpha1.DispatchTarget{{FreeswitchCluster: "edge"}, {FreeswitchCluster: "nodes"}}
+		}))).To(Succeed())
+		r := &KamailioClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		reconcileProxy(r, ns)
+
+		kc := getProxy(ns)
+		Expect(kc.Status.SignalingAddresses).To(Equal([]string{"198.51.100.5"}))
+		Expect(kc.Status.Media).To(Equal([]sipv1alpha1.FleetMediaAddresses{
+			{FreeswitchCluster: "edge", Addresses: []string{"203.0.113.10", "203.0.113.20"}},
+			{FreeswitchCluster: "nodes"}, // node addresses: nothing fixed to publish
+		}))
+	})
+
 	It("reloads every ready Kamailio pod at its own address, with the token, until each holds the list", func() {
 		ns := newNamespace(ctx)
 		edge := dispatchedFleet(ns, "edge", 1)

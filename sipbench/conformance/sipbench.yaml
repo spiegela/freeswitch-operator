@@ -201,6 +201,18 @@ cases:
     status: covered
     scenarios: [pool-media-address]
 
+  - id: sb-published-addresses
+    ref: published-addresses
+    title: The edge signals and sends media only from the addresses it publishes for peers to allow-list
+    area: media
+    component: operator
+    expect: >
+      The answer comes from an address in the KamailioCluster's status.signalingAddresses, and the answer's media
+      address and the source of the RTP that arrives are in the fleet's status.media addresses, also after a Kamailio
+      takeover (proxy-node-lost-mid-call) and a FreeSWITCH failover (node-lost-mid-call) move an address.
+    status: covered
+    scenarios: [published-addresses, proxy-node-lost-mid-call, node-lost-mid-call]
+
   - id: sb-node-lost-mid-call
     ref: node-lost-mid-call
     title: A node that goes dark mid-call doesn't take new calls down with it

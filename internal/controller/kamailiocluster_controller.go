@@ -122,6 +122,16 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if status.SignalingAddresses, err = r.poolAddresses(ctx, cfg.addressPool); err != nil {
+		return ctrl.Result{}, err
+	}
+	status.Media = make([]sipv1alpha1.FleetMediaAddresses, len(sets))
+	for i, s := range sets {
+		status.Media[i].FreeswitchCluster = s.cluster
+		if status.Media[i].Addresses, err = r.poolAddresses(ctx, s.pool); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	setIDs := make([]int32, len(sets))
 	for i, s := range sets {
 		setIDs[i] = s.setID
@@ -507,6 +517,7 @@ type dispatchSet struct {
 	setID    int32
 	list     string   // the fleet's own dispatcher.list
 	starting []string // its pods starting with spec.recovery (StartingAddressesAnnotation), to admit
+	pool     string   // the fleet's SIPAddressPool, if it draws from one
 }
 
 // loadSets reads each fleet in spec.dispatch, in order. A fleet that can't be used is left out and described in
@@ -533,7 +544,7 @@ func (r *KamailioClusterReconciler) loadSets(ctx context.Context, kc *sipv1alpha
 			continue
 		}
 		byID[id] = d.FreeswitchCluster
-		s := dispatchSet{cluster: d.FreeswitchCluster, setID: id}
+		s := dispatchSet{cluster: d.FreeswitchCluster, setID: id, pool: addressPoolName(fsc.Spec.ExternalAddress)}
 		var cm corev1.ConfigMap
 		if err := r.Get(ctx, types.NamespacedName{Namespace: kc.Namespace, Name: fsc.Spec.Dispatcher.ConfigMapName}, &cm); err == nil {
 			// Only the FreeswitchCluster's own list: a ConfigMap of that name it doesn't control isn't its.
@@ -549,6 +560,26 @@ func (r *KamailioClusterReconciler) loadSets(ctx context.Context, kc *sipv1alpha
 		sets = append(sets, s)
 	}
 	return sets, problems, nil
+}
+
+// poolAddresses are every address a SIPAddressPool has, sorted: what a peer allow-lists, whichever node holds each.
+// None for no pool, or one not found.
+func (r *KamailioClusterReconciler) poolAddresses(ctx context.Context, name string) ([]string, error) {
+	if name == "" {
+		return nil, nil
+	}
+	var pool sipv1alpha1.SIPAddressPool
+	if err := r.Get(ctx, types.NamespacedName{Name: name}, &pool); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	var out []string
+	for _, a := range pool.Status.Addresses {
+		if a.Address != "" {
+			out = append(out, a.Address)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // combineDispatcherLists renders the proxy fleet's dispatcher.list: each set's lines from its fleet's own list, in
@@ -772,6 +803,20 @@ func (r *KamailioClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return dispatchers(ctx, o.GetNamespace(), owner.Name)
 	})
+	// The proxy fleets dispatching to a FreeswitchCluster that draws from the pool, for status.media.
+	mediaPoolToProxies := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
+		var fleets sipv1alpha1.FreeswitchClusterList
+		if err := r.List(ctx, &fleets); err != nil {
+			return nil
+		}
+		var out []reconcile.Request
+		for _, f := range fleets.Items {
+			if addressPoolName(f.Spec.ExternalAddress) == o.GetName() {
+				out = append(out, dispatchers(ctx, f.Namespace, f.Name)...)
+			}
+		}
+		return out
+	})
 	podToProxy := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
 		name := o.GetLabels()[sipv1alpha1.KamailioClusterLabel]
 		if name == "" {
@@ -810,6 +855,7 @@ func (r *KamailioClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Pod{}, podToProxy).
 		Watches(&corev1.Node{}, nodeToProxies).
 		Watches(&sipv1alpha1.SIPAddressPool{}, fleetsUsingPool(mgr.GetClient(), func() client.ObjectList { return &sipv1alpha1.KamailioClusterList{} })).
+		Watches(&sipv1alpha1.SIPAddressPool{}, mediaPoolToProxies).
 		Named("kamailiocluster").
 		Complete(r)
 }
