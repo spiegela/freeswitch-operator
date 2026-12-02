@@ -59,6 +59,64 @@ type fleetAddresses struct {
 	read  bool
 	byPod map[string]string
 	err   error
+	// proxies, as Status read them for checkPublished, once.
+	proxiesRead bool
+	proxies     []fleet.Proxy
+	proxiesErr  error
+}
+
+// checkPublished checks a call against the addresses the fleet's KamailioClusters publish (Expect.Published).
+func (a *fleetAddresses) checkPublished(ctx context.Context, cr CallResult) []string {
+	if cr.Status != 200 {
+		return nil
+	}
+	if a.fleet == nil {
+		return []string{"published needs the runner's fleet (-fleet)"}
+	}
+	if !a.proxiesRead {
+		a.proxiesRead = true
+		var st fleet.Status
+		st, a.proxiesErr = a.fleet.Status(ctx)
+		a.proxies = st.Proxies
+	}
+	if a.proxiesErr != nil {
+		return []string{fmt.Sprintf("reading %s's status: %v", a.fleet.Name(), a.proxiesErr)}
+	}
+	return matchPublished(cr, a.proxies)
+}
+
+// matchPublished checks that the call's answer came from an address a proxy publishes for signaling, and that its
+// media address and the RTP received came from ones it publishes for the fleet's media.
+func matchPublished(cr CallResult, proxies []fleet.Proxy) []string {
+	if len(proxies) == 0 {
+		return []string{"no KamailioCluster dispatches to the fleet, so none publishes its addresses"}
+	}
+	var sig, med []string
+	for _, p := range proxies {
+		sig = append(sig, p.SignalingAddresses...)
+		med = append(med, p.MediaAddresses...)
+	}
+	var out []string
+	in := func(what, got string, list []string, field string) {
+		switch {
+		case got == "":
+			out = append(out, fmt.Sprintf("no %s was recorded", what))
+		case !slices.ContainsFunc(list, func(a string) bool { return sameIP(a, got) }):
+			out = append(out, fmt.Sprintf("%s %s is not in %s (%s)", what, got, field, strings.Join(list, ", ")))
+		}
+	}
+	in("answer's source address", cr.SignalingSource, sig, "status.signalingAddresses")
+	in("answer's media address", cr.MediaAddress, med, "status.media")
+	in("RTP source address", cr.MediaSource, med, "status.media")
+	return out
+}
+
+// hostOf is the host of a host:port address, or the address itself without a port.
+func hostOf(addr string) string {
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
 }
 
 // check compares the media address a call's answer gave against want (an IP address, scenario.MediaAddressFleet,

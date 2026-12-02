@@ -221,6 +221,10 @@ type CallResult struct {
 	RTP *RTPStats `json:"rtp,omitempty"`
 	// MediaAddress is where the edge's answer said to send media (its SDP's connection address), checked or not.
 	MediaAddress string `json:"mediaAddress,omitempty"`
+	// SignalingSource is the address the edge's answer came from.
+	SignalingSource string `json:"signalingSource,omitempty"`
+	// MediaSource is the address the last RTP packet the caller received came from.
+	MediaSource string `json:"mediaSource,omitempty"`
 	// SIP is every SIP message that crossed the caller's socket, when the scenario records them.
 	SIP     []netem.TraceEntry `json:"sip,omitempty"`
 	Error   string             `json:"error,omitempty"`
@@ -415,6 +419,9 @@ func (r *Runner) checkCalls(ctx context.Context, s *scenario.Scenario, results [
 		}
 		fs := check(c, *cr, r.cfg.MockURL != "")
 		fs = append(fs, addrs.check(ctx, c.Expect.MediaAddress, *cr)...)
+		if c.Expect.Published {
+			fs = append(fs, addrs.checkPublished(ctx, *cr)...)
+		}
 		for _, f := range fs {
 			failures = append(failures, fmt.Sprintf("call %s: %s", c.ID, f))
 		}
@@ -579,6 +586,7 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	if res := d.InviteResponse; res != nil {
 		cr.ResponseHeaders = responseHeaders(res)
 		cr.MediaAddress = sdpConnectionAddress(res.Body())
+		cr.SignalingSource = hostOf(res.Source())
 	}
 	st.answer()
 	answeredAt := time.Now()
@@ -669,6 +677,9 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	cr.ToneCoverage = eng.ToneCoverage()
 	cr.EchoMs = eng.EchoMs()
 	cr.RTP = rtpStats(med)
+	if ms := med.MediaSession(); ms != nil && ms.ReadRTPFromAddr != nil {
+		cr.MediaSource = hostOf(ms.ReadRTPFromAddr.String())
+	}
 	return cr
 }
 

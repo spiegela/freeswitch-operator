@@ -236,6 +236,10 @@ type Expect struct {
 	// MediaAddress is the address the edge's answer (the 200's SDP) must give for media: c= in the audio section,
 	// else the session's. An IP address, or MediaAddressFleet.
 	MediaAddress string `yaml:"mediaAddress,omitempty"`
+	// Published checks the edge against the addresses its KamailioCluster publishes for peers to allow-list: the
+	// answer came from one of status.signalingAddresses, and its media address and the RTP the caller received are
+	// among the fleet's status.media addresses. The scenario must require fleet and proxy.
+	Published bool `yaml:"published,omitempty"`
 	// Backend checks what the mock backend recorded for this call.
 	Backend *EndExpect `yaml:"backend,omitempty"`
 	// Target checks what the transfer target recorded for this call.

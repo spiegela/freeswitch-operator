@@ -13,7 +13,8 @@ description: >
   through to the runner's hangup, whose BYE must reach the backend through the spare. When the node comes back the
   runner unfences it. Needs call tracking and recovery on start, and a spare edge node holding no address of its
   own, as on kind.
-requires: [mock, fleet, node-blackout, spare-node, call-recovery]
+# proxy-standby: the edge address is the proxy's pool address, for published (below).
+requires: [mock, fleet, node-blackout, spare-node, call-recovery, proxy-standby]
 timeoutMs: 600000
 metrics:
   - {query: 'sum(freeswitch_operator_failovers_total{result="ok"})', increase: 1}
@@ -40,6 +41,8 @@ calls:
       # dark, 6 to 12 s after the failover started, over five runs), with room for a slower runner.
       audioBack: {afterFailoverMs: 15000, afterDarkMs: 20000}
       endedBy: local
+      # The RTP source is the last packet's: from the spare, after the failover moved the member's address there.
+      published: true
       backend:
         answered: true
         tonesHeard: [600]

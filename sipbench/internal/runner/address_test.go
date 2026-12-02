@@ -148,3 +148,24 @@ calls:
 		t.Errorf("an address the fleet doesn't have should fail: %s %v", res.Status, res.Failures)
 	}
 }
+
+func TestMatchPublished(t *testing.T) {
+	proxies := []fleet.Proxy{{Name: "proxy", SignalingAddresses: []string{"172.18.255.204"},
+		MediaAddresses: []string{"172.18.255.200", "172.18.255.201"}}}
+	good := CallResult{Status: 200, SignalingSource: "172.18.255.204", MediaAddress: "172.18.255.201", MediaSource: "172.18.255.201"}
+	if f := matchPublished(good, proxies); len(f) != 0 {
+		t.Errorf("published sources: %v", f)
+	}
+	bad := good
+	bad.SignalingSource, bad.MediaSource = "172.18.0.3", ""
+	f := matchPublished(bad, proxies)
+	if len(f) != 2 || !strings.Contains(f[0], "172.18.0.3 is not in status.signalingAddresses") || !strings.Contains(f[1], "no RTP source") {
+		t.Errorf("a node's source and no RTP: %v", f)
+	}
+	if f := matchPublished(good, nil); len(f) != 1 || !strings.Contains(f[0], "no KamailioCluster") {
+		t.Errorf("no proxy: %v", f)
+	}
+	if got := hostOf("[2001:db8::1]:5060"); got != "2001:db8::1" {
+		t.Errorf("hostOf: %q", got)
+	}
+}

@@ -34,6 +34,7 @@ calls:
       tonesHeard: [1000]
       maxAudioGapMs: 2000
       endedBy: local
+      published: true
       backend: {answered: true, tonesHeard: [600], maxAudioGapMs: 2000, endedBy: remote}
   - id: b
     to: hangsup
@@ -57,6 +58,8 @@ calls:
       status: 200
       maxSetupMs: 2000
       tonesHeard: [1000]
+      # Answered through the standby, from the address it took over: still a published one.
+      published: true
       backend: {answered: true, tonesHeard: [600]}
 actions:
   - name: dark

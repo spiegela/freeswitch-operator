@@ -262,6 +262,16 @@ type DispatchSet struct {
 	Destinations int32 `json:"destinations"`
 }
 
+// FleetMediaAddresses are the addresses one FreeSWITCH fleet sends and receives media from.
+type FleetMediaAddresses struct {
+	// freeswitchCluster the addresses belong to.
+	FreeswitchCluster string `json:"freeswitchCluster"`
+	// addresses of the fleet's SIPAddressPool, sorted. Empty when the fleet doesn't draw from a pool: its media then
+	// comes from node addresses, which change as nodes do, so there is nothing fixed to allow-list.
+	// +optional
+	Addresses []string `json:"addresses,omitempty"`
+}
+
 // KamailioClusterStatus defines the observed state of KamailioCluster.
 type KamailioClusterStatus struct {
 	// observedGeneration is the generation the status describes.
@@ -303,6 +313,20 @@ type KamailioClusterStatus struct {
 	// sets in the combined dispatcher list, in priority order.
 	// +optional
 	Sets []DispatchSet `json:"sets,omitempty"`
+
+	// signalingAddresses are what a peer allow-lists for signaling: every address of the SIPAddressPool in
+	// spec.externalAddress, sorted, whichever pod holds one. A failover moves an address, never changes the list.
+	// Empty when the fleet doesn't draw from a pool.
+	// +listType=set
+	// +optional
+	SignalingAddresses []string `json:"signalingAddresses,omitempty"`
+
+	// media lists, per fleet in spec.dispatch, what a peer allow-lists for audio: each FreeSWITCH node sends and
+	// receives media from its own pool address, not the signaling one.
+	// +listType=map
+	// +listMapKey=freeswitchCluster
+	// +optional
+	Media []FleetMediaAddresses `json:"media,omitempty"`
 
 	// dispatcherHash is the content hash of the combined dispatcher list last written.
 	// +optional
