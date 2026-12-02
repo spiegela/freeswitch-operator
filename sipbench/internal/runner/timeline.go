@@ -583,6 +583,13 @@ func (t *timeline) addressOf(ctx context.Context, pod, call string) (string, err
 	return addrs[pod], nil
 }
 
+// fsCLI is the exec command running one fs_cli command in a FreeSWITCH container, with the event socket's port and
+// password from that container's environment (the operator's ESL_PORT and ESL_PASSWORD), so the runner never holds
+// the password.
+func fsCLI(cmd string) []string {
+	return []string{"sh", "-c", `exec fs_cli -P "${ESL_PORT:-8021}" -p "${ESL_PASSWORD:-ClueCon}" -x "$1"`, "fs_cli", cmd}
+}
+
 // crash crashes FreeSWITCH in pod (fsctl crash: no drain, no BYE, its calls left in the recovery table) and waits
 // until it is seen to have died, then returns how the container was before. FreeSWITCH dies under the command, so
 // fs_cli's connection drops and the exec fails whether it crashed or not: if it didn't, that error says why.
@@ -593,7 +600,7 @@ func (t *timeline) crash(ctx context.Context, pod, addr string) (fleet.Container
 		return before, err
 	}
 	ectx, cancel := context.WithTimeout(ctx, execTimeout)
-	_, execErr := f.Exec(ectx, pod, fleet.FreeswitchContainer, "fs_cli", "-x", "fsctl crash")
+	_, execErr := f.Exec(ectx, pod, fleet.FreeswitchContainer, fsCLI("fsctl crash")...)
 	cancel()
 	deadline := time.Now().Add(crashSeen)
 	for {
@@ -685,7 +692,7 @@ func (t *timeline) flushLeftovers(ctx context.Context) {
 			}
 		}
 		ectx, cancel := context.WithTimeout(ctx, execTimeout)
-		_, err := t.r.cfg.Fleet.Exec(ectx, c.pod, fleet.FreeswitchContainer, "fs_cli", "-x", "sofia recover flush")
+		_, err := t.r.cfg.Fleet.Exec(ectx, c.pod, fleet.FreeswitchContainer, fsCLI("sofia recover flush")...)
 		cancel()
 		if err != nil {
 			t.note("cleanup: couldn't flush %s's calls from the recovery table, where a later recover there will count them: %v", c.pod, err)

@@ -68,6 +68,7 @@ type settings struct {
 	reloadDelaySecs int32
 	liveness        *sipv1alpha1.LivenessSpec          // nil: no liveness probe
 	metrics         *sipv1alpha1.FreeswitchMetricsSpec // nil: no exporter; otherwise with defaults applied
+	eventSocket     sipv1alpha1.EventSocketSpec        // with defaults applied
 	failover        failoverSettings
 	recovery        bool // recover the address's calls each time FreeSWITCH starts
 }
@@ -125,9 +126,10 @@ func resolve(fsc *sipv1alpha1.FreeswitchCluster) settings {
 		if out.metrics.Port == 0 {
 			out.metrics.Port = 9282
 		}
-		if out.metrics.EventSocket.Port == 0 {
-			out.metrics.EventSocket.Port = 8021
-		}
+	}
+	out.eventSocket = *s.EventSocket.DeepCopy()
+	if out.eventSocket.Port == 0 {
+		out.eventSocket.Port = 8021
 	}
 	out.failover = resolveFailover(s.Failover)
 	out.recovery = s.Recovery != nil
@@ -166,6 +168,16 @@ func livenessProbe(l *sipv1alpha1.LivenessSpec) *corev1.Probe {
 		FailureThreshold: l.FailureThreshold,
 		SuccessThreshold: 1,
 	}
+}
+
+// eventSocketEnv gives FreeSWITCH's config, the scripts' fs_cli and the exporter the event socket's port and password.
+// The password comes from the Secret by reference, so it never lands in the StatefulSet or a ConfigMap.
+func eventSocketEnv(es sipv1alpha1.EventSocketSpec) []corev1.EnvVar {
+	env := []corev1.EnvVar{{Name: "ESL_PORT", Value: strconv.Itoa(int(es.Port))}}
+	if ref := es.PasswordSecretRef; ref != nil {
+		env = append(env, corev1.EnvVar{Name: "ESL_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: ref}})
+	}
+	return env
 }
 
 // livenessEnv tells the live script the probe's timeout, so fs_cli gives up first.
@@ -254,7 +266,7 @@ func buildStatefulSet(fsc *sipv1alpha1.FreeswitchCluster, conf configLayout) *ap
 		{Name: "FS_EXTERNAL_ADDRESS_FILE", Value: externalAddrFile},
 		{Name: "FS_MAX_DRAIN_SECONDS", Value: strconv.FormatInt(cfg.maxDrainSeconds, 10)},
 		{Name: "FS_REQUIRE_EXTERNAL_ADDRESS", Value: strconv.FormatBool(cfg.requireAddress)},
-	}, livenessEnv(cfg.liveness), bindAddressEnv(cfg.addressSource), fsc.Spec.Env)
+	}, eventSocketEnv(cfg.eventSocket), livenessEnv(cfg.liveness), bindAddressEnv(cfg.addressSource), fsc.Spec.Env)
 
 	podInfo := podInfoItems(cfg.addressSource)
 	if cfg.recovery {
@@ -357,7 +369,7 @@ func buildStatefulSet(fsc *sipv1alpha1.FreeswitchCluster, conf configLayout) *ap
 			},
 		},
 		Containers:     []corev1.Container{container},
-		InitContainers: slices.Concat(fenceContainers(fsc.Spec.Recovery), addressWaitContainers(fsc, cfg), exporterContainers(cfg.metrics, cfg.recovery)),
+		InitContainers: slices.Concat(fenceContainers(fsc.Spec.Recovery), addressWaitContainers(fsc, cfg), exporterContainers(cfg.metrics, cfg.eventSocket, cfg.recovery)),
 		Volumes:        volumes,
 	}
 
@@ -461,18 +473,14 @@ func fenceContainers(r *sipv1alpha1.RecoverySpec) []corev1.Container {
 // exporterContainers is the metrics exporter as a native sidecar (an init container that keeps running): it starts
 // before FreeSWITCH and the kubelet stops it only after FreeSWITCH has exited, so it reports through the whole
 // drain. With recovery on start it reads what the recovery did (recoveredFile). Nil when spec.metrics is unset.
-func exporterContainers(m *sipv1alpha1.FreeswitchMetricsSpec, recovery bool) []corev1.Container {
+func exporterContainers(m *sipv1alpha1.FreeswitchMetricsSpec, es sipv1alpha1.EventSocketSpec, recovery bool) []corev1.Container {
 	if m == nil {
 		return nil
 	}
-	env := []corev1.EnvVar{
+	env := append([]corev1.EnvVar{
 		{Name: "POD_IP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"}}},
 		{Name: "METRICS_PORT", Value: strconv.Itoa(int(m.Port))},
-		{Name: "ESL_PORT", Value: strconv.Itoa(int(m.EventSocket.Port))},
-	}
-	if ref := m.EventSocket.PasswordSecretRef; ref != nil {
-		env = append(env, corev1.EnvVar{Name: "ESL_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: ref}})
-	}
+	}, eventSocketEnv(es)...)
 	var mounts []corev1.VolumeMount
 	if recovery {
 		env = append(env, corev1.EnvVar{Name: "RECOVERED_FILE", Value: recoveredFile})

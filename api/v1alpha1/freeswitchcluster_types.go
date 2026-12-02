@@ -401,16 +401,15 @@ type FreeswitchMetricsSpec struct {
 	// +optional
 	Port int32 `json:"port,omitempty"`
 
-	// eventSocket is where the exporter reaches FreeSWITCH.
-	// +optional
-	EventSocket EventSocketSpec `json:"eventSocket,omitzero"`
-
 	// resources for the exporter container. Unset: a small request (10m CPU, 16Mi) and a 64Mi memory limit.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
-// EventSocketSpec says how to reach FreeSWITCH's event socket (mod_event_socket) from inside the pod.
+// EventSocketSpec says how FreeSWITCH's event socket (mod_event_socket) is reached from inside the pod: by the
+// operator's probe, drain and recovery scripts (fs_cli) and by the metrics exporter. The operator gives both the
+// FreeSWITCH container and the exporter ESL_PORT and ESL_PASSWORD; the config must listen on that port with that
+// password (sipbench's reads both, see its vars.xml).
 type EventSocketSpec struct {
 	// port the event socket listens on at 127.0.0.1 (or on all addresses).
 	// +kubebuilder:validation:Minimum=1
@@ -419,8 +418,9 @@ type EventSocketSpec struct {
 	// +optional
 	Port int32 `json:"port,omitempty"`
 
-	// passwordSecretRef names a key of a Secret in this namespace holding the event socket password. Unset means
-	// FreeSWITCH's default, ClueCon, which fs_cli (and so the operator's probe and drain scripts) also use.
+	// passwordSecretRef names a key of a Secret in this namespace holding the event socket password. Required: the
+	// socket gives full control of FreeSWITCH, and with host networking its 127.0.0.1 is the node's, shared with
+	// every other host-network pod there. FreeSWITCH reads it into its XML config, so keep to letters and digits.
 	// +optional
 	PasswordSecretRef *corev1.SecretKeySelector `json:"passwordSecretRef,omitempty"`
 }
@@ -467,6 +467,7 @@ type DispatcherSpec struct {
 }
 
 // FreeswitchClusterSpec defines the desired state of FreeswitchCluster.
+// +kubebuilder:validation:XValidation:rule="has(self.eventSocket) && has(self.eventSocket.passwordSecretRef)",message="eventSocket.passwordSecretRef is required: the event socket's password, from a Secret"
 // +kubebuilder:validation:XValidation:rule="!has(self.metrics) || self.metrics.port != (has(self.sip) && has(self.sip.port) ? self.sip.port : 5060)",message="metrics.port must differ from sip.port"
 // +kubebuilder:validation:XValidation:rule="!has(self.recovery) || !has(self.externalAddress) || ((!has(self.externalAddress.source) || self.externalAddress.source != 'None') && (!has(self.externalAddress.required) || self.externalAddress.required))",message="recovery needs a required external address: externalAddress.source other than None, and required true"
 type FreeswitchClusterSpec struct {
@@ -539,6 +540,10 @@ type FreeswitchClusterSpec struct {
 	// dispatcher, when set, makes the operator maintain a Kamailio dispatcher list for this fleet.
 	// +optional
 	Dispatcher *DispatcherSpec `json:"dispatcher,omitempty"`
+
+	// eventSocket is FreeSWITCH's event socket: its port and its password, which is required.
+	// +optional
+	EventSocket EventSocketSpec `json:"eventSocket,omitzero"`
 
 	// metrics, when set, runs a Prometheus exporter beside FreeSWITCH in each pod.
 	// +optional

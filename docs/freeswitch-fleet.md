@@ -34,6 +34,9 @@ spec:
       - {name: edge-freeswitch-profiles, path: sip_profiles}
   drain:
     maxDrainSeconds: 7200           # upper bound on waiting for live calls to finish
+  eventSocket:                      # required: how fs_cli and the exporter reach FreeSWITCH (below)
+    port: 8021
+    passwordSecretRef: {name: edge-event-socket, key: password}
   # liveness: {}                    # opt-in hang detection (below)
   # recovery:                       # opt-in: take back tracked calls when FreeSWITCH starts (call-tracking.md)
   #   fenceImage: ghcr.io/spiegela/freeswitch-exporter@sha256:...  # the drain's fence check
@@ -69,6 +72,20 @@ status:
 
 [`config/samples`](../config/samples/) has a complete example, and [`deploy/kind/freeswitchcluster.yaml`](../deploy/kind/freeswitchcluster.yaml)
 is the one the kind edge runs.
+
+### The event socket
+
+The event socket gives full control of FreeSWITCH. With host networking its `127.0.0.1` is the node's, shared by every
+other host-network pod there (Kamailio, the address agent, a gateway), so binding to loopback doesn't protect it.
+A password protects it, and the fleet won't be accepted without one.
+
+- `spec.eventSocket.passwordSecretRef` names a key of a Secret in the fleet's namespace (on AWS, an `ExternalSecret`
+  from Secrets Manager). Keep it to letters and digits: FreeSWITCH reads it into its XML config.
+- The operator gives `ESL_PORT` and `ESL_PASSWORD` to the FreeSWITCH container and the exporter. The probe, drain
+  and recovery scripts pass them to `fs_cli` (`-P`, `-p`), and the configuration has to listen with them. sipbench's
+  does (`vars.xml`), and takes event socket connections from loopback only (`ESL_ACL`, `loopback.auto` unless set).
+- A fleet stored before the password was required keeps working on FreeSWITCH's default until its next edit, which
+  must add it.
 
 ## Pods, service and disruption budget
 

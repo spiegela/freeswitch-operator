@@ -326,6 +326,46 @@ spec:
                   - name
                   type: object
                 type: array
+              eventSocket:
+                description: 'eventSocket is FreeSWITCH''s event socket: its port
+                  and its password, which is required.'
+                properties:
+                  passwordSecretRef:
+                    description: |-
+                      passwordSecretRef names a key of a Secret in this namespace holding the event socket password. Required: the
+                      socket gives full control of FreeSWITCH, and with host networking its 127.0.0.1 is the node's, shared with
+                      every other host-network pod there. FreeSWITCH reads it into its XML config, so keep to letters and digits.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  port:
+                    default: 8021
+                    description: port the event socket listens on at 127.0.0.1 (or
+                      on all addresses).
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                type: object
               externalAddress:
                 description: externalAddress settings.
                 properties:
@@ -493,44 +533,6 @@ spec:
                 description: metrics, when set, runs a Prometheus exporter beside
                   FreeSWITCH in each pod.
                 properties:
-                  eventSocket:
-                    description: eventSocket is where the exporter reaches FreeSWITCH.
-                    properties:
-                      passwordSecretRef:
-                        description: |-
-                          passwordSecretRef names a key of a Secret in this namespace holding the event socket password. Unset means
-                          FreeSWITCH's default, ClueCon, which fs_cli (and so the operator's probe and drain scripts) also use.
-                        properties:
-                          key:
-                            description: The key of the secret to select from.  Must
-                              be a valid secret key.
-                            type: string
-                          name:
-                            default: ""
-                            description: |-
-                              Name of the referent.
-                              This field is effectively required, but due to backwards compatibility is
-                              allowed to be empty. Instances of this type with an empty value here are
-                              almost certainly wrong.
-                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                            type: string
-                          optional:
-                            description: Specify whether the Secret or its key must
-                              be defined
-                            type: boolean
-                        required:
-                        - key
-                        type: object
-                        x-kubernetes-map-type: atomic
-                      port:
-                        default: 8021
-                        description: port the event socket listens on at 127.0.0.1
-                          (or on all addresses).
-                        format: int32
-                        maximum: 65535
-                        minimum: 1
-                        type: integer
-                    type: object
                   exporterImage:
                     description: |-
                       exporterImage is the image of the operator's freeswitch-exporter; pin it by digest. The exporter is part of
@@ -782,6 +784,9 @@ spec:
             - image
             type: object
             x-kubernetes-validations:
+            - message: 'eventSocket.passwordSecretRef is required: the event socket''s
+                password, from a Secret'
+              rule: has(self.eventSocket) && has(self.eventSocket.passwordSecretRef)
             - message: metrics.port must differ from sip.port
               rule: '!has(self.metrics) || self.metrics.port != (has(self.sip) &&
                 has(self.sip.port) ? self.sip.port : 5060)'
