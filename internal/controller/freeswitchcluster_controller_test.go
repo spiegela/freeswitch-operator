@@ -328,7 +328,7 @@ var _ = Describe("FreeswitchCluster controller", func() {
 
 		// A new node Kamailio may run on is listed before Kamailio moves there.
 		b := proxyNode("proxy-b", "10.9.0.1")
-		Expect(nodeToDispatchedFleets(ctx, k8sClient, b)).To(ConsistOf(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "edge"}}))
+		Expect(nodeToDispatchedFleets(ctx, k8sClient, b)).To(ContainElement(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "edge"}}), "other specs' KamailioClusters may match any node")
 		Expect(sources()).To(Equal("10.9.0.1\n10.9.0.2"))
 	})
 

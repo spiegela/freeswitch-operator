@@ -88,6 +88,10 @@ const (
 	// AtMock sends it straight to the mock backend, with no edge between: the scenario checks the mock itself,
 	// such as a peer mock's behaviour. The scenario must require mock.
 	AtMock = "mock"
+	// AtNode sends a raw message straight to an Active FreeSWITCH member's own address (port 5060 unless the raw
+	// message sets one), past Kamailio, as anything else in the cluster could: what the node takes from a source
+	// that isn't Kamailio. Raw messages only; the scenario must require fleet.
+	AtNode = "node"
 )
 
 // Target configures the runner's transfer target.
@@ -355,7 +359,8 @@ type Raw struct {
 	ID string `yaml:"id"`
 	// Transport is udp (default) or tcp.
 	Transport string `yaml:"transport,omitempty"`
-	// At is where the message is sent: edge (default) or mock (AtMock); {{edge}} is then the mock's address.
+	// At is where the message is sent: edge (default), mock (AtMock) or node (AtNode); {{edge}} is then that
+	// address.
 	At string `yaml:"at,omitempty"`
 	// Port sends the message to this port on At's host instead of its own: another profile of a FreeSWITCH node,
 	// say. {{edge}} names the same address.
@@ -999,8 +1004,12 @@ func (s *Scenario) validateAt() error {
 			if !slices.Contains(s.Requires, "mock") {
 				return fmt.Errorf("%s: at: mock needs requires: [mock]", what)
 			}
+		case AtNode:
+			if !strings.HasPrefix(what, "raw ") || !slices.Contains(s.Requires, "fleet") {
+				return fmt.Errorf("%s: at: node is for raw messages, and needs requires: [fleet]", what)
+			}
 		default:
-			return fmt.Errorf("%s: at must be %s or %s", what, AtEdge, AtMock)
+			return fmt.Errorf("%s: at must be %s, %s or %s", what, AtEdge, AtMock, AtNode)
 		}
 	}
 	return nil
@@ -1165,7 +1174,7 @@ func (s *Scenario) NeedsFleet() bool {
 			return true
 		}
 	}
-	return s.addressesFromFleet()
+	return s.addressesFromFleet() || slices.ContainsFunc(s.Raw, func(x Raw) bool { return x.At == AtNode })
 }
 
 func (s *Scenario) addressesFromFleet() bool {

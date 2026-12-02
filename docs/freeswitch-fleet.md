@@ -103,7 +103,15 @@ from, so the configuration can refuse everything else.
 - **The configuration builds the ACL from it.** sipbench's does (`bin/kamailio-acl.sh` writes the `kamailio` list
   in `acl.conf.xml`, which its `trunks` profile applies): Kamailio's addresses, the node itself and loopback. A
   direct INVITE from anywhere else gets 403. In compose, with no list, it admits the bench network.
-- **The backend profile isn't limited yet.** It still takes the bench's private ranges.
+- **The ACL guards new calls.** FreeSWITCH applies `apply-inbound-acl` to INVITE and REGISTER, not to every
+  method. A request outside a dialog finds no call to act on, and a MESSAGE is dropped with chat off. A request
+  inside a call from somewhere else would need that call's Call-ID and tags.
+- **The backend profile keeps the bench's private ranges for now.** It refuses every new call itself (its dialplan
+  answers `403 Outbound not configured`), so an ACL there would guard nothing yet. It becomes worth limiting with
+  outbound calls (#51), which decide where the backend's calls come from. On AWS's VPC CNI, nodes carry no pod
+  range to derive it from.
+- **No NetworkPolicy.** FreeSWITCH runs on the host network, and most CNIs don't apply NetworkPolicy to host-network
+  pods (Cilium's host firewall can, with a cluster-wide policy of its own). The ACL doesn't depend on the CNI.
 
 ## Pods, service and disruption budget
 

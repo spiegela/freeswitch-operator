@@ -146,6 +146,8 @@ func TestParseErrors(t *testing.T) {
 		"livekit unrequired":  "name: x\ncalls: [{id: a, to: b, expect: {status: 200, livekit: {}}}]",
 		"livekit data bounds": "name: x\nrequires: [livekit]\ncalls: [{id: a, to: b, expect: {status: 200, livekit: {data: [{min: 3, max: 1}]}}}]",
 		"empty route":         "name: x\noptions: {expectStatus: 200}\nbackend: {routes: {r: {steps: []}}}",
+		"node unrequired":     "name: x\nraw: [{id: r, at: node, message: OPTIONS, expect: {status: 200}}]",
+		"node for a call":     "name: x\nrequires: [fleet]\ncalls: [{id: a, to: b, at: node, expect: {status: 200}}]",
 		"two kinds":           fleetCalls + "actions: [{rollFleet: {}, hangup: a}]",
 		"no kind":             fleetCalls + "actions: [{afterMs: 5}]",
 		"unknown call":        fleetCalls + "actions: [{drainNodeOf: b}]",

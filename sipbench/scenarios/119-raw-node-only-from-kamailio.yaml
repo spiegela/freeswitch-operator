@@ -1,0 +1,54 @@
+name: raw-node-only-from-kamailio
+area: security
+description: >
+  A FreeSWITCH node listens on its node's address, so anything in the cluster can reach its SIP port. It takes
+  calls only from Kamailio: an INVITE sent straight to an Active member from the runner's pod gets the node's 403
+  (its trunks profile applies the operator's list of Kamailio's addresses) and never reaches the backend, while the
+  same INVITE through Kamailio connects.
+requires: [proxy, fleet, mock]
+raw:
+  - id: straight-to-node
+    at: node
+    message: |
+      INVITE sip:agent@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:agent@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 INVITE
+      Contact: <sip:sipbench@{{local}}>
+      X-Sipbench-Call: {{bench}}
+      Content-Type: application/sdp
+      Content-Length: {{len}}
+
+      v=0
+      o=sipbench 1 1 IN IP4 {{localHost}}
+      s=-
+      c=IN IP4 {{localHost}}
+      t=0 0
+      m=audio 40000 RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    expect: {status: 403, headers: {User-Agent: sipbench-edge}, backend: {calls: 0}}
+  - id: through-kamailio
+    message: |
+      INVITE sip:agent@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:agent@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 INVITE
+      Contact: <sip:sipbench@{{local}}>
+      X-Sipbench-Call: {{bench}}
+      Content-Type: application/sdp
+      Content-Length: {{len}}
+
+      v=0
+      o=sipbench 1 1 IN IP4 {{localHost}}
+      s=-
+      c=IN IP4 {{localHost}}
+      t=0 0
+      m=audio 40000 RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    expect: {status: 200, backend: {answered: true}}

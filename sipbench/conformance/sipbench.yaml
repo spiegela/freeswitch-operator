@@ -333,6 +333,17 @@ cases:
     status: covered
     scenarios: [raw-message-api-proto]
 
+  - id: sb-raw-node-only-from-kamailio
+    ref: raw-node-only-from-kamailio
+    title: A node takes calls only from Kamailio
+    area: security
+    component: freeswitch
+    expect: >
+      An INVITE sent straight to an Active member's SIP port from a pod that isn't Kamailio gets the node's 403 and
+      never reaches the backend; the same INVITE through Kamailio connects.
+    status: covered
+    scenarios: [raw-node-only-from-kamailio]
+
   - id: sb-silent-node-stays-in-rotation
     ref: silent-node-stays-in-rotation
     title: A request every node discards doesn't take the nodes out of rotation
