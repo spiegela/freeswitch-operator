@@ -87,6 +87,24 @@ A password protects it, and the fleet won't be accepted without one.
 - A fleet stored before the password was required keeps working on FreeSWITCH's default until its next edit, which
   must add it.
 
+### Only Kamailio reaches the SIP port
+
+FreeSWITCH listens on the node's address, so anything in the VPC or the cluster could send it an INVITE and skip
+Kamailio's checks: its trusted peers, its refusals and its counters. The operator tells each pod where Kamailio sends
+from, so the configuration can refuse everything else.
+
+- **The list** is every InternalIP of each node that a `KamailioCluster` dispatching to the fleet may run on (its
+  `nodeSelector`), not only where Kamailio runs now, so a standby's node is listed before it takes over. It's
+  written on each pod (`sip.instruments.com/kamailio-sources`, one address per line, or `none`) and reaches the
+  pod as `FS_KAMAILIO_SOURCES_FILE`. Labelling or replacing a proxy node changes it.
+- **Readiness keeps FreeSWITCH on it.** A pod is unready until the list is there. When the list changes,
+  readiness runs `reloadacl reloadxml` before the pod counts as ready again, so the change reaches running pods
+  without a roll. On kind, a node labelled for Kamailio is admitted 5 s later.
+- **The configuration builds the ACL from it.** sipbench's does (`bin/kamailio-acl.sh` writes the `kamailio` list
+  in `acl.conf.xml`, which its `trunks` profile applies): Kamailio's addresses, the node itself and loopback. A
+  direct INVITE from anywhere else gets 403. In compose, with no list, it admits the bench network.
+- **The backend profile isn't limited yet.** It still takes the bench's private ranges.
+
 ## Pods, service and disruption budget
 
 The operator renders a StatefulSet with:

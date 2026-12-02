@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,7 +35,7 @@ func TestBindAddressOnlyForPoolFleets(t *testing.T) {
 
 	plain := newCluster("ns", nil)
 	sts := buildStatefulSet(plain, configLayout{})
-	if got := files(sts.Spec.Template.Spec.Volumes); len(got) != 1 || hasEnv(sts.Spec.Template.Spec.Containers[0].Env) {
+	if got := files(sts.Spec.Template.Spec.Volumes); !slices.Equal(got, []string{"external-address", "kamailio-sources"}) || hasEnv(sts.Spec.Template.Spec.Containers[0].Env) {
 		t.Errorf("a fleet on its node's address: files %v", got)
 	}
 
@@ -42,7 +43,7 @@ func TestBindAddressOnlyForPoolFleets(t *testing.T) {
 		f.Spec.ExternalAddress = sipv1alpha1.ExternalAddressSpec{Source: sipv1alpha1.ExternalAddressAddressPool, AddressPoolRef: &sipv1alpha1.AddressPoolReference{Name: "p"}}
 	})
 	sts = buildStatefulSet(pooled, configLayout{})
-	if got := files(sts.Spec.Template.Spec.Volumes); len(got) != 2 || got[1] != "bind-address" || !hasEnv(sts.Spec.Template.Spec.Containers[0].Env) {
+	if got := files(sts.Spec.Template.Spec.Volumes); !slices.Equal(got, []string{"external-address", "bind-address", "kamailio-sources"}) || !hasEnv(sts.Spec.Template.Spec.Containers[0].Env) {
 		t.Errorf("a pool fleet: files %v", got)
 	}
 

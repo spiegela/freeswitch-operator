@@ -493,6 +493,10 @@ A minimal SBC, deliberately small enough to read in one sitting:
   `nowhere`, an ACL that matches nothing (`acl.conf.xml`): every caller, sipbench inside the cluster too, is offered
   the external address. With the default (`localnet.auto`) an AWS pool's carriers were offered the private bind
   address, and their media never arrived.
+- **Who may send SIP.** `trunks` takes requests only from the `kamailio` ACL (`acl.conf.xml`, written by
+  `bin/kamailio-acl.sh`): on a cluster, the addresses Kamailio sends from, which the operator lists in
+  `FS_KAMAILIO_SOURCES_FILE`, plus this node and loopback; in compose, the bench network. `backend` takes the
+  `bench` ACL (private ranges).
 - **Event socket** on `ESL_PORT` (8021) with `ESL_PASSWORD` (`ClueCon` when unset, for compose only), taking
   connections only from loopback unless `ESL_ACL` names another list: compose sets `bench` (private ranges) for the
   runner's admission tests. On a cluster the operator sets the port and password from `spec.eventSocket`; also set

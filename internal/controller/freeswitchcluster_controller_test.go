@@ -130,6 +130,8 @@ func fsPod(ns, name, node, rev string) *corev1.Pod {
 }
 
 func setPodReady(ctx context.Context, p *corev1.Pod) {
+	// Fresh, since a reconcile may have annotated it.
+	Expect(k8sClient.Get(ctx, podKey(p), p)).To(Succeed())
 	p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
 	Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
 }
@@ -290,6 +292,44 @@ var _ = Describe("FreeswitchCluster controller", func() {
 		Expect(fsc.Status.Members).To(HaveLen(1))
 		Expect(fsc.Status.Members[0].ExternalAddress).To(Equal("203.0.113.10"))
 		Expect(fsc.Status.Members[0].State).To(Equal(sipv1alpha1.MemberStarting))
+	})
+
+	It("writes each pod the addresses of every node its Kamailio may run on, and follows the nodes", func() {
+		ns := newNamespace(ctx)
+		Expect(k8sClient.Create(ctx, newCluster(ns, nil))).To(Succeed())
+		p := fsPod(ns, "edge-0", ns+"-edge-node", "r1")
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		r := &FreeswitchClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		sources := func() string {
+			reconcileOnce(r, ns)
+			Expect(k8sClient.Get(ctx, podKey(p), p)).To(Succeed())
+			return p.Annotations[sipv1alpha1.KamailioSourcesAnnotation]
+		}
+		Expect(sources()).To(Equal("none"), "no KamailioCluster dispatches here yet")
+
+		proxyNode := func(name, address string) *corev1.Node {
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: ns + "-" + name, Labels: map[string]string{"proxy": ns}}}
+			Expect(k8sClient.Create(ctx, n)).To(Succeed())
+			n.Status.Addresses = []corev1.NodeAddress{
+				{Type: corev1.NodeInternalIP, Address: address},
+				{Type: corev1.NodeExternalIP, Address: "203.0.113.99"},
+			}
+			Expect(k8sClient.Status().Update(ctx, n)).To(Succeed())
+			return n
+		}
+		proxyNode("proxy-a", "10.9.0.2")
+		kc := newProxy(ns, func(kc *sipv1alpha1.KamailioCluster) {
+			kc.Spec.NodeSelector = map[string]string{"proxy": ns}
+			kc.Spec.Dispatch = []sipv1alpha1.DispatchTarget{{FreeswitchCluster: "edge"}}
+		})
+		Expect(k8sClient.Create(ctx, kc)).To(Succeed())
+		Expect(dispatchedFleets(kc)).To(ConsistOf(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "edge"}}))
+		Expect(sources()).To(Equal("10.9.0.2"))
+
+		// A new node Kamailio may run on is listed before Kamailio moves there.
+		b := proxyNode("proxy-b", "10.9.0.1")
+		Expect(nodeToDispatchedFleets(ctx, k8sClient, b)).To(ConsistOf(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "edge"}}))
+		Expect(sources()).To(Equal("10.9.0.1\n10.9.0.2"))
 	})
 
 	It("keeps the dispatcher list in step with ready endpoints and tells Kamailio", func() {
