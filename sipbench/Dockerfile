@@ -20,7 +20,8 @@ FROM alpine:3.22
 # container is given (compose.yaml, k8s/runner-job.yaml). The runner, as the non-root bench user, holds it through
 # a file capability (permitted only, so it starts the same without NET_ADMIN) and passes it to tc and ip as an
 # ambient capability; ip ignores file capabilities on itself.
-RUN apk add --no-cache iproute2 libcap-setcap
+# apk upgrade: security fixes Alpine has released since its image was last rebuilt.
+RUN apk upgrade --no-cache && apk add --no-cache iproute2 libcap-setcap
 RUN adduser -D -u 10001 bench
 COPY --from=build /out/ /usr/local/bin/
 RUN setcap cap_net_admin+p /usr/local/bin/sipbench && apk del --no-cache libcap-setcap
