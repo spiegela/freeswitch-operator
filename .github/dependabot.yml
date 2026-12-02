@@ -1,0 +1,24 @@
+# Dependabot keeps the digest-pinned base images and the SHA-pinned GitHub Actions current. Dependabot rather than
+# Renovate: it needs only this file, no GitHub App or token.
+#
+# The two FreeSWITCH images build on the same Debian image (images/freeswitch copies libraries from the base and
+# checks them against its runtime), so their digests move together in one pull request.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories:
+      - /images/freeswitch-base
+      - /images/freeswitch
+    schedule:
+      interval: weekly
+    groups:
+      debian:
+        patterns: ["debian"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

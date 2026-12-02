@@ -15,9 +15,8 @@
 #
 #   docker build -t freeswitch-base:dev images/freeswitch-base
 
-ARG DEBIAN=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-
-FROM ${DEBIAN}
+# images/freeswitch runs on the same image; Dependabot moves the two together.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG FREESWITCH_VERSION=v1.11.4
 ARG FREESWITCH_COMMIT=795228ad43ecc8ebd679d15fc189e66de94c252a
 ARG SOFIA_SIP_VERSION=v1.13.19
