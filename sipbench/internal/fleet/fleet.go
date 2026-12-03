@@ -267,8 +267,8 @@ func (b BlackoutState) Finished() bool {
 }
 
 var (
-	fscResource = schema.GroupVersionResource{Group: sipGroup, Version: "v1alpha1", Resource: "freeswitchclusters"}
-	kcResource  = schema.GroupVersionResource{Group: sipGroup, Version: "v1alpha1", Resource: "kamailioclusters"}
+	fscResource = sipGV.WithResource("freeswitchclusters")
+	kcResource  = sipGV.WithResource("kamailioclusters")
 )
 
 type kube struct {
@@ -429,10 +429,10 @@ type table struct {
 	ReloadedHash string `json:"reloadedHash"`
 }
 
-// sipGroup is the operator's API group.
-const sipGroup = "sip.instruments.com"
+// sipGV is the operator's API group and version.
+var sipGV = schema.GroupVersion{Group: "sip.instruments.com", Version: "v1alpha1"}
 
-var peerResource = schema.GroupVersionResource{Group: sipGroup, Version: "v1alpha1", Resource: "peers"}
+var peerResource = sipGV.WithResource("peers")
 
 // peerSpec is the part of a Peer's spec the runner writes.
 type peerSpec struct {
@@ -465,7 +465,7 @@ func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string) err
 	res := k.dyn.Resource(peerResource).Namespace(k.ns)
 	cur, err := res.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": sipGroup + "/v1alpha1", "kind": "Peer", "spec": spec}}
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": sipGV.String(), "kind": "Peer", "spec": spec}}
 		u.SetName(name)
 		u.SetNamespace(k.ns)
 		_, err = res.Create(ctx, u, metav1.CreateOptions{})
