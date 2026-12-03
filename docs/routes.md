@@ -1,20 +1,23 @@
-# Routes (planned)
+# Routes
 
 Design for `SIPRoute` (#31): where a call goes, by the number dialled, as a resource. It fills in the SIPRoute
 sketch in [the edge's user API](edge-api.md#siproute) and follows the pattern the [Peer](peers.md) resource built:
 typed resources rendered into Kamailio as `db_text` tables, reloaded over JSON-RPC by the table loop, with no route
-block written per route and no FreeSWITCH XML. Nothing here is built yet; the [review's decisions](#decided-in-review)
-settle what was open.
+block written per route and no FreeSWITCH XML. Built (#31): the resource, its status and admission, the `route` and
+`dialplan` tables, `kubectl sip route`, and the sipbench scenarios, with `FreeswitchCluster` backends. `Peer` backends
+wait for #49 and #51, and per-route credentials for #48 (see [what later stories need](#what-later-stories-need-from-this)).
+The [review's decisions](#decided-in-review) are recorded at the end.
 
 ## Decisions
 
 1. **Shaped like Gateway API's `HTTPRoute`, cut to what M5 uses:** `parentRefs` to a `KamailioCluster`, `rules` of
    `matches`, `filters` and `backendRefs`, and `status.parents`. Our own group; Kamailio isn't a Gateway API
    implementation and Gateway API has no SIP route.
-2. **Matches:** an exact called user (a number, a name up to 20 characters, a SIP user name) or a number prefix,
+2. **Matches:** an exact called user (a number, a name or a SIP user name, up to 32 characters) or a number prefix,
    optionally narrowed to the Peer the call came from. Nothing else in #31.
 3. **Filters:** `RewriteNumber` (regex), `SetHeader` (`X-Edge-*` only), `Reject`. #51 adds `SetCallerID`.
-4. **Backends in failover order,** like `spec.dispatch`: `FreeswitchCluster`s, or `Peer`s. One kind per rule.
+4. **Backends in failover order,** like `spec.dispatch`: `FreeswitchCluster`s. `kind` is there for `Peer` backends
+   (#49, #51), which the enum doesn't allow yet.
 5. **No match keeps today's behaviour.** An inbound call that matches no route goes to `spec.dispatch`, so a cluster
    with no routes is unchanged. Outbound default deny is #51's.
 6. **Routes are data.** Matching is a hash lookup in a `route` htable; rewrites are `dialplan` rules. Adding a route
@@ -48,7 +51,7 @@ spec:
     - {kind: FreeswitchCluster, name: edge-west}
   - name: ai-numbers
     matches: [{user: {exact: "+15550199"}, fromPeer: teamup}]
-    backendRefs: [{kind: Peer, name: voice-ai, authSecretRef: {name: voice-ai-teamup}}]   # authSecretRef: #48
+    backendRefs: [{name: voice-ai}]          # a FreeswitchCluster; kind: Peer waits for #49/#51
   - name: barred
     matches: [{number: {prefix: "+1900"}}]
     filters: [{type: Reject, reject: {code: 403}}]
@@ -59,7 +62,6 @@ status:
     - {type: Accepted, status: "True"}
     - {type: ResolvedRefs, status: "True"}
     - {type: Conflicted, status: "False"}
-    rewriteIDs: {main: 1000}                 # dialplan IDs the operator allocated, kept across renders
 ```
 
 - **`number` and `user`** match the Request-URI user; a match has exactly one. `number.prefix` is digits with an
@@ -68,7 +70,8 @@ status:
 - **`fromPeer`** names a Peer (or a `spec.trustedPeers` entry, by the same tag) attached to the same parent. It is
   the tag Kamailio has already set by the time routes run, shared sources included.
 - **`RewriteNumber`** rewrites the Request-URI user once the rule is chosen; matching uses the number before it.
-  One per rule. It is the escape hatch for what a Peer's `numbers` enum can't say.
+  One per rule. The replacement is the whole new number, with `\1`..`\9` for the regex's groups (Kamailio's
+  `dialplan` semantics); a number the regex doesn't match is left as it is. It is the escape hatch for what a Peer's `numbers` enum can't say.
 - **`SetHeader`** adds an `X-Edge-*` header to the request, for the one fixed FreeSWITCH extension (or a peer) to act
   on: the [driver](#why) is choosing an AI assistant by the number dialled. The edge's own headers (`X-Edge-Peer`,
   `X-Edge-Route`, and each Peer flag header) can't be set. Kamailio already strips every `X-Edge-*` a peer sends, so
@@ -98,12 +101,12 @@ Per parent, as Gateway API's route status and the Peer's `status.parents`:
 
 | Condition | `False` / `True` means |
 | --- | --- |
-| `Accepted` | `False`: not one match of the route is in the parent's tables (all conflict, a regex doesn't compile, or every rule's refs fail). The message says which. |
-| `ResolvedRefs` | `False`: a `backendRef`, `fromPeer` or `authSecretRef` doesn't resolve: missing, not attached to this parent, a Peer not `Accepted`, or a `FreeswitchCluster` not in the parent's `spec.dispatch` (its nodes aren't in the dispatcher list or `status.media` otherwise). |
+| `Accepted` | `False` (reason `NothingRouted`): not one match of the route is in the parent's tables (all conflict, a regex doesn't compile, or every `fromPeer` fails). The message says which. |
+| `ResolvedRefs` | `False` (reason `RefNotResolved`): a `backendRef` or `fromPeer` doesn't resolve: a `FreeswitchCluster` not in the parent's `spec.dispatch` (its nodes aren't in the dispatcher list or `status.media` otherwise), or a `fromPeer` that isn't an accepted Peer or `spec.trustedPeers` entry of the parent. The message names each. |
 | `Conflicted` | `True`: one or more of its matches lost to another route's. |
 
 - **An unresolved backend is dropped from the failover list, never replaced.** A rule left with no backend answers
-  503 rather than falling through to `spec.dispatch`: a typo must not quietly send a number somewhere else.
+  `503 No Backend Available` rather than falling through to `spec.dispatch`: a typo must not quietly send a number somewhere else.
 - **A rule whose `fromPeer` doesn't resolve is left out** (a missing Peer means no call can match it anyway).
 - **The cluster's `status.tables`** gains `route` and `dialplan` entries, each with its `hash` / `reloadedHash`.
   `reloadedHash == hash` is "every pod routes by the current routes".
@@ -115,13 +118,12 @@ CRD validation (OpenAPI and CEL, as the existing CRDs do; the project runs no we
 - 1–16 `parentRefs`, 1–64 rules, 1–32 matches and 0–8 `backendRefs` per rule; rule names unique and DNS labels.
 - A match has exactly one of `number` and `user`. `prefix`: `^\+?[0-9]{1,15}$`. `exact`: `^[A-Za-z0-9+._-]{1,32}$`.
 - A rule has `backendRefs` or a `Reject`, not both; a `Reject` is its only filter; at most one `RewriteNumber`.
-- All `backendRefs` of a rule are one kind.
 - `SetHeader` name `^X-Edge-[A-Za-z0-9-]{1,32}$` and not a reserved one; value up to 128 characters, no CR or LF.
 - `Reject` code 400–699.
 
 What CEL can't check, the controller does, and reports in `Accepted`: the regex compiles (with Go's `regexp`,
-RE2, which accepts a subset of what Kamailio's PCRE does, so a regex that passes runs the same in both), and refs
-resolve.
+RE2, which accepts a subset of what Kamailio's PCRE does, so a regex that passes runs the same in both) and has every
+group the replacement names; and refs resolve.
 
 ## How it renders
 
@@ -135,18 +137,19 @@ retry.
 | --- | --- |
 | `in::<peer>::u::<user>`, `in::*::u::<user>` | rule ID: an exact user, from that peer or from any |
 | `in::<peer>::p::<prefix>`, `in::*::p::<prefix>` | rule ID: a prefix |
-| `r::<id>::ds` | the backends as a `ds_select_routes` rule string (`1=4;2=4`): the fleets' sets, or the Peers' (from 100 up, #49) |
-| `r::<id>::reject` | the code |
+| `r::<id>::ds` | the backends as a `ds_select_routes` rule string (`1=4;2=4`): the fleets' sets (the Peers' from #49) |
+| `r::<id>::reject`, `r::<id>::reason` | the code and reason phrase (`Rejected`, or `No Backend Available` for 503) |
 | `r::<id>::dp` | the rule's `dialplan` ID |
 | `r::<id>::h::<n>` | `Name: value`, one per `SetHeader` |
 
 The rule ID is `<route>/<rule>`, which is also the `X-Edge-Route` value. Only the winning match of a conflict gets
 a key, so the table never has to choose.
 
-**`dialplan`** (`dialplan.reload`, read back with `dialplan.dump`): one rule per `RewriteNumber`, its `dpid` from
-1000 up (peers' number formats, #48, take those below), allocated once per rule and kept in the route's status so a
-reload never points a key at another rule's rewrite. `dialplan` reloads before `route`, so a new key never names a
-`dpid` that isn't loaded yet.
+**`dialplan`** (`dialplan.reload`, read back with `dialplan.dump` per `dpid`): one rule per `RewriteNumber`, its
+`dpid` 1000 or more (peers' number formats, #48, take those below), from a hash of the rule ID: the same rule keeps
+the same `dpid` across renders and operator restarts with nothing stored, so a reload never points a key at another
+rule's rewrite (a collision takes the next free one). `dialplan` reloads before `route` (the table loop holds `route`
+back until `dialplan` is loaded everywhere), so a new key never names a `dpid` that isn't loaded yet.
 
 **The script** gains one fixed `route[SIPROUTE]`, after the peer's tag is set and before today's
 `ds_select_routes("{{.Rules}}")`, in the same shape as `route[SHARED_PEER]`:
@@ -163,25 +166,31 @@ none:    today's path, spec.dispatch
 That walk is precedence 1–3 exactly; 4 was settled when the table was rendered. It costs at most 34 hash lookups a
 call, the same for the thousandth route as the first.
 
-Before the build relies on them, sipbench confirms (as #44 did for the peer modules): `ds_select_routes` takes its
-rule string from a variable; `htable.reload` swaps the whole table, so a call never sees half of a reload
-(`peermatch` relies on this too); and `dp_translate` with a `dpid` from a variable.
+`make check-kamailio-routes` (`hack/check-kamailio-routes.sh`) confirms in the pinned image what the build relies on:
+`ds_select_routes` takes its rule string from a variable; `htable.reload` loads a changed table live; `dp_translate`
+takes a `dpid` from a variable (with `{s.int}`: htable values are strings); and `dialplan.dump` shows the rule as the
+operator reads it back. It also places the calls `checkRoutes()` renders, including failover order across two
+dispatcher sets, which kind (one fleet) can't show.
 
 ## Asking which route a call would take
 
 A `kubectl` plugin, `kubectl sip route`, that answers from the API before any call is placed:
 
 ```sh
-kubectl sip route edge --number +15550199 --from teamup
-# support-line/ai-numbers (exact user, from teamup) -> Peer voice-ai
-# rewrite: none; headers: X-Edge-Route: support-line/ai-numbers
-# tables: in sync on 2/2 pods
+go build -o ~/bin/kubectl-sip ./cmd/kubectl-sip
+kubectl sip route edge --number +15550101234 --from carrier-a
+# +15550101234 from carrier-a: support-line/main (number prefix +1555010)
+#   number: 15550101234 (^\+1(\d{10})$ -> 1\1)
+#   headers: X-Edge-Route: support-line/main; X-Edge-Assistant: support
+#   backends, in failover order: edge-east, edge-west
+#   tables: reloaded on every ready pod (2/2 ready)
 ```
 
-- It runs the same Go function the controller renders with (precedence, conflicts, the Peer's number format), so
-  its answer is the tables' by construction, and `status.tables` tells it whether the pods hold them yet.
-- Anyone who can read SIPRoutes, Peers and the `KamailioCluster` can run it; it needs no access to the pods.
-- A sipbench scenario places each call it asks about and checks the plugin was right.
+- It reads the `route` and `dialplan` tables the operator wrote to the cluster's ConfigMap and walks them with the
+  same Go function (`internal/siproute`) that mirrors the script's walk, so its answer is the tables' own;
+  `status.tables` tells it whether the pods hold them yet, and `status.sets` names each set's fleet.
+- Anyone who can read the `KamailioCluster` and ConfigMaps in its namespace can run it; it needs no access to the pods.
+- A call that matches nothing gets `no route matches; spec.dispatch: ...`.
 
 ## What later stories need from this
 
@@ -193,16 +202,27 @@ kubectl sip route edge --number +15550199 --from teamup
   in `X-Edge-Route`, which FreeSWITCH's fixed extension copies to its outbound leg, so the edge knows it there.
 - **#52 transfers:** nothing new. A transfer FreeSWITCH places is an outbound call, routed by #51's rules; Refer-To
   is written in the peer's format by #48.
-- **#49 Peer destinations:** a `Peer` backend needs the Peer's dispatcher set. Until #49 lands, a `Peer` backend
-  doesn't resolve (`ResolvedRefs=False`, reason `NoDestinations`).
+- **#49 Peer destinations:** a `Peer` backend needs the Peer's dispatcher set, from 100 up. #31 leaves `kind` in
+  `backendRefs` (its enum `FreeswitchCluster` only), so adding `Peer` is an enum value and a resolver, not an API
+  change. With question 1's answer, "four numbers from one peer to a voice AI peer" also needs #51's outbound path.
 
 ## sipbench
 
-One scenario each (live changes only, no restart in any): prefix, longer prefix wins, exact user (a number and a
-name), `fromPeer`, exact over prefix, `fromPeer` over none at equal prefix, the older route wins a conflict and the
-newer says `Conflicted`, no match goes to `spec.dispatch`, `RewriteNumber`, `SetHeader`, `Reject`, failover to the
-next backend, an unresolved backend answers 503; from Mark's review, four numbers from one peer to a voice AI peer
-and the rest to the fleet; and the plugin's answer against each call placed.
+Scenarios 170–176 (a scenario's `routes:` apply live and are checked loaded on every Kamailio with no restart or
+roll, and removed after; `expect:` checks each route's conditions):
+
+| Scenario | Checks |
+| --- | --- |
+| `route-number-prefix` | a prefix routes, the longer prefix wins, no match goes to `spec.dispatch`; `SetHeader` and `X-Edge-Route` arrive |
+| `route-exact-user` | an exact number and a name; exact over prefix |
+| `route-from-peer` | `fromPeer` over none at equal prefix; a longer prefix over `fromPeer` |
+| `route-rewrite` | `RewriteNumber`: the backend sees the rewritten number |
+| `route-reject` | `Reject` answers its code |
+| `route-conflict` | the older route wins; the newer says `Conflicted=True` and its other matches still route |
+| `route-unresolved-backend` | the backend left out of `spec.dispatch` is dropped; a rule with none answers 503; `ResolvedRefs=False` |
+
+Failover between two fleets is checked by `make check-kamailio-routes` (kind runs one fleet). Left for #49/#51:
+four numbers from one peer to a voice AI peer.
 
 ## Why
 

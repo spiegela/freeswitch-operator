@@ -50,6 +50,9 @@ the same pieces by hand:
 - Peers (`Peer`): a source allow-list for signaling (CIDRs or DNS names, followed at their TTL), live, that tells
   FreeSWITCH which peer each call is from, including tenants sharing one platform's addresses (told apart by a
   header or the called number).
+- Routes (`SIPRoute`): where a call goes by the number or name dialled and the peer it came from, live: backends in
+  failover order, number rewrites, `X-Edge-*` headers, refusals; `kubectl sip route` says which rule a call would
+  take before it is placed ([details](docs/routes.md)).
 - Refusal of malformed requests that FreeSWITCH would silently drop.
 - Authenticated JSON-RPC, and short drains that send new calls to another Kamailio.
 
@@ -137,6 +140,7 @@ flowchart LR
 | [Dashboards](docs/dashboards.md) | The Grafana dashboards for Kamailio, FreeSWITCH and the operator, with screenshots |
 | [Call tracing](docs/call-tracing.md) | One trace per call from HEP captures and LiveKit webhooks: setup, nesting, running the tracer |
 | [Peers](docs/peers.md) | Recognising a peer by source, DNS name or shared-source rule; the design for the rest of per-peer behaviour, outbound registrations and inside-network peers |
+| [Routes](docs/routes.md) | The `SIPRoute` resource: matches, filters, backends, precedence and conflicts, status, `kubectl sip route` |
 | [Development](docs/development.md) | Building, testing, the edge on kind, the report card |
 | [sipbench](sipbench/README.md) | The test bench: scenarios, mocks, impairments, the conformance record |
 | [Deploying with Flux](deploy/flux/README.md) | An example fleet repository layout |

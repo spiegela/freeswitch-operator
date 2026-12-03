@@ -302,11 +302,11 @@ func pick(ss []*scenario.Scenario, only string, short bool) ([]*scenario.Scenari
 }
 
 // shareable reports whether s can run beside other scenarios: it changes nothing outside its own calls (no setup
-// commands, fleet actions, impairments or Peers, which close the edge to every other source) and checks no edge-wide
-// counters, which other calls would move too.
+// commands, fleet actions, impairments, Peers, which close the edge to every other source, or SIPRoutes, which
+// reroute other scenarios' numbers) and checks no edge-wide counters, which other calls would move too.
 func shareable(s *scenario.Scenario) bool {
 	return len(s.Setup) == 0 && len(s.Teardown) == 0 && len(s.Actions) == 0 && len(s.Impairments) == 0 &&
-		len(s.Metrics) == 0 && len(s.Peers) == 0
+		len(s.Metrics) == 0 && len(s.Peers) == 0 && len(s.Routes) == 0
 }
 
 // runAll runs ss and returns their results in the same order. Up to parallel of the shareable ones run at once,
