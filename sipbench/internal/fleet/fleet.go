@@ -514,27 +514,37 @@ func (k *kube) DeletePeer(ctx context.Context, name string) error {
 
 var routeResource = sipGV.WithResource("siproutes")
 
+// routeSpec is a SIPRoute's spec as the runner writes it: the rules as the scenario gives them.
+type routeSpec struct {
+	ParentRefs []peerParentRef  `json:"parentRefs"`
+	Rules      []map[string]any `json:"rules"`
+}
+
 func (k *kube) ApplyRoute(ctx context.Context, name string, rules []map[string]any) error {
 	proxies, err := k.proxies(ctx)
 	if err != nil {
 		return err
 	}
-	parents := make([]any, 0, len(proxies))
+	rs := routeSpec{Rules: rules}
 	for _, p := range proxies {
-		parents = append(parents, map[string]any{"name": p.Name})
+		rs.ParentRefs = append(rs.ParentRefs, peerParentRef{Name: p.Name})
 	}
-	rs := make([]any, len(rules))
-	for i, r := range rules {
-		rs[i] = r
+	// As JSON values: an unstructured object holds nothing else.
+	b, err := json.Marshal(rs)
+	if err != nil {
+		return err
 	}
-	spec := map[string]any{"parentRefs": parents, "rules": rs}
+	var spec map[string]any
+	if err := json.Unmarshal(b, &spec); err != nil {
+		return err
+	}
 	res := k.dyn.Resource(routeResource).Namespace(k.ns)
 	cur, err := res.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		_, err = res.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": sipGV.String(), "kind": "SIPRoute",
-			"metadata": map[string]any{"name": name, "namespace": k.ns}, "spec": spec,
-		}}, metav1.CreateOptions{})
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": sipGV.String(), "kind": "SIPRoute", "spec": spec}}
+		u.SetName(name)
+		u.SetNamespace(k.ns)
+		_, err = res.Create(ctx, u, metav1.CreateOptions{})
 		return err
 	}
 	if err != nil {

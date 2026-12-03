@@ -22,6 +22,17 @@ type routeSet struct {
 // a conflict.
 const routeAgeGap = 1100 * time.Millisecond
 
+// startEdge creates the scenario's Peers, then its routes, which may name them.
+func (r *Runner) startEdge(ctx context.Context, s *scenario.Scenario, tl *timeline) error {
+	if err := r.startPeers(ctx, s, tl); err != nil {
+		return fmt.Errorf("peers: %w", err)
+	}
+	if err := r.startRoutes(ctx, s, tl); err != nil {
+		return fmt.Errorf("routes: %w", err)
+	}
+	return nil
+}
+
 // startRoutes creates the scenario's routes, if it has any, for the timeline to remove when it ends; a route whose
 // conditions aren't as expected fails the scenario.
 func (r *Runner) startRoutes(ctx context.Context, s *scenario.Scenario, tl *timeline) error {
@@ -154,7 +165,7 @@ func (r *Runner) waitRoutes(ctx context.Context, before map[string]string, prese
 		detail = d
 		select {
 		case <-wctx.Done():
-			return 0, fmt.Errorf("Kamailio didn't load the routes within %s: %s", peersWait, detail)
+			return 0, fmt.Errorf("the routes weren't loaded by every Kamailio within %s: %s", peersWait, detail)
 		case <-time.After(2 * time.Second):
 		}
 	}

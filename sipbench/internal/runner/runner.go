@@ -392,14 +392,9 @@ func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 		}
 	}()
 
-	// The scenario's Peers, loaded by every Kamailio before the first message.
-	if err := r.startPeers(ctx, s, tl); err != nil {
-		res.Status, res.Reason = statusFail, "peers: "+err.Error()
-		return res
-	}
-	// Its routes, after the Peers they may name.
-	if err := r.startRoutes(ctx, s, tl); err != nil {
-		res.Status, res.Reason = statusFail, "routes: "+err.Error()
+	// The scenario's Peers and routes, loaded by every Kamailio before the first message.
+	if err := r.startEdge(ctx, s, tl); err != nil {
+		res.Status, res.Reason = statusFail, err.Error()
 		return res
 	}
 
