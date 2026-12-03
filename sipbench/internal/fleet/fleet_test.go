@@ -67,3 +67,14 @@ func TestRecoversCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteRows(t *testing.T) {
+	table := "id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int)\n" +
+		"1:in\\:\\:*\\:\\:p\\:\\:+1555:0:0:older/support:0\n" +
+		"2:r\\:\\:x-newer/peer\\:\\:ds:0:0:1=4:0\n"
+	for route, want := range map[string]bool{"older": true, "x-newer": true, "newer": false, "support": false} {
+		if got := routeRows(table, route); got != want {
+			t.Errorf("routeRows(%s) = %v, want %v", route, got, want)
+		}
+	}
+}

@@ -60,7 +60,7 @@ func (r *Runner) applyRoutes(ctx context.Context, routes []scenario.SIPRoute) (*
 		}
 		set.names = append(set.names, rt.Name)
 	}
-	took, err := r.waitRoutes(ctx, before, set.names)
+	took, err := r.waitRoutes(ctx, before, set.names, nil)
 	if err != nil {
 		return set, "", nil, err
 	}
@@ -127,23 +127,24 @@ func (rs *routeSet) remove(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("deleting SIPRoute %s: %w", n, err)
 		}
 	}
-	took, err := rs.r.waitRoutes(ctx, before, nil)
+	took, err := rs.r.waitRoutes(ctx, before, nil, rs.names)
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("removed SIPRoutes %v; every Kamailio loaded the change in %s, with no restart or roll", rs.names, took.Round(time.Second)), nil
 }
 
-// waitRoutes waits until every Kamailio holds the current route tables and has reported on each route in present,
+// waitRoutes waits until every Kamailio holds the current route tables, has reported on each route in present and
+// dropped each in absent,
 // then checks no Kamailio pod was replaced, rolled or restarted since before.
-func (r *Runner) waitRoutes(ctx context.Context, before map[string]string, present []string) (time.Duration, error) {
+func (r *Runner) waitRoutes(ctx context.Context, before map[string]string, present, absent []string) (time.Duration, error) {
 	f := r.cfg.Fleet
 	start := time.Now()
 	wctx, cancel := context.WithTimeout(ctx, peersWait)
 	defer cancel()
 	var detail string
 	for {
-		ok, d, err := f.RoutesLoaded(wctx, present)
+		ok, d, err := f.RoutesLoaded(wctx, present, absent)
 		if err == nil && ok {
 			break
 		}
