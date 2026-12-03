@@ -40,6 +40,8 @@ jobs:
         run: make check-kamailio-capture
       - name: Check Kamailio gives FreeSWITCH its pod's name, with a bind address
         run: make check-kamailio-name
+      - name: Check SIPRoutes route, rewrite and refuse in Kamailio, and reload live
+        run: make check-kamailio-routes
       - name: Check the alert rules and run their tests with promtool
         run: make check-alerts
       - name: Check the Grafana dashboards match their generator

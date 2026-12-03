@@ -2,7 +2,8 @@
 
 Built so far: the `Peer` resource by source address or DNS name, shared sources told apart by `spec.match`, with
 `parentRefs`, `status.parents` and `status.resolved`, and the table loop (#46;
-[peers](peers.md#recognising-a-peer)). The rest is the design.
+[peers](peers.md#recognising-a-peer)); `SIPRoute` with `FreeswitchCluster` backends and `kubectl sip route` (#31;
+[routes](routes.md)). The rest is the design.
 
 Design for M5 ("Peers, outbound calls and transfers"): which resources users write, what the operator renders from
 them, and which loop keeps them true. It sets the shape that [peers](peers.md) and #31 (SIPRoute) fill in, so each
@@ -138,6 +139,8 @@ inside-network peers, a codec list (everyone gets G.711 µ-law today).
 
 ## SIPRoute
 
+Built as [routes](routes.md) describes, which supersedes this sketch where they differ.
+
 Shaped like Gateway API's `HTTPRoute` (#31), cut to what M5's stories use:
 
 ```yaml
@@ -223,7 +226,7 @@ parents, as it already watches `FreeswitchCluster`. Each pass:
 3. **Write** the changed ones to the ConfigMap and Secret.
 4. **Reload** each changed table on every ready pod once `reloadDelaySeconds` have passed, then read it back and
    retry until every pod holds it. Built in #46 for the dispatcher list, the `peermatch` htable and the
-   `permissions` table: `status.tables` holds a `hash` / `reloadedHash` pair for each, in place of the old
+   `permissions` table, and in #31 for the `route` htable and the `dialplan` table: `status.tables` holds a `hash` / `reloadedHash` pair for each, in place of the old
    `status.dispatcherHash` / `dispatcherReloadedHash`.
 5. **Report:** `status.parents` on each Peer and route, `status.tables` on the cluster.
 

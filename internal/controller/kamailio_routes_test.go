@@ -245,6 +245,8 @@ var _ = Describe("KamailioCluster routes", func() {
 		Expect(condition(ns, "older", sipv1alpha1.SIPRouteConflicted).Status).To(Equal(metav1.ConditionFalse))
 
 		By("a newer route with an identical match: that match is left out, Conflicted; the rest of it routes")
+		// Creation times are whole seconds; at a tie the name decides, and "newer" sorts first.
+		time.Sleep(1100 * time.Millisecond)
 		newer := newRoute(ns, "newer", routes[1].Spec.Rules...)
 		Expect(k8sClient.Create(ctx, newer)).To(Succeed())
 		reconcile1(r, ns)

@@ -92,8 +92,8 @@ the pod's name stays its own (in the lint workflow too).
 ## Membership and peers are live
 
 Kamailio's data is a set of `db_text` tables in one directory per fleet: the operator's ConfigMap
-`<name>-kamailio-dispatcher` (the dispatcher list, the `permissions` address table, the `peermatch` htable and
-`db_text`'s `version` table)
+`<name>-kamailio-dispatcher` (the dispatcher list, the `permissions` address table, the `peermatch` and `route`
+htables, the `dialplan` table and `db_text`'s `version` table)
 and the Secret `<name>-kamailio-credentials` (credential tables, for later peer features), projected together and
 mounted as a directory. The modules that read them load whether or not anything is in them, so a change to the data
 never changes the config.
@@ -109,12 +109,15 @@ never changes the config.
   their TTL, and render as their addresses.
 - **The `peermatch` htable** holds the rules that tell apart Peers sharing a source
   ([peers](peers.md#recognising-a-peer)). Empty unless some do.
+- **The `route` htable and the `dialplan` table** hold the [SIPRoutes](routes.md#how-it-renders) attached to the
+  cluster: which rule a called number or name takes, and each rule's rewrite. A call they don't match goes to
+  `spec.dispatch` as before. `dialplan` is reloaded before `route`, and `route` waits until every pod holds it.
 
 The loop is the same for every table, each with its own hash pair in `status.tables`. When a dispatcher destination
 leaves, the operator marks it inactive on every ready Kamailio pod at once, by pod address. Once `reloadDelaySeconds`
 have passed since a table changed (`status.tablesUpdatedAt`), it has each pod reload that table (`dispatcher.reload`,
-`htable.reload peermatch`, `permissions.addressReload`), reads it back (`dispatcher.list`; `htable.dump`;
-`permissions.addressDump` and `subnetDump`), and
+`htable.reload peermatch` / `route`, `permissions.addressReload`, `dialplan.reload`), reads it back
+(`dispatcher.list`; `htable.dump`; `permissions.addressDump` and `subnetDump`; `dialplan.dump`), and
 reloads again every 10 s until every pod holds it (`reloadedHash` equal to `hash`). Only a table that changed is
 reloaded. Each dispatcher reload keeps out of rotation the destinations a pod held inactive before it (failed probes,
 or a drain); Kamailio's own reload would put them back.
