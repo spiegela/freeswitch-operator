@@ -48,6 +48,54 @@ spec:
           spec:
             description: spec defines the desired state of Peer
             properties:
+              match:
+                description: |-
+                  match tells this peer apart from other Peers whose sources it shares (a platform such as Twilio or Zoom
+                  signals for all its tenants from the same addresses). Peers that share sources must each have one, and name
+                  the same CIDRs. A request from a shared source that matches no Peer's rule is refused (403); header rules are
+                  checked before called-number rules.
+                properties:
+                  calledNumbers:
+                    description: |-
+                      calledNumbers are prefixes of the called number (the Request-URI user): a request whose number starts with
+                      one is the peer's (Zoom, ElevenLabs). The longest prefix among the Peers sharing a source wins. A full number
+                      is a prefix too.
+                    items:
+                      maxLength: 32
+                      minLength: 1
+                      pattern: ^[-+0-9A-Za-z_.*#]+$
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  header:
+                    description: 'header: requests carrying this header with exactly
+                      this value are the peer''s (Twilio''s X-Twilio-AccountSid).'
+                    properties:
+                      name:
+                        description: 'name of the header, matched in any case. Not
+                          an X-Edge-* header: Kamailio removes those from every peer.'
+                        maxLength: 64
+                        minLength: 1
+                        pattern: ^[A-Za-z0-9!%'*+.^_|~-]+$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: X-Edge-* headers are the edge's own
+                          rule: '!self.lowerAscii().startsWith(''x-edge-'')'
+                      value:
+                        description: value the header has, exactly.
+                        maxLength: 256
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    - value
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: set exactly one of header and calledNumbers
+                  rule: has(self.header) != has(self.calledNumbers)
               parentRefs:
                 description: parentRefs are the KamailioClusters that take calls from
                   this peer, in its namespace.
@@ -71,17 +119,21 @@ spec:
                 x-kubernetes-list-type: map
               sources:
                 description: |-
-                  sources the peer's signaling comes from, as CIDRs (IPv4 or IPv6; a single address is a /32 or /128). A request
-                  from one of them is the peer's: Kamailio takes it, removes any X-Edge-* header it carries, and adds
-                  X-Edge-Peer with the Peer's name. Sources no Peer (or spec.trustedPeers entry) claims are dropped unanswered,
-                  once a parent has any.
+                  sources the peer's signaling comes from: CIDRs (IPv4 or IPv6; a single address is a /32 or /128) or DNS names.
+                  A name is resolved (A and AAAA) by the operator, again at its records' TTL (5 s to 5 min), and its addresses
+                  are shown in status.resolved. A request from a source is the peer's: Kamailio takes it, removes any X-Edge-*
+                  header it carries, and adds X-Edge-Peer with the Peer's name. Sources no Peer (or spec.trustedPeers entry)
+                  claims are dropped unanswered, once a parent has any.
                 items:
-                  format: cidr
+                  maxLength: 253
                   type: string
                 maxItems: 64
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+                x-kubernetes-validations:
+                - message: each source is a CIDR or a DNS name
+                  rule: self.all(s, isCIDR(s) || s.matches('^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?[.]?$'))
             required:
             - parentRefs
             - sources
@@ -89,6 +141,66 @@ spec:
           status:
             description: status defines the observed state of Peer
             properties:
+              conditions:
+                description: 'conditions: Resolved, for a Peer with DNS names in spec.sources.'
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               parents:
                 description: parents, one entry per KamailioCluster in spec.parentRefs
                   that exists, written by that cluster's controller.
@@ -99,7 +211,7 @@ spec:
                     conditions:
                       description: |-
                         conditions: Accepted (False with reason Conflicted when an older Peer, or a spec.trustedPeers entry, claims an
-                        overlapping source: this one is left out and the older keeps working).
+                        overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working).
                       items:
                         description: Condition contains details for one aspect of
                           the current state of this API Resource.
@@ -172,6 +284,27 @@ spec:
                       type: object
                   required:
                   - parentRef
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              resolved:
+                description: resolved, one entry per DNS name in spec.sources.
+                items:
+                  description: PeerResolvedName is a DNS name in spec.sources and
+                    the addresses it resolved to.
+                  properties:
+                    addresses:
+                      description: addresses it resolved to at the last look that
+                        answered, in use as the peer's sources.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    name:
+                      description: name as spec.sources gives it.
+                      type: string
+                  required:
+                  - name
                   type: object
                 type: array
                 x-kubernetes-list-type: atomic

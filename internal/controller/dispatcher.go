@@ -208,6 +208,9 @@ type DispatcherNotifier interface {
 	// it holds exactly want, as addressRow gives each source. If it doesn't, the error wraps errListNotLoaded, as for
 	// Reload.
 	ReloadAddresses(ctx context.Context, want []string) error
+	// ReloadHTable makes Kamailio re-read a db_text-backed htable (htable.reload), then checks it holds exactly want,
+	// each entry as "<key>=<value>" (htable.dump). If it doesn't, the error wraps errListNotLoaded, as for Reload.
+	ReloadHTable(ctx context.Context, name string, want []string) error
 }
 
 // kamailioAdmittedTable is the htable of addresses the operator has admitted (Admit); entries expire on their own,
@@ -318,6 +321,31 @@ func (n *jsonrpcNotifier) ReloadAddresses(ctx context.Context, want []string) er
 	}
 	if !sameURIs(have, want) {
 		return fmt.Errorf("%w: permissions holds %v, want %v", errListNotLoaded, have, want)
+	}
+	return nil
+}
+
+func (n *jsonrpcNotifier) ReloadHTable(ctx context.Context, name string, want []string) error {
+	if err := n.call(ctx, "htable.reload", []any{name}, nil); err != nil {
+		return err
+	}
+	var slots []struct {
+		Slot []struct {
+			Name  string `json:"name"`
+			Value any    `json:"value"`
+		} `json:"slot"`
+	}
+	if err := n.call(ctx, "htable.dump", []any{name}, &slots); err != nil {
+		return err
+	}
+	var have []string
+	for _, s := range slots {
+		for _, e := range s.Slot {
+			have = append(have, fmt.Sprintf("%s=%v", e.Name, e.Value))
+		}
+	}
+	if !sameURIs(have, want) {
+		return fmt.Errorf("%w: htable %s holds %v, want %v", errListNotLoaded, name, have, want)
 	}
 	return nil
 }

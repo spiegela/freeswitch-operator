@@ -2,6 +2,9 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +43,7 @@ func TestAddressTable(t *testing.T) {
 	if len(want) != 4 {
 		t.Errorf("want %v", want)
 	}
-	content, want = addressTable([]sourceClaim{{tag: "carrier", sources: parseSources([]string{"198.51.100.7/32", "2001:db8::/32"})}})
+	content, want = addressTable([]sourceClaim{{tag: "carrier", sources: parseSources([]string{"198.51.100.7/32", "2001:db8::/32"}, nil)}})
 	for _, row := range []string{"1:1:198.51.100.7:32:0:carrier\n", "2:1:2001\\:db8\\:\\::32:0:carrier\n"} {
 		if !strings.Contains(content, row) {
 			t.Errorf("lacks %q:\n%s", row, content)
@@ -64,7 +67,7 @@ func TestPeerClaims(t *testing.T) {
 			peer("inside", 5, "10.2.0.0/16"),                      // inside a trustedPeers entry: left out
 			peer("apart", 30, "198.51.100.0/24"),                  // kept
 			peer("twice", 40, "203.0.113.0/24", "203.0.113.1/32"), // overlapping itself is fine
-		})
+		}, nil)
 	tags := make([]string, 0, len(claims))
 	for _, c := range claims {
 		tags = append(tags, c.tag)
@@ -74,6 +77,79 @@ func TestPeerClaims(t *testing.T) {
 	}
 	if len(conflicts) != 2 || !strings.Contains(conflicts["newer"], "first claimed first") || !strings.Contains(conflicts["inside"], "old claimed first") {
 		t.Errorf("conflicts %v", conflicts)
+	}
+}
+
+func TestPeerClaimsShared(t *testing.T) {
+	at := func(s int) metav1.Time { return metav1.NewTime(time.Unix(int64(s), 0)) }
+	hdr := func(v string) *sipv1alpha1.PeerMatch {
+		return &sipv1alpha1.PeerMatch{Header: &sipv1alpha1.PeerHeaderMatch{Name: "X-Twilio-AccountSid", Value: v}}
+	}
+	num := func(n ...string) *sipv1alpha1.PeerMatch { return &sipv1alpha1.PeerMatch{CalledNumbers: n} }
+	peer := func(name string, created int, m *sipv1alpha1.PeerMatch, sources ...string) sipv1alpha1.Peer {
+		return sipv1alpha1.Peer{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: at(created)}, Spec: sipv1alpha1.PeerSpec{Sources: sources, Match: m}}
+	}
+	claims, conflicts := peerClaims(nil, []sipv1alpha1.Peer{
+		peer("twilio-a", 1, hdr("AC1"), "54.172.60.0/30"),
+		peer("twilio-b", 2, hdr("AC2"), "54.172.60.0/30"),        // another value: shared
+		peer("twilio-dup", 3, hdr("AC1"), "54.172.60.0/30"),      // twilio-a's rule: conflicted
+		peer("zoom", 4, num("+1555", "+1666"), "54.172.60.0/30"), // numbers, apart from headers: shared
+		peer("zoom-dup", 5, num("+1666"), "54.172.60.0/30"),      // zoom's prefix: conflicted
+		peer("zoom-longer", 6, num("+15550"), "54.172.60.0/30"),  // a longer prefix: shared, the longest wins
+		peer("plain", 7, nil, "54.172.60.1/32"),                  // no rule: conflicted
+		peer("wider", 8, hdr("AC9"), "54.172.60.0/24"),           // another CIDR over the shared one: conflicted
+		peer("named", 9, hdr("AC8"), "voice.example.com"),        // resolves into the shared CIDR: conflicted
+	}, map[string][]netip.Addr{"voice.example.com": {netip.MustParseAddr("54.172.60.2")}})
+	tags := make([]string, 0, len(claims))
+	for _, c := range claims {
+		tags = append(tags, c.tag)
+	}
+	if got := strings.Join(tags, ","); got != "twilio-a,twilio-b,zoom,zoom-longer" {
+		t.Errorf("claims %s", got)
+	}
+	for name, want := range map[string]string{
+		"twilio-dup": "picks out the same requests", "zoom-dup": "picks out the same requests",
+		"plain": "each need spec.match", "wider": "must name the same CIDRs", "named": "must name the same CIDRs",
+	} {
+		if !strings.Contains(conflicts[name], want) {
+			t.Errorf("%s: conflict %q, want it to say %q", name, conflicts[name], want)
+		}
+	}
+	if len(conflicts) != 5 {
+		t.Errorf("conflicts %v", conflicts)
+	}
+
+	_, rows := addressTable(claims)
+	if want := []string{"54.172.60.0/30 ~54.172.60.0/30"}; !slices.Equal(rows, want) {
+		t.Errorf("address rows %v, want %v", rows, want)
+	}
+	content, entries := peerMatchTable(claims)
+	wantEntries := []string{
+		"~54.172.60.0/30::h::0=X-Twilio-AccountSid",
+		"~54.172.60.0/30::hv::X-Twilio-AccountSid::AC1=twilio-a",
+		"~54.172.60.0/30::hv::X-Twilio-AccountSid::AC2=twilio-b",
+		"~54.172.60.0/30::n::+1555=zoom",
+		"~54.172.60.0/30::n::+15550=zoom-longer",
+		"~54.172.60.0/30::n::+1666=zoom",
+	}
+	if !slices.Equal(entries, wantEntries) {
+		t.Errorf("peermatch entries\n%v\nwant\n%v", entries, wantEntries)
+	}
+	if !strings.Contains(content, "\n1:~54.172.60.0/30\\:\\:h\\:\\:0:0:0:X-Twilio-AccountSid:0\n") {
+		t.Errorf("peermatch table\n%s", content)
+	}
+	if content, entries := peerMatchTable(nil); len(entries) != 0 || strings.Count(content, "\n") != 1 {
+		t.Errorf("no shared sources: %q %v", content, entries)
+	}
+}
+
+func TestParseSourcesNames(t *testing.T) {
+	got := parseSources([]string{"10.0.0.0/8", "sip.example.com", "missing.example.com"}, map[string][]netip.Addr{
+		"sip.example.com": {netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("192.0.2.1")},
+	})
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("2001:db8::1/128")}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
@@ -126,8 +202,8 @@ var _ = Describe("KamailioCluster peers", func() {
 
 		By("each entry's CIDRs, and nothing else, are the address table's, tagged with the entry's name")
 		_, want := addressTable([]sourceClaim{
-			{tag: "twilio", sources: parseSources([]string{"54.172.60.0/30", "54.244.51.0/30"})},
-			{tag: "bench", sources: parseSources([]string{"10.244.0.0/16", "2001:db8::/32"})},
+			{tag: "twilio", sources: parseSources([]string{"54.172.60.0/30", "54.244.51.0/30"}, nil)},
+			{tag: "bench", sources: parseSources([]string{"10.244.0.0/16", "2001:db8::/32"}, nil)},
 		})
 		Expect(want).To(ConsistOf("54.172.60.0/30 twilio", "54.244.51.0/30 twilio", "10.244.0.0/16 bench", "2001:db8::/32 bench"))
 		data := tables(ns)
@@ -219,13 +295,120 @@ var _ = Describe("KamailioCluster peers", func() {
 		Expect(template(ns)).To(Equal(before))
 	})
 
-	It("refuses a Peer without a parent or with a source that isn't a CIDR", func() {
+	It("lets Peers share a source when spec.match tells them apart, and refuses one that doesn't", func() {
 		ns := newNamespace(ctx)
+		Expect(k8sClient.Create(ctx, newProxy(ns, nil))).To(Succeed())
+		notifier := &fakeNotifier{}
+		now := time.Now()
+		r := &KamailioClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Now: func() time.Time { return now },
+			NewNotifier: func(string, string) DispatcherNotifier { return notifier }}
+		pod := kamailioPod(ns, "proxy-kamailio-0", "10.0.9.1", "r1")
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.PodIP = "10.0.9.1"
+		setKamailioPodReady(ctx, pod)
+		reconcile1(r, ns)
+		before := template(ns)
+		shared := func(name string, m sipv1alpha1.PeerMatch) *sipv1alpha1.Peer {
+			p := newPeer(ns, name, "54.172.60.0/30")
+			p.Spec.Match = &m
+			return p
+		}
+		Expect(k8sClient.Create(ctx, shared("twilio-a", sipv1alpha1.PeerMatch{Header: &sipv1alpha1.PeerHeaderMatch{Name: "X-Twilio-AccountSid", Value: "AC1"}}))).To(Succeed())
+		Expect(k8sClient.Create(ctx, shared("zoom", sipv1alpha1.PeerMatch{CalledNumbers: []string{"+1555"}}))).To(Succeed())
+		reconcile1(r, ns)
+		Expect(tables(ns)[addressTableKey]).To(HaveSuffix("\n1:1:54.172.60.0:30:0:~54.172.60.0/30\n"), "one row for the shared source")
+		Expect(accepted(ns, "twilio-a").Status).To(Equal(metav1.ConditionTrue))
+		Expect(accepted(ns, "zoom").Status).To(Equal(metav1.ConditionTrue))
+		now = now.Add(2 * time.Minute)
+		reconcile1(r, ns)
+		Expect(notifier.matches).To(ConsistOf("~54.172.60.0/30::h::0=X-Twilio-AccountSid",
+			"~54.172.60.0/30::hv::X-Twilio-AccountSid::AC1=twilio-a", "~54.172.60.0/30::n::+1555=zoom"))
+		Expect(notifier.sources).To(Equal([]string{"54.172.60.0/30 ~54.172.60.0/30"}))
+		kc := proxy(ns)
+		Expect(kamailioTableOf(kc, "peermatch").ReloadedHash).To(Equal(kamailioTableOf(kc, "peermatch").Hash))
+		Expect(template(ns)).To(Equal(before), "shared sources are data too")
+
+		By("a Peer with the same rule on the source is Conflicted")
+		Expect(k8sClient.Create(ctx, shared("twilio-dup", sipv1alpha1.PeerMatch{Header: &sipv1alpha1.PeerHeaderMatch{Name: "x-twilio-accountsid", Value: "AC1"}}))).To(Succeed())
+		reconcile1(r, ns)
+		c := accepted(ns, "twilio-dup")
+		Expect(c.Reason).To(Equal(sipv1alpha1.PeerReasonConflicted))
+		Expect(c.Message).To(ContainSubstring("picks out the same requests"))
+		Expect(tables(ns)[peerMatchTableKey]).NotTo(ContainSubstring("twilio-dup"))
+	})
+
+	It("recognises a Peer by DNS name, follows the name to a new address at its TTL, and keeps it when DNS fails", func() {
+		ns := newNamespace(ctx)
+		Expect(k8sClient.Create(ctx, newProxy(ns, nil))).To(Succeed())
+		notifier := &fakeNotifier{}
+		now := time.Now()
+		res := &stubResolver{addrs: map[string][]netip.Addr{"sip.teamup.example": {netip.MustParseAddr("198.51.100.20")}}, ttl: 4 * time.Minute}
+		r := &KamailioClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Now: func() time.Time { return now },
+			NewNotifier: func(string, string) DispatcherNotifier { return notifier }, Resolver: res}
+		pod := kamailioPod(ns, "proxy-kamailio-0", "10.0.9.1", "r1")
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.PodIP = "10.0.9.1"
+		setKamailioPodReady(ctx, pod)
+		Expect(k8sClient.Create(ctx, newPeer(ns, "teamup", "sip.teamup.example", "203.0.113.0/30"))).To(Succeed())
+		reconcile1(r, ns)
+		before := template(ns)
+		Expect(tables(ns)[addressTableKey]).To(ContainSubstring(":198.51.100.20:32:0:teamup\n"))
+		peerStatus := func() sipv1alpha1.PeerStatus {
+			var p sipv1alpha1.Peer
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "teamup"}, &p)).To(Succeed())
+			return p.Status
+		}
+		Expect(peerStatus().Resolved).To(Equal([]sipv1alpha1.PeerResolvedName{{Name: "sip.teamup.example", Addresses: []string{"198.51.100.20"}}}))
+		Expect(meta.IsStatusConditionTrue(peerStatus().Conditions, sipv1alpha1.PeerResolved)).To(BeTrue())
+		now = now.Add(2 * time.Minute)
+		res2, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "proxy"}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res2.RequeueAfter).To(Equal(2*time.Minute), "back when the TTL runs out")
+		Expect(res.calls).To(Equal(1), "within the TTL, the cached answer")
+		Expect(notifier.sources).To(ConsistOf("198.51.100.20/32 teamup", "203.0.113.0/30 teamup"))
+
+		By("the name moves: the next look after the TTL renders and reloads the new address, and only that table")
+		res.addrs["sip.teamup.example"] = []netip.Addr{netip.MustParseAddr("198.51.100.21")}
+		now = now.Add(2 * time.Minute)
+		dispatcherReloads := notifier.reloads
+		reconcile1(r, ns)
+		Expect(tables(ns)[addressTableKey]).To(ContainSubstring(":198.51.100.21:32:0:teamup\n"))
+		Expect(tables(ns)[addressTableKey]).NotTo(ContainSubstring("198.51.100.20"))
+		now = now.Add(2 * time.Minute)
+		reconcile1(r, ns)
+		Expect(notifier.sources).To(ConsistOf("198.51.100.21/32 teamup", "203.0.113.0/30 teamup"))
+		Expect(notifier.reloads).To(Equal(dispatcherReloads))
+		Expect(peerStatus().Resolved[0].Addresses).To(Equal([]string{"198.51.100.21"}))
+		Expect(template(ns)).To(Equal(before), "an address change never rolls the fleet")
+
+		By("DNS fails: the last address stays, and Resolved says why")
+		res.err = errors.New("server misbehaving")
+		now = now.Add(5 * time.Minute)
+		reconcile1(r, ns)
+		Expect(tables(ns)[addressTableKey]).To(ContainSubstring(":198.51.100.21:32:0:teamup\n"))
+		c := meta.FindStatusCondition(peerStatus().Conditions, sipv1alpha1.PeerResolved)
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal(sipv1alpha1.PeerReasonResolveFailed))
+		Expect(c.Message).To(ContainSubstring("server misbehaving"))
+	})
+
+	It("takes CIDRs and DNS names as sources, and refuses anything else or a match that can't work", func() {
+		ns := newNamespace(ctx)
+		Expect(k8sClient.Create(ctx, newPeer(ns, "named", "sip.carrier.example", "2001:db8::/32"))).To(Succeed())
+		matched := func(name string, m sipv1alpha1.PeerMatch) *sipv1alpha1.Peer {
+			p := newPeer(ns, name, "54.172.60.0/30")
+			p.Spec.Match = &m
+			return p
+		}
 		for _, p := range []*sipv1alpha1.Peer{
 			newPeer(ns, "a", "198.51.100.7"),
-			newPeer(ns, "b", "sip.carrier.example"),
+			newPeer(ns, "b", "Not A Name"),
 			newPeer(ns, "c"),
 			{ObjectMeta: metav1.ObjectMeta{Name: "d", Namespace: ns}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"198.51.100.0/30"}}},
+			matched("e", sipv1alpha1.PeerMatch{}),
+			matched("f", sipv1alpha1.PeerMatch{Header: &sipv1alpha1.PeerHeaderMatch{Name: "X", Value: "1"}, CalledNumbers: []string{"+1"}}),
+			matched("g", sipv1alpha1.PeerMatch{Header: &sipv1alpha1.PeerHeaderMatch{Name: "X-Edge-Peer", Value: "x"}}),
+			matched("h", sipv1alpha1.PeerMatch{CalledNumbers: []string{"+1 555"}}),
 		} {
 			err := k8sClient.Create(ctx, p)
 			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%s: %v", p.Name, err)

@@ -449,3 +449,27 @@ cases:
       accepts a REFER only to a +1 number (403 otherwise). A REFER it accepts, it carries out to the target.
     status: covered
     scenarios: [zoom-peer-mock]
+
+  - id: sb-peer-shared-source
+    ref: peer-shared-source
+    title: Peers sharing a source are told apart by a header or the called number
+    area: security
+    component: proxy
+    expect: >
+      Three Peers on one address, two told apart by a header's value and one by called number prefix: each call
+      reaches the backend with X-Edge-Peer naming the Peer whose rule it meets; a call that meets none gets 403 and
+      never reaches FreeSWITCH. No restart, no roll.
+    status: covered
+    scenarios: [peer-shared-source]
+
+  - id: sb-peer-by-name
+    ref: peer-by-name
+    title: A peer named by DNS name is recognised, and still is after its address changes
+    area: security
+    component: proxy
+    expect: >
+      While a Peer's DNS name points elsewhere, the runner's INVITE is dropped unanswered. Once the name moves to
+      the runner's address, the operator re-resolves it at its TTL and Kamailio reloads live (no restart, no roll),
+      and the runner's call reaches the backend with X-Edge-Peer naming the Peer.
+    status: covered
+    scenarios: [peer-by-name]

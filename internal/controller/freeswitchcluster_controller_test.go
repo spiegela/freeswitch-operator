@@ -54,6 +54,14 @@ type fakeNotifier struct {
 	stale    int                // reloads still to come that find the old file, as before the kubelet syncs it
 	admitted []string           // addresses admitted ahead of a reload, each once
 	sources  []string           // the address rows the last permissions reload asked for
+	matches  []string           // the peermatch entries the last htable reload asked for
+}
+
+func (f *fakeNotifier) ReloadHTable(_ context.Context, _ string, want []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.matches = want
+	return nil
 }
 
 func (f *fakeNotifier) ReloadAddresses(_ context.Context, want []string) error {

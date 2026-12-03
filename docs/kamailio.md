@@ -63,7 +63,8 @@ first.
   `spec.trustedPeers` entry). Only the Peers' sources and the fleet's own FreeSWITCH nodes get any answer. A request
   from anywhere else, in a dialog or not, is dropped before Kamailio answers anything, so a scanner learns nothing and
   a forged route set can't make Kamailio relay for a stranger. With no Peers every source is taken. A peer's request
-  loses any `X-Edge-*` header it carries, and a new call gains `X-Edge-Peer: <the Peer's name>`. The fleet's nodes are the dispatcher list's, which Kamailio reloads only
+  loses any `X-Edge-*` header it carries, and a new call gains `X-Edge-Peer: <the Peer's name>`. A request from a
+  source several Peers share that meets none of their `spec.match` rules gets `403`. The fleet's nodes are the dispatcher list's, which Kamailio reloads only
   `reloadDelaySeconds` after the operator writes it (the kubelet's time to update the mounted file): so the operator
   also admits each listed node's address at once, over JSON-RPC (`htable.seti admitted`, entries kept 15 minutes),
   and a FreeSWITCH that has just moved to a new node, with calls, isn't dropped meanwhile. A fleet with
@@ -82,7 +83,8 @@ defaults stop at 32 KB). Every refusal and silent drop is counted and logged ([m
 
 `make check-kamailio-cfg` runs `kamailio -c` on rendered cases in the pinned image, in the lint workflow.
 `make check-kamailio-trust` runs Kamailio on the address tables the operator renders: with no Peers a source gets an
-answer, with Peers elsewhere it gets none, and after a row for it and a reload (no restart) it gets one again.
+answer, with Peers elsewhere it gets none, and after a row for it and a reload (no restart) it gets one again; with
+two Peers sharing its network, an INVITE that meets neither's rule gets `403` and one that meets either goes on.
 `make check-kamailio-name` checks that, with a bind address, FreeSWITCH gets the address's name in Record-Route,
 that Kamailio, and another pod that takes the address over, take requests routed to that name as their own, and that
 the pod's name stays its own (in the lint workflow too).
@@ -90,7 +92,8 @@ the pod's name stays its own (in the lint workflow too).
 ## Membership and peers are live
 
 Kamailio's data is a set of `db_text` tables in one directory per fleet: the operator's ConfigMap
-`<name>-kamailio-dispatcher` (the dispatcher list, the `permissions` address table and `db_text`'s `version` table)
+`<name>-kamailio-dispatcher` (the dispatcher list, the `permissions` address table, the `peermatch` htable and
+`db_text`'s `version` table)
 and the Secret `<name>-kamailio-credentials` (credential tables, for later peer features), projected together and
 mounted as a directory. The modules that read them load whether or not anything is in them, so a change to the data
 never changes the config.
@@ -102,17 +105,22 @@ never changes the config.
   `SetConflict` condition.
 - **The address table** maps each source a [Peer](peers.md#recognising-a-peer) (or a `spec.trustedPeers` entry)
   claims to its tag, the Peer's name. With none, it holds every address, untagged (two `/1`s per family: the
-  `permissions` module stores a `/0` as a single address).
+  `permissions` module stores a `/0` as a single address). A Peer's DNS names are resolved by the operator, again at
+  their TTL, and render as their addresses.
+- **The `peermatch` htable** holds the rules that tell apart Peers sharing a source
+  ([peers](peers.md#recognising-a-peer)). Empty unless some do.
 
 The loop is the same for every table, each with its own hash pair in `status.tables`. When a dispatcher destination
 leaves, the operator marks it inactive on every ready Kamailio pod at once, by pod address. Once `reloadDelaySeconds`
 have passed since a table changed (`status.tablesUpdatedAt`), it has each pod reload that table (`dispatcher.reload`,
-`permissions.addressReload`), reads it back (`dispatcher.list`; `permissions.addressDump` and `subnetDump`), and
+`htable.reload peermatch`, `permissions.addressReload`), reads it back (`dispatcher.list`; `htable.dump`;
+`permissions.addressDump` and `subnetDump`), and
 reloads again every 10 s until every pod holds it (`reloadedHash` equal to `hash`). Only a table that changed is
 reloaded. Each dispatcher reload keeps out of rotation the destinations a pod held inactive before it (failed probes,
 or a drain); Kamailio's own reload would put them back.
 
-`db_text` needs `db_mode` 1, or a reload reads its cached copy of the file; the `permissions` module needs
+`db_text` has to load before `htable` and `permissions`, or they find its cache uninitialised and Kamailio won't
+start. It needs `db_mode` 1, or a reload reads its cached copy of the file; the `permissions` module needs
 `load_backends` 1 (the address table only). One renderer writes every table: an empty field is NULL, `:` and `\`
 are escaped (an IPv6 address needs it), and every row ends in a newline, since `db_text` silently drops a last row
 without one. A table Kamailio can't load stops it starting, so the renderer is tested against the pinned image

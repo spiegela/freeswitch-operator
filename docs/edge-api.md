@@ -1,7 +1,8 @@
 # The edge's user API (planned)
 
-Built so far: the `Peer` resource by source address, with `parentRefs` and `status.parents`, and the table loop
-(#46; [peers](peers.md#recognising-a-peer)). The rest is the design.
+Built so far: the `Peer` resource by source address or DNS name, shared sources told apart by `spec.match`, with
+`parentRefs`, `status.parents` and `status.resolved`, and the table loop (#46;
+[peers](peers.md#recognising-a-peer)). The rest is the design.
 
 Design for M5 ("Peers, outbound calls and transfers"): which resources users write, what the operator renders from
 them, and which loop keeps them true. It sets the shape that [peers](peers.md) and #31 (SIPRoute) fill in, so each
@@ -62,6 +63,7 @@ spec:
   parentRefs: [{name: edge}]          # KamailioCluster(s), same namespace (#46)
   sources: [203.0.113.0/28, sip.carrier-a.example]   # addresses or DNS names (#46)
   # match: {header: {name: X-Twilio-AccountSid, value: AC...}}  # with sources another Peer shares (#46)
+  # match: {calledNumbers: ["+1555010"]}                         # or by called number prefix (#46)
   destinations:                       # where calls to the peer go, in failover order (#49)
   - uri: sip:sip.carrier-a.example:5060;transport=udp
   - uri: sip:sip2.carrier-a.example:5060;transport=udp
@@ -220,8 +222,9 @@ parents, as it already watches `FreeswitchCluster`. Each pass:
 2. **Render** each table and hash it.
 3. **Write** the changed ones to the ConfigMap and Secret.
 4. **Reload** each changed table on every ready pod once `reloadDelaySeconds` have passed, then read it back and
-   retry until every pod holds it. Built in #46 for the dispatcher and `permissions` tables: `status.tables` holds a
-   `hash` / `reloadedHash` pair for each, in place of the old `status.dispatcherHash` / `dispatcherReloadedHash`.
+   retry until every pod holds it. Built in #46 for the dispatcher list, the `peermatch` htable and the
+   `permissions` table: `status.tables` holds a `hash` / `reloadedHash` pair for each, in place of the old
+   `status.dispatcherHash` / `dispatcherReloadedHash`.
 5. **Report:** `status.parents` on each Peer and route, `status.tables` on the cluster.
 
 Changes coalesce in the work queue, and only changed tables reload, so a burst of edits costs one reload per table.

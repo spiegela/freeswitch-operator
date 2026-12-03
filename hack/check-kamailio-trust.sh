@@ -9,6 +9,8 @@
 #             no restart
 #   admitted  Peers elsewhere, but the operator admitted the client over JSON-RPC (a FreeSWITCH node ahead of the
 #             dispatcher list): answered
+#   shared    two Peers share the client's network, one told by X-Tenant: a and one by called numbers starting
+#             +1555: an INVITE that meets neither rule gets 403, and one that meets either goes on (to 503 here)
 #   hack/check-kamailio-trust.sh <rendered config dir> <kamailio image>
 set -euo pipefail
 CFG_DIR="$1"
@@ -33,6 +35,13 @@ ask() { # case: prints the first line of the reply, or nothing
   # shellcheck disable=SC2059
   docker run --rm --network "$net" --ip 172.30.0.20 busybox:1.37 \
     sh -c "printf '$(printf "$msg" "$1" "$1")' | nc -u -w 3 -p 5099 172.30.0.10 5060" 2>/dev/null | head -1 | tr -d '\r' || true
+}
+invite() { # case user [header line]: prints the first line of the reply that isn't 100 Trying, or nothing
+  local m
+  m=$(printf 'INVITE sip:%s@172.30.0.10 SIP/2.0\r\nVia: SIP/2.0/UDP 172.30.0.20:5099;branch=z9hG4bK-trust-%s\r\nFrom: <sip:t@172.30.0.20>;tag=1\r\nTo: <sip:%s@172.30.0.10>\r\nCall-ID: trust-%s\r\nCSeq: 1 INVITE\r\nContact: <sip:t@172.30.0.20:5099>\r\n%sMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n' \
+    "$2" "$1" "$2" "$1" "${3:+$3\r\n}")
+  docker run --rm --network "$net" --ip 172.30.0.20 busybox:1.37 \
+    sh -c "printf '$m' | nc -u -w 3 -p 5099 172.30.0.10 5060" 2>/dev/null | tr -d '\r' | grep '^SIP/2.0' | grep -v '^SIP/2.0 100' | head -1 || true
 }
 rc=0
 verdict() { # case want(answered|dropped) reply
@@ -64,6 +73,17 @@ cp "$CFG_DIR/tables/address" "$work/peers/address"
 start "$work/peers"
 rpc htable.seti '["admitted","172.30.0.20",1]' >/dev/null || echo "admitted: htable.seti failed"
 verdict admitted answered "$(ask admitted)"
+docker stop fso-kam >/dev/null
+
+cp -r "$CFG_DIR/tables-shared" "$work/shared"
+start "$work/shared"
+for c in "unmatched 2000" "header 2000 X-Tenant: a" "number +15551234"; do
+  set -- $c
+  reply=$(invite "shared-$1" "$2" "${*:3}")
+  echo "shared $1: reply='${reply:-<none>}'"
+  if [[ $1 == unmatched ]]; then [[ $reply == "SIP/2.0 403"* ]] || rc=1
+  else [[ -n $reply && $reply != "SIP/2.0 403"* ]] || rc=1; fi
+done
 docker stop fso-kam >/dev/null
 
 docker network rm "$net" >/dev/null

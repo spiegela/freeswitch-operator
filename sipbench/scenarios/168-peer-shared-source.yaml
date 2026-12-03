@@ -1,0 +1,46 @@
+name: peer-shared-source
+area: peers
+description: >
+  Three Peers share the runner's address, as a platform's tenants share its signaling addresses: two are told apart
+  by a header's value (as Twilio's by X-Twilio-AccountSid), the third by the called number (as Zoom's and
+  ElevenLabs' are). Each call reaches the backend with X-Edge-Peer naming the Peer whose rule it meets, and a call
+  that meets none is refused with 403 and never reaches FreeSWITCH. Creating the Peers reaches every Kamailio live,
+  with no restart and no roll.
+requires: [proxy, fleet, mock]
+peers:
+  - name: tenant-a
+    sources: [runner]
+    match: {header: {name: X-Bench-Tenant, value: a}}
+  - name: tenant-b
+    sources: [runner]
+    match: {header: {name: X-Bench-Tenant, value: b}}
+  - name: tenant-n
+    sources: [runner]
+    match: {calledNumbers: ["+1555010"]}
+calls:
+  - id: a
+    to: agent
+    headers: {X-Bench-Tenant: a}
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Peer: tenant-a}}
+  - id: b
+    to: agent
+    headers: {X-Bench-Tenant: b}
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Peer: tenant-b}}
+  - id: number
+    to: "+15550100"
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Peer: tenant-n}}
+  - id: unmatched
+    to: agent
+    headers: {X-Bench-Tenant: c}
+    expect:
+      status: 403
+      backend: {calls: 0}

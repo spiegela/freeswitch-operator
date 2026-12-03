@@ -1,0 +1,48 @@
+name: peer-by-name
+area: peers
+description: >
+  A Peer names its source by DNS name, served from a Service the runner writes the addresses of. While the name
+  points elsewhere, the runner's INVITE is dropped unanswered. The name then moves to the runner's address: the
+  operator resolves it again at its TTL and Kamailio reloads the permissions table, live, with no restart and no
+  roll, after which the runner's call reaches the backend with X-Edge-Peer naming the Peer.
+requires: [proxy, fleet, mock]
+names:
+  - name: bench-peer-name
+    addresses: [192.0.2.10]
+peers:
+  - name: bench-named
+    sources: [bench-peer-name]
+raw:
+  - id: refused
+    message: |
+      INVITE sip:agent@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:agent@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 INVITE
+      Contact: <sip:sipbench@{{local}}>
+      X-Sipbench-Call: {{bench}}
+      Content-Type: application/sdp
+      Content-Length: {{len}}
+
+      v=0
+      o=sipbench 1 1 IN IP4 {{localHost}}
+      s=-
+      c=IN IP4 {{localHost}}
+      t=0 0
+      m=audio 40000 RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    expect: {noResponse: true, backend: {calls: 0}}
+actions:
+  - name: moved
+    moveName: {name: bench-peer-name, addresses: [runner]}
+calls:
+  - id: after
+    to: agent
+    startAfter: moved
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Peer: bench-named}}
