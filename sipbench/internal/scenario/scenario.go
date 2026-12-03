@@ -843,10 +843,7 @@ func (s *Scenario) Validate() error {
 	if len(s.Calls) == 0 && s.Options == nil && len(s.Raw) == 0 {
 		return fmt.Errorf("scenario %q has no calls, raw messages or options check", s.Name)
 	}
-	if err := errors.Join(s.validateRaw(), s.validatePeers()); err != nil {
-		return err
-	}
-	if err := s.validateRoutes(); err != nil {
+	if err := errors.Join(s.validateRaw(), s.validatePeers(), s.validateRoutes()); err != nil {
 		return err
 	}
 	ids := map[string]bool{}
