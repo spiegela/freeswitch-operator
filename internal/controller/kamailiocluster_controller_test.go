@@ -156,7 +156,7 @@ var _ = Describe("KamailioCluster controller", func() {
 		var cfg corev1.ConfigMap
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: configName}, &cfg)).To(Succeed())
 		Expect(*cfg.Immutable).To(BeTrue())
-		Expect(cfg.Data["kamailio.cfg"]).To(ContainSubstring(`ds_select_routes("1=4", "0")`))
+		Expect(cfg.Data["kamailio.cfg"]).To(ContainSubstring(`$var(ds) = "1=4";`))
 
 		var scripts corev1.ConfigMap
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "proxy-kamailio-scripts"}, &scripts)).To(Succeed())

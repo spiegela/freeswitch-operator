@@ -211,6 +211,10 @@ type DispatcherNotifier interface {
 	// ReloadHTable makes Kamailio re-read a db_text-backed htable (htable.reload), then checks it holds exactly want,
 	// each entry as "<key>=<value>" (htable.dump). If it doesn't, the error wraps errListNotLoaded, as for Reload.
 	ReloadHTable(ctx context.Context, name string, want []string) error
+	// ReloadDialplan makes Kamailio re-read its dialplan table (dialplan.reload), then checks each dialplan ID in want
+	// holds exactly its rules, each as dialplanRow gives it (dialplan.dump). If one doesn't, the error wraps
+	// errListNotLoaded, as for Reload.
+	ReloadDialplan(ctx context.Context, want []string) error
 }
 
 // kamailioAdmittedTable is the htable of addresses the operator has admitted (Admit); entries expire on their own,
@@ -346,6 +350,44 @@ func (n *jsonrpcNotifier) ReloadHTable(ctx context.Context, name string, want []
 	}
 	if !sameURIs(have, want) {
 		return fmt.Errorf("%w: htable %s holds %v, want %v", errListNotLoaded, name, have, want)
+	}
+	return nil
+}
+
+func (n *jsonrpcNotifier) ReloadDialplan(ctx context.Context, want []string) error {
+	if err := n.call(ctx, "dialplan.reload", nil, nil); err != nil {
+		return err
+	}
+	var have []string
+	var seen []string
+	for _, w := range want {
+		dpid, _, _ := strings.Cut(w, " ")
+		if slices.Contains(seen, dpid) {
+			continue
+		}
+		seen = append(seen, dpid)
+		id, err := strconv.Atoi(dpid)
+		if err != nil {
+			return err
+		}
+		var dump struct {
+			Entries []struct {
+				Entry struct {
+					Match string `json:"MATCHEXP"`
+					Repl  string `json:"REPLEXP"`
+				} `json:"ENTRY"`
+			} `json:"ENTRIES"`
+		}
+		if err := n.call(ctx, "dialplan.dump", []any{id}, &dump); err != nil {
+			// A dpid the table doesn't have yet: Kamailio still holds the old file.
+			return fmt.Errorf("%w: %w", errListNotLoaded, err)
+		}
+		for _, e := range dump.Entries {
+			have = append(have, dialplanRow(id, e.Entry.Match, e.Entry.Repl))
+		}
+	}
+	if !sameURIs(have, want) {
+		return fmt.Errorf("%w: dialplan holds %v, want %v", errListNotLoaded, have, want)
 	}
 	return nil
 }

@@ -25,9 +25,9 @@ var kamailioConfigCases = map[string]kamailioConfigData{
 // the permissions address table as it starts, so the configs are checked against the operator's own rendering.
 const cfgTablesDir = "/cfg/tables"
 
-// writeTables writes the tables a fleet with these claims gets into dir: the version table, the address table
-// and an empty dispatcher list.
-func writeTables(t *testing.T, dir string, claims []sourceClaim) {
+// writeTables writes the tables a fleet with these claims and routes gets into dir: the version table, the address
+// table, the peermatch, route and dialplan tables, and an empty dispatcher list.
+func writeTables(t *testing.T, dir string, claims []sourceClaim, routes []sipv1alpha1.SIPRoute, sets []dispatchSet) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -35,7 +35,13 @@ func writeTables(t *testing.T, dir string, claims []sourceClaim) {
 	address, _ := addressTable(claims)
 	matches, _ := peerMatchTable(claims)
 	list, _ := combineDispatcherLists(nil)
-	for name, body := range map[string]string{addressTableKey: address, peerMatchTableKey: matches, versionTableKey: versionTable(), dispatcherListKey: list} {
+	tags := make([]string, 0, len(claims))
+	for _, c := range claims {
+		tags = append(tags, c.tag)
+	}
+	rt, _ := renderRoutes(routes, sets, tags)
+	for name, body := range map[string]string{addressTableKey: address, peerMatchTableKey: matches, versionTableKey: versionTable(), dispatcherListKey: list,
+		routeTableKey: rt.route, dialplanTableKey: rt.dialplan} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -61,15 +67,18 @@ func TestKamailioConfigRenders(t *testing.T) {
 		// the called number.
 		claims, _ := peerClaims([]sipv1alpha1.TrustedPeer{{Name: "carrier", Addresses: []string{"198.51.100.0/30", "203.0.113.8/29"}}},
 			[]sipv1alpha1.Peer{{ObjectMeta: metav1.ObjectMeta{Name: "bench"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"192.0.2.1/32", "2001:db8::/32", "2001:db8:1::1/128"}}}}, nil)
-		writeTables(t, filepath.Join(out, "tables"), claims)
-		writeTables(t, filepath.Join(out, "tables-open"), nil)
+		writeTables(t, filepath.Join(out, "tables"), claims, nil, nil)
+		writeTables(t, filepath.Join(out, "tables-open"), nil, nil, nil)
 		shared, _ := peerClaims(nil, []sipv1alpha1.Peer{
 			{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.0/24"},
 				Match: &sipv1alpha1.PeerMatch{Header: &sipv1alpha1.PeerHeaderMatch{Name: "X-Tenant", Value: "a"}}}},
 			{ObjectMeta: metav1.ObjectMeta{Name: "tenant-n"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.0/24"},
 				Match: &sipv1alpha1.PeerMatch{CalledNumbers: []string{"+1555"}}}},
 		}, nil)
-		writeTables(t, filepath.Join(out, "tables-shared"), shared)
+		writeTables(t, filepath.Join(out, "tables-shared"), shared, nil, nil)
+		// tables-routes: check-kamailio-routes' SIPRoutes, the client network as the Peer bench.
+		bench, _ := peerClaims(nil, []sipv1alpha1.Peer{{ObjectMeta: metav1.ObjectMeta{Name: "bench"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.0/24"}}}}, nil)
+		writeTables(t, filepath.Join(out, "tables-routes"), bench, checkRoutes(), []dispatchSet{{cluster: "east", setID: 1}, {cluster: "west", setID: 2}})
 	}
 	for name, d := range kamailioConfigCases {
 		cfg, err := renderKamailioConfig(d)
@@ -93,7 +102,9 @@ func TestKamailioConfigRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`ds_select_routes("2=4;1=4", "0")`, // priority order, as spec.dispatch lists them
+		`$var(ds) = "2=4;1=4";`, // priority order, as spec.dispatch lists them
+		`ds_select_routes("$var(ds)", "0")`,
+		"if (route(SIPROUTE))",
 		`if (ds_is_active("2"))`,
 		`if (ds_is_active("1"))`,
 		"listen=tcp:PRIVATE_ADDR:RPC_PORT",

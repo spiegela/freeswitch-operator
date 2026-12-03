@@ -127,6 +127,7 @@ rules:
   - kamailioclusters/status
   - peers/status
   - sipaddresspools/status
+  - siproutes/status
   verbs:
   - get
   - patch
@@ -135,6 +136,7 @@ rules:
   - sip.instruments.com
   resources:
   - peers
+  - siproutes
   verbs:
   - get
   - list

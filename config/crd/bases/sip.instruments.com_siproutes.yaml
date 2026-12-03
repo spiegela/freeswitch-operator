@@ -1,0 +1,364 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: siproutes.sip.instruments.com
+spec:
+  group: sip.instruments.com
+  names:
+    kind: SIPRoute
+    listKind: SIPRouteList
+    plural: siproutes
+    singular: siproute
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.parentRefs[*].name
+      name: Parents
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          SIPRoute picks where calls go by the number dialled, and the Peer they came from: the FreeSWITCH fleet, a rewrite of
+          the number, headers for FreeSWITCH, or a refusal. Shaped like Gateway API's HTTPRoute.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the desired state of SIPRoute
+            properties:
+              parentRefs:
+                description: parentRefs are the KamailioClusters whose calls the route
+                  picks paths for, in its namespace.
+                items:
+                  description: PeerParentRef names a KamailioCluster in the Peer's
+                    namespace.
+                  properties:
+                    name:
+                      description: name of the KamailioCluster.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 16
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              rules:
+                description: |-
+                  rules, each a set of matches and what a matching call gets. Among all the parent's routes, an exact user beats
+                  any prefix, then the longer prefix wins, then a match with fromPeer beats one without, then the older route
+                  (and, within a route, the earlier rule). Identical matches conflict: the loser is left out and its route says
+                  so (Conflicted). A call that matches no route goes to the parent's spec.dispatch, as before routes existed.
+                items:
+                  description: SIPRouteRule is a set of matches, the filters a matching
+                    call goes through and the backends it goes to.
+                  properties:
+                    backendRefs:
+                      description: |-
+                        backendRefs, in failover order: the call goes to the first with an active node, and on to the next on a 503 or
+                        silence, as spec.dispatch does. Each must be in the parent's spec.dispatch.
+                      items:
+                        description: SIPRouteBackendRef is where a matching call goes.
+                        properties:
+                          kind:
+                            default: FreeswitchCluster
+                            description: kind of the backend. FreeswitchCluster for
+                              now; Peer comes with outbound calls.
+                            enum:
+                            - FreeswitchCluster
+                            type: string
+                          name:
+                            description: name of the backend, in the route's namespace.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                    filters:
+                      description: 'filters, applied in order to a matching call:
+                        RewriteNumber, SetHeader, or Reject (alone).'
+                      items:
+                        description: SIPRouteFilter is one step a matching call goes
+                          through. The field named by type is set, and only it.
+                        properties:
+                          reject:
+                            description: reject answers the call with a final response,
+                              and sends it nowhere.
+                            properties:
+                              code:
+                                description: 'code: 400 to 699.'
+                                format: int32
+                                maximum: 699
+                                minimum: 400
+                                type: integer
+                            required:
+                            - code
+                            type: object
+                          rewriteNumber:
+                            description: rewriteNumber rewrites the called number,
+                              once the rule is chosen.
+                            properties:
+                              regex:
+                                description: |-
+                                  regex, matched against the whole called user (anchor it with ^ and $). Kamailio runs it as PCRE; the operator
+                                  checks it compiles as RE2, which accepts a subset of PCRE.
+                                maxLength: 256
+                                minLength: 1
+                                type: string
+                              replacement:
+                                description: 'replacement: the new number in place
+                                  of the whole one, \1 to \9 filled from regex''s
+                                  groups.'
+                                maxLength: 64
+                                minLength: 1
+                                type: string
+                            required:
+                            - regex
+                            - replacement
+                            type: object
+                          setHeader:
+                            description: setHeader adds an X-Edge-* header to the
+                              call, for FreeSWITCH to act on.
+                            properties:
+                              name:
+                                description: 'name of the header: X-Edge-*, and not
+                                  one the edge sets itself (X-Edge-Peer, X-Edge-Route).'
+                                maxLength: 39
+                                pattern: ^X-Edge-[A-Za-z0-9-]{1,32}$
+                                type: string
+                                x-kubernetes-validations:
+                                - message: X-Edge-Peer and X-Edge-Route are the edge's
+                                    own
+                                  rule: '!(self.lowerAscii() in [''x-edge-peer'',
+                                    ''x-edge-route''])'
+                              value:
+                                description: value of the header.
+                                maxLength: 128
+                                pattern: ^[^\r\n]*$
+                                type: string
+                            required:
+                            - name
+                            - value
+                            type: object
+                          type:
+                            description: type of the filter.
+                            enum:
+                            - RewriteNumber
+                            - SetHeader
+                            - Reject
+                            type: string
+                        required:
+                        - type
+                        type: object
+                        x-kubernetes-validations:
+                        - message: set the field type names, and only it
+                          rule: (self.type == 'RewriteNumber') == has(self.rewriteNumber)
+                            && (self.type == 'SetHeader') == has(self.setHeader) &&
+                            (self.type == 'Reject') == has(self.reject)
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    matches:
+                      description: 'matches: a call meeting any one of them takes
+                        this rule.'
+                      items:
+                        description: |-
+                          SIPRouteMatch picks out calls by the called user (the Request-URI user), and optionally the Peer they came from.
+                          Exactly one of number and user is set.
+                        properties:
+                          fromPeer:
+                            description: fromPeer narrows the match to calls from
+                              this Peer (or spec.trustedPeers entry), by name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          number:
+                            description: number matches the called number by prefix.
+                            properties:
+                              prefix:
+                                description: 'prefix: digits, with an optional leading
+                                  +. A full number is a prefix too.'
+                                pattern: ^\+?[0-9]{1,15}$
+                                type: string
+                            required:
+                            - prefix
+                            type: object
+                          user:
+                            description: 'user matches the called user exactly: a
+                              number, a name a customer trunk dials, or a SIP user
+                              name.'
+                            properties:
+                              exact:
+                                description: exact user part of the Request-URI.
+                                pattern: ^[A-Za-z0-9+._-]{1,32}$
+                                type: string
+                            required:
+                            - exact
+                            type: object
+                        type: object
+                        x-kubernetes-validations:
+                        - message: set exactly one of number and user
+                          rule: has(self.number) != has(self.user)
+                      maxItems: 32
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    name:
+                      description: |-
+                        name of the rule, unique in the route; it defaults to the rule's index. The rule is "<route>/<name>" in the
+                        X-Edge-Route header, the logs and status.
+                      maxLength: 63
+                      pattern: ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$
+                      type: string
+                  required:
+                  - matches
+                  type: object
+                  x-kubernetes-validations:
+                  - message: a rule has backendRefs or a Reject filter, not both
+                    rule: (has(self.filters) && self.filters.exists(f, f.type == 'Reject'))
+                      != (has(self.backendRefs) && size(self.backendRefs) > 0)
+                  - message: a Reject filter is a rule's only filter
+                    rule: '!has(self.filters) || !self.filters.exists(f, f.type ==
+                      ''Reject'') || size(self.filters) == 1'
+                  - message: at most one RewriteNumber filter per rule
+                    rule: '!has(self.filters) || self.filters.filter(f, f.type ==
+                      ''RewriteNumber'').size() <= 1'
+                maxItems: 64
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: rule names are unique
+                  rule: self.all(r, !has(r.name) || self.exists_one(o, has(o.name)
+                    && o.name == r.name))
+            required:
+            - parentRefs
+            - rules
+            type: object
+          status:
+            description: status defines the observed state of SIPRoute
+            properties:
+              parents:
+                description: parents, one entry per KamailioCluster in spec.parentRefs
+                  that exists, written by that cluster's controller.
+                items:
+                  description: SIPRouteParentStatus is how one KamailioCluster sees
+                    the route.
+                  properties:
+                    conditions:
+                      description: 'conditions: Accepted, ResolvedRefs, Conflicted.'
+                      items:
+                        description: Condition contains details for one aspect of
+                          the current state of this API Resource.
+                        properties:
+                          lastTransitionTime:
+                            description: |-
+                              lastTransitionTime is the last time the condition transitioned from one status to another.
+                              This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                            format: date-time
+                            type: string
+                          message:
+                            description: |-
+                              message is a human readable message indicating details about the transition.
+                              This may be an empty string.
+                            maxLength: 32768
+                            type: string
+                          observedGeneration:
+                            description: |-
+                              observedGeneration represents the .metadata.generation that the condition was set based upon.
+                              For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                              with respect to the current state of the instance.
+                            format: int64
+                            minimum: 0
+                            type: integer
+                          reason:
+                            description: |-
+                              reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                              Producers of specific condition types may define expected values and meanings for this field,
+                              and whether the values are considered a guaranteed API.
+                              The value should be a CamelCase string.
+                              This field may not be empty.
+                            maxLength: 1024
+                            minLength: 1
+                            pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                            type: string
+                          status:
+                            description: status of the condition, one of True, False,
+                              Unknown.
+                            enum:
+                            - "True"
+                            - "False"
+                            - Unknown
+                            type: string
+                          type:
+                            description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                            maxLength: 316
+                            pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                            type: string
+                        required:
+                        - lastTransitionTime
+                        - message
+                        - reason
+                        - status
+                        - type
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - type
+                      x-kubernetes-list-type: map
+                    parentRef:
+                      description: parentRef is the KamailioCluster.
+                      properties:
+                        name:
+                          description: name of the KamailioCluster.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                  required:
+                  - parentRef
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

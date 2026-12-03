@@ -4,4 +4,5 @@ resources:
 - sip_v1alpha1_kamailiocluster.yaml
 - sip_v1alpha1_sipaddresspool.yaml
 - sip_v1alpha1_peer.yaml
+- sip_v1alpha1_siproute.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

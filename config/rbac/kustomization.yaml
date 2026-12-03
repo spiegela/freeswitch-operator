@@ -34,4 +34,7 @@ resources:
 - peer_admin_role.yaml
 - peer_editor_role.yaml
 - peer_viewer_role.yaml
+- siproute_admin_role.yaml
+- siproute_editor_role.yaml
+- siproute_viewer_role.yaml
 

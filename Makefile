@@ -192,6 +192,10 @@ check-kamailio-capture: check-kamailio-cfg ## Run Kamailio with spec.capture and
 check-kamailio-name: check-kamailio-cfg ## Run Kamailio with a bind address and its name, and check FreeSWITCH's route back uses the name, across a takeover (needs docker)
 	hack/check-kamailio-name.sh "$(KAMAILIO_CFG_DIR)" "$(KAMAILIO_IMAGE)"
 
+.PHONY: check-kamailio-routes
+check-kamailio-routes: check-kamailio-cfg ## Run Kamailio with SIPRoute tables and check where each call goes (needs docker)
+	hack/check-kamailio-routes.sh "$(abspath $(KAMAILIO_CFG_DIR))" "$(KAMAILIO_IMAGE)"
+
 .PHONY: check-kamailio-trust
 check-kamailio-trust: check-kamailio-cfg ## Run Kamailio with a permissions address table and check who gets an answer (needs docker)
 	hack/check-kamailio-trust.sh "$(KAMAILIO_CFG_DIR)" "$(KAMAILIO_IMAGE)"

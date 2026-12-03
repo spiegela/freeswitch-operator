@@ -1,0 +1,31 @@
+apiVersion: sip.instruments.com/v1alpha1
+kind: SIPRoute
+metadata:
+  labels:
+    app.kubernetes.io/name: freeswitch-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: support-line
+spec:
+  # The KamailioClusters whose calls it routes. Adding, changing or removing a route reaches them live, with no roll.
+  parentRefs:
+    - name: edge
+  # An exact user beats any prefix, then the longer prefix wins, then fromPeer beats none, then the older route.
+  # A call matching no route goes to spec.dispatch. `kubectl sip route edge --number <n> [--from <peer>]` shows which
+  # rule a call would take.
+  rules:
+    - name: main
+      matches:
+        - number: {prefix: "+1555010"}
+          # fromPeer: carrier          # only calls from this Peer
+        - user: {exact: SUPPORT}       # a name a customer trunk dials
+      filters:
+        - type: SetHeader              # X-Edge-* only, for FreeSWITCH to act on
+          setHeader: {name: X-Edge-Assistant, value: support}
+      backendRefs:                     # in failover order; each in the KamailioCluster's spec.dispatch
+        - name: freeswitch
+    - name: barred
+      matches:
+        - number: {prefix: "+1900"}
+      filters:
+        - type: Reject
+          reject: {code: 403}

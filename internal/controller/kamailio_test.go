@@ -154,6 +154,14 @@ func (n recordingNotifier) ReloadHTable(context.Context, string, []string) error
 	return nil
 }
 
+func (n recordingNotifier) ReloadDialplan(context.Context, []string) error {
+	*n.calls = append(*n.calls, n.url+" reload dialplan")
+	if n.fail {
+		return errors.New("down")
+	}
+	return nil
+}
+
 func TestOnlyListNotLoaded(t *testing.T) {
 	stale := fmt.Errorf("%w: x", errListNotLoaded)
 	down := errors.New("connection refused")
