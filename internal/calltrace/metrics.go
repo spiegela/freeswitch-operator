@@ -11,6 +11,7 @@ type Metrics struct {
 	Webhooks      *prometheus.CounterVec
 	Calls         *prometheus.CounterVec
 	ActiveCalls   prometheus.Gauge
+	AckMissing    prometheus.Counter
 	SpansExported prometheus.Counter
 	SpansDropped  prometheus.Counter
 	ExportErrors  prometheus.Counter
@@ -39,6 +40,10 @@ func NewMetrics() *Metrics {
 			Name: "call_tracer_active_calls",
 			Help: "Calls being traced.",
 		}),
+		AckMissing: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "call_tracer_ack_missing_total",
+			Help: "INVITEs answered with a 2xx that no ACK followed on that hop before the answerer stopped resending it (64*T1) or the call closed.",
+		}),
 		SpansExported: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "call_tracer_spans_exported_total",
 			Help: "Spans the OTLP endpoint accepted.",
@@ -56,6 +61,6 @@ func NewMetrics() *Metrics {
 
 // Collectors returns the metrics to register.
 func (m *Metrics) Collectors() []prometheus.Collector {
-	return []prometheus.Collector{m.HEPPackets, m.SIPMessages, m.Webhooks, m.Calls, m.ActiveCalls,
+	return []prometheus.Collector{m.HEPPackets, m.SIPMessages, m.Webhooks, m.Calls, m.ActiveCalls, m.AckMissing,
 		m.SpansExported, m.SpansDropped, m.ExportErrors}
 }

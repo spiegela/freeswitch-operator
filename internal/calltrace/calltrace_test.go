@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	collectorpb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -171,6 +172,10 @@ func reply(code, callID, cseq string) string {
 		"\nCall-ID: " + callID + "\nCSeq: " + cseq
 }
 
+func ack(callID, cseq string) string {
+	return "ACK sip:x SIP/2.0\nCall-ID: " + callID + "\nCSeq: " + cseq + " ACK\nFrom: <sip:a@b>;tag=caller\nTo: <sip:c@d>;tag=callee"
+}
+
 func bye(callID, cseq, fromTag string) string {
 	return "BYE sip:x SIP/2.0\nFrom: <sip:a@b>;tag=" + fromTag + "\nTo: <sip:c@d>;tag=callee\nCall-ID: " + callID +
 		"\nCSeq: " + cseq + " BYE\nReason: Q.850;cause=16;text=\"NORMAL_CLEARING\""
@@ -225,7 +230,9 @@ func playCall(t *testing.T, b *bench) {
 	b.send(6000, lk, fsOut, reply("200 OK", leg, "101 INVITE"), 2)
 	b.send(6005, fsIn, kam, reply("200 OK", a, "1 INVITE"), 2, 1)
 	b.send(6008, kam, carrier, reply("200 OK", a, "1 INVITE"), 1)
-	b.send(6020, carrier, kam, "ACK sip:x SIP/2.0\nCall-ID: "+a+"\nCSeq: 1 ACK\nFrom: <sip:a@b>;tag=caller\nTo: <sip:c@d>;tag=callee", 1)
+	b.send(6020, carrier, kam, ack(a, "1"), 1)
+	b.send(6022, kam, fsIn, ack(a, "1"), 1, 2)
+	b.send(6024, fsOut, lk, ack(leg, "101"), 2)
 	b.sweep(9000) // the answered hops go out; the call is still up
 	if n := len(b.spans); n != 3 {
 		t.Fatalf("after answer: %d spans, want the three answered INVITE hops", n)
@@ -498,4 +505,175 @@ func slogDiscard() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func contextWithCancel() (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
+}
+
+// challenged plays a caller challenged on its first INVITE (code: 401 or 407) and answering it with CSeq 2, then
+// whatever the retry gets.
+func (b *bench) challenged(code string) {
+	b.send(0, carrier, kam, invite(a, "1", ""), 1)
+	b.send(5, kam, carrier, reply(code, a, "1 INVITE"), 1)
+	b.send(10, carrier, kam, ack(a, "1"), 1)
+	b.send(20, carrier, kam, invite(a, "2", "\nProxy-Authorization: Digest username=\"edge\""), 1)
+}
+
+func (b *bench) invites() []Span {
+	var out []Span
+	for _, s := range b.spans {
+		if s.Name == methodInvite {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// A challenged call is one answered call: the challenge is its own span, not the call's end.
+func TestTrackerChallengedCall(t *testing.T) {
+	for _, code := range []string{"401 Unauthorized", "407 Proxy Authentication Required"} {
+		t.Run(code[:3], func(t *testing.T) {
+			b := newBench(t)
+			b.challenged(code)
+			b.send(30, kam, carrier, reply("180 Ringing", a, "2 INVITE"), 1)
+			b.send(1000, kam, carrier, reply("200 OK", a, "2 INVITE"), 1)
+			b.send(1010, carrier, kam, ack(a, "2"), 1)
+			b.send(60000, carrier, kam, bye(a, "3", "caller"), 1)
+			b.send(60010, kam, carrier, reply("200 OK", a, "3 BYE"), 1)
+			b.sweep(59000)
+			if len(b.tr.calls) != 1 {
+				t.Fatal("the call closed before its BYE")
+			}
+			b.sweep(130000)
+			m := b.byName()
+			root := m["kamailio/call"]
+			if root.Error || attr(root, "call.outcome") != "answered" || attr(root, "sip.status_code") != 200 ||
+				attr(root, "call.answer_ms") != int64(1000) || attr(root, "call.talk_ms") != int64(59010) ||
+				attr(root, "call.hangup") != "caller" || !root.End.Equal(b.at(60010)) {
+				t.Errorf("root: %+v", root)
+			}
+			inv := b.invites()
+			if len(inv) != 2 {
+				t.Fatalf("INVITE spans: %d, want the challenged one and the retry", len(inv))
+			}
+			first, retry := inv[0], inv[1]
+			if first.Error || attr(first, "sip.status_code") != atoi(code[:3]) || first.Parent != root.ID ||
+				attr(first, "sip.via_branch") != "z9hG4bK"+a+"1" || retry.Error || retry.Parent != root.ID ||
+				attr(retry, "sip.cseq") != int64(2) {
+				t.Errorf("INVITE spans: %+v\n%+v", first, retry)
+			}
+		})
+	}
+}
+
+func atoi(s string) int {
+	var n int
+	_, _ = fmt.Sscan(s, &n)
+	return n
+}
+
+func TestTrackerChallengedEdges(t *testing.T) {
+	t.Run("challenged twice", func(t *testing.T) {
+		b := newBench(t)
+		b.challenged("401 Unauthorized")
+		b.send(25, kam, carrier, reply("401 Unauthorized", a, "2 INVITE"), 1) // a stale nonce
+		b.send(30, carrier, kam, ack(a, "2"), 1)
+		b.send(40, carrier, kam, invite(a, "3", ""), 1)
+		b.send(500, kam, carrier, reply("200 OK", a, "3 INVITE"), 1)
+		b.send(510, carrier, kam, ack(a, "3"), 1)
+		b.send(9000, carrier, kam, bye(a, "4", "caller"), 1)
+		b.send(9010, kam, carrier, reply("200 OK", a, "4 BYE"), 1)
+		b.sweep(80000)
+		root := b.byName()["kamailio/call"]
+		if root.Error || attr(root, "call.outcome") != "answered" || len(b.invites()) != 3 {
+			t.Errorf("root: %+v, %d INVITE spans", root, len(b.invites()))
+		}
+	})
+	t.Run("challenged then cancelled", func(t *testing.T) {
+		b := newBench(t)
+		b.challenged("407 Proxy Authentication Required")
+		b.send(30, kam, carrier, reply("180 Ringing", a, "2 INVITE"), 1)
+		b.send(2000, carrier, kam, "CANCEL sip:x SIP/2.0\nCall-ID: "+a+"\nCSeq: 2 CANCEL\nFrom: <sip:a@b>;tag=caller\nTo: <sip:c@d>", 1)
+		b.send(2005, kam, carrier, reply("200 OK", a, "2 CANCEL"), 1)
+		b.send(2006, kam, carrier, reply("487 Request Terminated", a, "2 INVITE"), 1)
+		b.send(2010, carrier, kam, ack(a, "2"), 1)
+		b.sweep(70000)
+		root := b.byName()["kamailio/call"]
+		if root.Error || attr(root, "call.outcome") != "cancelled" || attr(root, "sip.status_code") != 487 {
+			t.Errorf("root: %+v", root)
+		}
+	})
+	t.Run("challenged then busy", func(t *testing.T) {
+		b := newBench(t)
+		b.challenged("407 Proxy Authentication Required")
+		b.send(30, kam, carrier, reply("486 Busy Here", a, "2 INVITE"), 1)
+		b.sweep(70000)
+		root := b.byName()["kamailio/call"]
+		if !root.Error || attr(root, "call.outcome") != "refused" || attr(root, "sip.status_code") != 486 {
+			t.Errorf("root: %+v", root)
+		}
+	})
+	t.Run("another From tag is not the retry", func(t *testing.T) {
+		b := newBench(t)
+		b.send(0, carrier, kam, invite(a, "1", ""), 1)
+		b.send(5, kam, carrier, reply("407 Proxy Authentication Required", a, "1 INVITE"), 1)
+		b.send(20, carrier, kam, strings.Replace(invite(a, "2", ""), "tag=caller", "tag=other", 1), 1)
+		b.send(30, kam, carrier, reply("200 OK", a, "2 INVITE"), 1)
+		b.sweep(70000)
+		root := b.byName()["kamailio/call"]
+		if !root.Error || attr(root, "call.outcome") != "refused" || attr(root, "sip.status_code") != 407 {
+			t.Errorf("root: %+v", root)
+		}
+	})
+}
+
+// A 200 the caller never ACKs: the answerer resends it until 64*T1, then hangs up.
+func TestTrackerAckMissing(t *testing.T) {
+	b := newBench(t)
+	b.send(0, carrier, kam, invite(a, "1", ""), 1)
+	for _, ms := range []int{10, 510, 1510, 3510} {
+		b.send(ms, kam, carrier, reply("200 OK", a, "1 INVITE"), 1)
+	}
+	b.sweep(3000)
+	if len(b.spans) != 0 {
+		t.Fatal("the INVITE's span went out while its ACK could still come")
+	}
+	b.send(32010, kam, carrier, bye(a, "1", "callee"), 1)
+	b.send(32020, carrier, kam, reply("200 OK", a, "1 BYE"), 1)
+	b.sweep(32500)
+	inv := b.invites()
+	if len(inv) != 1 || attr(inv[0], "sip.ack_missing") != true || attr(inv[0], "sip.response_retransmissions") != 3 {
+		t.Fatalf("INVITE spans: %+v", inv)
+	}
+	if n := testutil.ToFloat64(b.tr.metrics.AckMissing); n != 1 {
+		t.Errorf("ack missing: %v", n)
+	}
+	b.sweep(100000)
+	root := b.byName()["kamailio/call"]
+	if !root.Error || attr(root, "call.ack_missing") != true || attr(root, "call.outcome") != "answered" ||
+		attr(root, "call.hangup") != "callee" {
+		t.Errorf("root: %+v", root)
+	}
+}
+
+// The ACK lost once: it comes with the 200's third copy, after the span would otherwise have gone out.
+func TestTrackerAckLate(t *testing.T) {
+	b := newBench(t)
+	b.send(0, carrier, kam, invite(a, "1", ""), 1)
+	for _, ms := range []int{10, 510, 1510, 3510} {
+		b.send(ms, kam, carrier, reply("200 OK", a, "1 INVITE"), 1)
+	}
+	b.sweep(2100)
+	b.send(3520, carrier, kam, ack(a, "1"), 1)
+	b.sweep(5600)
+	inv := b.invites()
+	if len(inv) != 1 || attr(inv[0], "sip.ack_missing") != nil || attr(inv[0], "sip.response_retransmissions") != 3 {
+		t.Fatalf("INVITE spans: %+v", inv)
+	}
+	b.send(9000, kam, carrier, bye(a, "1", "callee"), 1)
+	b.send(9010, carrier, kam, reply("200 OK", a, "1 BYE"), 1)
+	b.sweep(80000)
+	if root := b.byName()["kamailio/call"]; root.Error || attr(root, "call.ack_missing") != nil {
+		t.Errorf("root: %+v", root)
+	}
+	if n := testutil.ToFloat64(b.tr.metrics.AckMissing); n != 0 {
+		t.Errorf("ack missing: %v", n)
+	}
 }
