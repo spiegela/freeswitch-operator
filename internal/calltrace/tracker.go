@@ -144,11 +144,15 @@ type txn struct {
 	phrase    string
 	end       time.Time
 	retrans   int
-	ruriHost  string
-	userAgent string
-	reason    string
-	fromTag   string
-	emitted   bool
+	// finalFrom holds the capture points a final response was seen from; another from one is a retransmission.
+	finalFrom   map[uint32]bool
+	respRetrans int
+	ruriHost    string
+	userAgent   string
+	reason      string
+	fromTag     string
+	viaBranch   string
+	emitted     bool
 }
 
 type room struct {
@@ -284,11 +288,31 @@ func (t *Tracker) request(c *call, p Packet, msg *Message) {
 		reporters: map[uint32]bool{p.CaptureID: true}, seen: map[string]int{},
 		ruriHost: strings.Clone(uriHost(msg.RequestURI)), userAgent: strings.Clone(msg.Header("user-agent")),
 		reason: strings.Clone(msg.Header("reason")), fromTag: strings.Clone(msg.FromTag),
+		viaBranch: strings.Clone(viaBranch(msg.Header("via"))), finalFrom: map[uint32]bool{},
 	}
 	c.list = append(c.list, tx)
-	if tx.initial && c.first == nil {
+	switch {
+	case !tx.initial:
+	case c.first == nil:
 		c.first, c.fromUser, c.toUser = tx, strings.Clone(msg.FromUser), strings.Clone(msg.ToUser)
+	case c.retries(tx):
+		// The caller answering a challenge: the call goes on with this INVITE, and didn't end at the challenge.
+		c.first, c.endAt = tx, time.Time{}
 	}
+}
+
+// retries reports whether tx is the caller's INVITE again after a 401 or 407 to the call's first: on the same hop,
+// with the same Call-ID and From tag, and a higher CSeq.
+func (c *call) retries(tx *txn) bool {
+	f := c.first
+	return (f.status == 401 || f.status == 407) && tx.key.callID == f.key.callID && tx.fromTag == f.fromTag &&
+		tx.key.cseq > f.key.cseq && sameEnd(tx.key.src, f.key.src) && sameEnd(tx.key.dst, f.key.dst)
+}
+
+// viaBranch returns the branch of a Via header's first (top) value.
+func viaBranch(via string) string {
+	top, _, _ := strings.Cut(via, ",")
+	return param(top, "branch")
 }
 
 func (t *Tracker) response(c *call, p Packet, msg *Message) {
@@ -300,6 +324,10 @@ func (t *Tracker) response(c *call, p Packet, msg *Message) {
 		tx.event(p.Time, strconv.Itoa(msg.Status)+" "+msg.Phrase)
 		return
 	}
+	if tx.finalFrom[p.CaptureID] {
+		tx.respRetrans++
+	}
+	tx.finalFrom[p.CaptureID] = true
 	if tx.status == 0 || (msg.Status == tx.status && p.Time.Before(tx.end)) {
 		tx.status, tx.phrase, tx.end = msg.Status, strings.Clone(msg.Phrase), p.Time
 		if r := msg.Header("reason"); r != "" {
@@ -552,7 +580,9 @@ func (t *Tracker) Sweep() []Span {
 		default:
 			var ready []*txn
 			for _, tx := range c.list {
-				if !tx.emitted && !tx.end.IsZero() && now.Sub(tx.end) >= settle {
+				// An answered INVITE waits for its ACK until the answerer stops resending the 2xx.
+				if !tx.emitted && !tx.end.IsZero() && now.Sub(tx.end) >= settle &&
+					(!tx.ackMissing() || now.Sub(tx.end) >= txnLife) {
 					t.learn(tx)
 					ready = append(ready, tx)
 				}
@@ -718,8 +748,18 @@ func (t *Tracker) txnSpan(c *call, tx *txn) Span {
 			{"sip.capture_points", len(tx.reporters)},
 		},
 	}
+	if tx.viaBranch != "" {
+		s.Attrs = append(s.Attrs, Attr{"sip.via_branch", tx.viaBranch})
+	}
 	if tx.retrans > 0 {
 		s.Attrs = append(s.Attrs, Attr{"sip.retransmissions", tx.retrans})
+	}
+	if tx.respRetrans > 0 {
+		s.Attrs = append(s.Attrs, Attr{"sip.response_retransmissions", tx.respRetrans})
+	}
+	if tx.ackMissing() {
+		s.Attrs = append(s.Attrs, Attr{"sip.ack_missing", true})
+		t.metrics.AckMissing.Inc()
 	}
 	if answered {
 		s.Attrs = append(s.Attrs, Attr{"sip.status_code", tx.status}, Attr{"sip.reason_phrase", tx.phrase})
@@ -730,6 +770,12 @@ func (t *Tracker) txnSpan(c *call, tx *txn) Span {
 		s.Error, s.Status = true, "no final response"
 	}
 	return s
+}
+
+// ackMissing reports whether tx is an INVITE answered with a 2xx that no ACK has followed on its hop yet.
+func (tx *txn) ackMissing() bool {
+	_, acked := tx.seen["ACK"]
+	return tx.key.method == methodInvite && tx.status >= 200 && tx.status < 300 && !acked
 }
 
 // failed reports whether a final status counts as an error: 4xx-6xx, except authentication challenges and a
@@ -822,6 +868,11 @@ func (t *Tracker) rootSpan(c *call, how string, end time.Time) Span {
 		s.Attrs = append(s.Attrs, Attr{"call.answer_ms", c.answered.Sub(c.start).Milliseconds()})
 		if !c.endAt.IsZero() {
 			s.Attrs = append(s.Attrs, Attr{"call.talk_ms", c.endAt.Sub(c.answered).Milliseconds()})
+		}
+		// The answer never ACKed and the answering side hung up: the drop 64*T1 after answer, which RFC 3261 calls for.
+		if c.hangup == "callee" && slices.ContainsFunc(c.list, func(tx *txn) bool { return tx.initial && tx.ackMissing() }) {
+			s.Attrs = append(s.Attrs, Attr{"call.ack_missing", true})
+			s.Error, s.Status = true, "answer not acknowledged"
 		}
 	case c.first != nil && c.first.status == 487:
 		outcome = "cancelled"

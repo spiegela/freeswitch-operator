@@ -188,6 +188,18 @@ type Trace struct {
 	start   time.Time
 	mu      sync.Mutex
 	entries []TraceEntry
+	// hep, if set, gets a copy of each message as the far end would capture it: every message it sent, and those
+	// the runner sent that got through.
+	hep *HEP
+}
+
+// Mirror has the trace send HEP copies of the call's messages through h.
+func (t *Trace) Mirror(h *HEP) { t.hep = h }
+
+func (t *Trace) mirror(b []byte, src, dst net.Addr) {
+	if t != nil {
+		t.hep.send(b, src, dst)
+	}
 }
 
 // NewTrace starts a trace now.
@@ -333,6 +345,7 @@ func (c *Conn) read() {
 			return
 		}
 		b := append([]byte(nil), buf[:n]...)
+		c.trace.mirror(b, addr, c.LocalAddr())
 		m := Summarize(b)
 		drop, delay := c.rules.decide(DirIn, m)
 		switch {
@@ -390,12 +403,14 @@ func (c *Conn) WriteTo(b []byte, addr net.Addr) (int, error) {
 			select {
 			case <-c.stop:
 			default:
+				c.trace.mirror(held, c.LocalAddr(), addr)
 				_, _ = c.PacketConn.WriteTo(held, addr)
 			}
 		})
 		return len(b), nil
 	}
 	c.trace.add(DirOut, m, "")
+	c.trace.mirror(b, c.LocalAddr(), addr)
 	return c.PacketConn.WriteTo(b, addr)
 }
 
