@@ -19,14 +19,28 @@ source_order,source,id,area,component,status,milestone,title
 1,sipbench scenarios,sb-rolling-update-live-call,resilience,operator,covered,,Rolling update with a live call
 1,sipbench scenarios,sb-bad-config-stops-roll,resilience,operator,covered,,A config without a SIP profile on the SIP port stops the roll at one node
 1,sipbench scenarios,sb-pool-media-address,media,operator,covered,,The edge advertises its pod's external address for media
+1,sipbench scenarios,sb-published-addresses,media,operator,covered,,The edge signals and sends media only from the addresses it publishes for peers to allow-list
 1,sipbench scenarios,sb-node-lost-mid-call,resilience,operator,covered,,A node that goes dark mid-call doesn't take new calls down with it
+1,sipbench scenarios,sb-proxy-node-lost-mid-call,resilience,operator,covered,,"Losing the active Kamailio's node keeps the calls that were up, and the standby takes new ones"
 1,sipbench scenarios,sb-node-blip-mid-call,resilience,operator,covered,,A node dark long enough to be failed over comes back without hanging up the call it lost
 1,sipbench scenarios,sb-crash-recovers-own-calls,resilience,freeswitch,covered,,"A node's FreeSWITCH crashes mid-call and recovers its own calls, and no other node's"
 1,sipbench scenarios,sb-moved-call-in-dialog,resilience,freeswitch,covered,,"A call's FreeSWITCH moves to a spare node mid-call, and the call's SIP follows it both ways"
 1,sipbench scenarios,sb-failover-by-hand-keeps-call,resilience,operator,covered,,A healthy member failed over by hand keeps its calls
 1,sipbench scenarios,sb-barge-in-vad-mode,media,freeswitch,covered,,Barge-in detection is switchable per call between the edge and the agent
 1,sipbench scenarios,sb-barge-in-livekit,media,freeswitch,covered,,The edge's barge-in detections reach a LiveKit agent's room
+1,sipbench scenarios,sb-raw-message-api-proto,security,freeswitch,covered,,A MESSAGE to the api chat protocol runs no command (CVE-2026-116779)
+1,sipbench scenarios,sb-raw-node-only-from-kamailio,security,freeswitch,covered,,A node takes calls only from Kamailio
+1,sipbench scenarios,sb-raw-methods-not-allowed,security,proxy,covered,,"Kamailio refuses methods a call doesn't use, MESSAGE included (CVE-2026-116779)"
 1,sipbench scenarios,sb-silent-node-stays-in-rotation,resilience,proxy,planned,M2b,A request every node discards doesn't take the nodes out of rotation
+1,sipbench scenarios,sb-peer-mock-strict,call-setup,bench,covered,,The strict peer mock takes only E.164 numbers at its termination host
+1,sipbench scenarios,sb-peer-mock-challenge,security,bench,covered,,The challenging peer mock asks for digest credentials on every request
+1,sipbench scenarios,sb-registrar-mocks,registration,bench,covered,,"The registrar mocks keep every contact, only the latest, or only the first"
+1,sipbench scenarios,sb-peer-by-source,security,proxy,covered,,"A peer is recognised by its source, and FreeSWITCH told which peer it is"
+1,sipbench scenarios,sb-peer-unknown-source,security,proxy,covered,,"A source no peer claims is dropped unanswered, and taken again once the Peer that excluded it goes"
+1,sipbench scenarios,sb-teamup-registrar-mock,security,bench,covered,,The TeamUp-shaped registrar mock challenges every INVITE and refuses a From host that is an IP
+1,sipbench scenarios,sb-zoom-peer-mock,transfer,bench,covered,,"The Zoom-shaped peer mock wants its host in the Request-URI and To, and +1 in a Refer-To"
+1,sipbench scenarios,sb-peer-shared-source,security,proxy,covered,,Peers sharing a source are told apart by a header or the called number
+1,sipbench scenarios,sb-peer-by-name,security,proxy,covered,,"A peer named by DNS name is recognised, and still is after its address changes"
 2,i3 Forum interop plan R2,i3f-1-directions,call-setup,edge,planned,M5,Every case is run in both directions
 2,i3 Forum interop plan R2,i3f-1-traces,headers,edge,planned,M5,SIP traces of each test call conform to the interconnection profile
 2,i3 Forum interop plan R2,i3f-2-cli,identity,edge,planned,M5,Caller ID is verifiable at the called end
