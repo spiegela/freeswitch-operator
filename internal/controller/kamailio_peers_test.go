@@ -65,7 +65,7 @@ func TestPeerClaims(t *testing.T) {
 			peer("apart", 30, "198.51.100.0/24"),                  // kept
 			peer("twice", 40, "203.0.113.0/24", "203.0.113.1/32"), // overlapping itself is fine
 		})
-	var tags []string
+	tags := make([]string, 0, len(claims))
 	for _, c := range claims {
 		tags = append(tags, c.tag)
 	}
