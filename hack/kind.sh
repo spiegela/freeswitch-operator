@@ -107,7 +107,7 @@ together() {
 images() {
   say "building images"
   together <<EOT
-freeswitch-operator:dev, freeswitch-exporter:dev	docker build -q -t freeswitch-operator:dev "$ROOT" && docker build -q --target exporter -t freeswitch-exporter:dev "$ROOT"
+freeswitch-operator:dev, freeswitch-exporter:dev, call-tracer:dev	docker build -q -t freeswitch-operator:dev "$ROOT" && docker build -q --target exporter -t freeswitch-exporter:dev "$ROOT" && docker build -q --target call-tracer -t call-tracer:dev "$ROOT"
 sipbench:dev	docker build -q -t sipbench:dev "$ROOT/sipbench"
 freeswitch:dev	$(freeswitch_build)
 EOT
@@ -127,7 +127,7 @@ freeswitch_build() {
 
 # Load each image only onto the nodes that run it, side by side: FreeSWITCH (by far the largest) onto the sip-edge
 # nodes; the operator (the manager and the address agent), the exporter and sipbench (the bench, the mock backend,
-# and blackouts run on edge nodes) onto every node.
+# and blackouts run on edge nodes) onto every node; the call tracer, beside the bench's runner, onto the control plane.
 load_images() {
   local edge
   edge=$("${KUBECTL[@]}" get nodes -l node-role.example.com/sip-edge=true -o jsonpath='{.items[*].metadata.name}')
@@ -137,6 +137,7 @@ freeswitch:dev	"$KIND" load docker-image --name "$CLUSTER" --nodes "${edge// /,}
 freeswitch-operator:dev	"$KIND" load docker-image --name "$CLUSTER" freeswitch-operator:dev
 freeswitch-exporter:dev	"$KIND" load docker-image --name "$CLUSTER" freeswitch-exporter:dev
 sipbench:dev	"$KIND" load docker-image --name "$CLUSTER" sipbench:dev
+call-tracer:dev	"$KIND" load docker-image --name "$CLUSTER" --nodes "${CLUSTER}-control-plane" call-tracer:dev
 EOT
 }
 

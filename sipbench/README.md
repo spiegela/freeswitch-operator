@@ -216,6 +216,11 @@ calls:
         data:                    # data packets the call's participant sent the room; each entry counts its matches
           - {topic: barge-in, fields: {party: caller, event: speech-started}}
           - {topic: barge-in, fields: {party: agent}, max: 0}
+      callTrace:                 # what the call tracer made of the call (needs call-trace and sip-trace)
+        outcome: answered        # the call span's call.outcome
+        failed: false            # the call span is an error
+        ackMissing: false        # the call span's call.ack_missing
+        invites: 2               # INVITE spans in the trace (0: unchecked)
 ```
 
 Capabilities a run provides are set with `-caps` (default `mock,esl,codec:pcmu,codec:pcma,sip-trace`): `mock` when
@@ -235,7 +240,11 @@ starts again, and
 `node-blackout`, added by `-blackout-image` (`SIPBENCH_BLACKOUT_IMAGE`) with `-fleet`, when the runner may take an
 edge node off the network (see `blackoutNodeOf` below), and `livekit`, added by `-lkagent <url>`
 (`SIPBENCH_LKAGENT`), when calls to `lk<number>` reach LiveKit SIP and the stand-in agent below can be asked what
-its room saw.
+its room saw, and `call-trace`, added by `-call-tracer <host:port>` (`SIPBENCH_CALL_TRACER`), when a call tracer
+(`cmd/call-tracer`) takes HEP there and exports its spans to the runner at `http://127.0.0.1:4318/v1/traces`: the
+runner sends it copies of the SIP of each call whose scenario checks `callTrace`, as the far end would capture them
+(what the runner sent that got through, and all it was sent). The kind Job runs one beside the runner; compose
+doesn't, so those scenarios skip there.
 
 ### LiveKit: the stand-in agent
 

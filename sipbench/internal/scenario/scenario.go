@@ -337,6 +337,9 @@ type Expect struct {
 	DurationMs *Bounds `yaml:"durationMs,omitempty"`
 	// SIP checks the messages that crossed the runner's socket for this call.
 	SIP []SIPExpect `yaml:"sip,omitempty"`
+	// CallTrace checks the trace the call tracer made of this call from HEP copies of those messages; the scenario
+	// must require CallTraceCapability and sip-trace.
+	CallTrace *CallTraceExpect `yaml:"callTrace,omitempty"`
 	// AudioBack bounds when the call's audio came back, both ways, after the outage a failover recovered it from:
 	// when each tone in tonesHeard, at the caller and at the backend, came back after its longest gap. The scenario
 	// must wait for a failover (waitFailover), and for afterDarkMs take a node dark (blackoutNodeOf); the last of each
@@ -571,6 +574,23 @@ const CallRecoveryCapability = "call-recovery"
 // what it saw (-lkagent).
 const LiveKitCapability = "livekit"
 
+// CallTraceCapability is what a run must provide for expect.callTrace: a call tracer (cmd/call-tracer) the runner
+// sends HEP copies of each call's SIP to, and which exports its spans to the runner (-call-tracer).
+const CallTraceCapability = "call-trace"
+
+// CallTraceExpect is what the call tracer's trace of a call must say, as its call span and INVITE spans give it.
+type CallTraceExpect struct {
+	// Outcome is the call span's call.outcome: answered, refused, cancelled or no_answer.
+	Outcome string `yaml:"outcome"`
+	// Failed: the call span is marked an error. Unset means it must not be.
+	Failed bool `yaml:"failed,omitempty"`
+	// AckMissing: the call span carries call.ack_missing (its answer never ACKed, and the answering side hung up).
+	AckMissing bool `yaml:"ackMissing,omitempty"`
+	// Invites is how many INVITE spans the trace has (0: unchecked): with a challenge, the challenged INVITE and
+	// the retry, in one trace.
+	Invites int `yaml:"invites,omitempty"`
+}
+
 // LiveKitExpect checks what the stand-in LiveKit agent saw of a call: the participant LiveKit SIP brought into its
 // room for the call, and the data packets that participant sent.
 type LiveKitExpect struct {
@@ -804,13 +824,14 @@ func (s *Scenario) expand() {
 }
 
 // NeedsTrace reports whether the scenario's calls keep all their SIP on their own socket and record it: when the
-// runner's SIP layer impairs them, or the scenario checks their messages. Such a scenario requires sip-trace.
+// runner's SIP layer impairs them, or the scenario checks their messages or their call trace. Such a scenario requires
+// sip-trace.
 func (s *Scenario) NeedsTrace() bool {
 	if slices.ContainsFunc(s.Impaired, (*netem.Impairment).SIPLayer) {
 		return true
 	}
 	for _, c := range s.Calls {
-		if len(c.Expect.SIP) > 0 {
+		if len(c.Expect.SIP) > 0 || c.Expect.CallTrace != nil {
 			return true
 		}
 	}
@@ -859,10 +880,8 @@ func (s *Scenario) Validate() error {
 			return fmt.Errorf("call %q: %w", c.ID, err)
 		}
 	}
-	for _, c := range s.Calls {
-		if c.Expect.LiveKit != nil && !slices.Contains(s.Requires, LiveKitCapability) {
-			return fmt.Errorf("call %q: expect.livekit needs requires: [%s]", c.ID, LiveKitCapability)
-		}
+	if err := s.validateCallCaps(); err != nil {
+		return err
 	}
 	if err := s.validateRepeats(); err != nil {
 		return err
@@ -996,6 +1015,19 @@ func validateMeasures(c Call) error {
 		}
 		if err := x.FirstMs.validate(fmt.Sprintf("expect.sip %d: firstMs", i+1)); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// validateCallCaps checks the scenario requires the capabilities its calls' expectations need.
+func (s *Scenario) validateCallCaps() error {
+	for _, c := range s.Calls {
+		if c.Expect.LiveKit != nil && !slices.Contains(s.Requires, LiveKitCapability) {
+			return fmt.Errorf("call %q: expect.livekit needs requires: [%s]", c.ID, LiveKitCapability)
+		}
+		if c.Expect.CallTrace != nil && !slices.Contains(s.Requires, CallTraceCapability) {
+			return fmt.Errorf("call %q: expect.callTrace needs requires: [%s]", c.ID, CallTraceCapability)
 		}
 	}
 	return nil

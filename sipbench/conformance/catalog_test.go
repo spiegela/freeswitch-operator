@@ -41,7 +41,7 @@ var (
 	areas = set("call-setup", "call-release", "error-handling", "transfer", "dtmf", "codec", "media", "fax",
 		"headers", "identity", "keepalive", "transport", "timers", "parsing", "security", "impairment", "capacity",
 		"registration", "resilience")
-	components = set("edge", "proxy", "freeswitch", "operator", "bench")
+	components = set("edge", "proxy", "freeswitch", "operator", "bench", "call-tracer")
 	milestones = set("M2", "M2b", "M3", "M4", "M5", "M6")
 )
 

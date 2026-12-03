@@ -1,0 +1,51 @@
+name: call-trace-challenged
+area: tracing
+description: >
+  The call tracer's story of a challenged call. The runner calls the challenging peer mock straight, which asks for
+  digest credentials as a user agent does (401) or as a proxy does (407); the runner answers the challenge with a
+  second INVITE and the call goes through. From HEP copies of the runner's SIP, the call tracer traces each as one
+  answered call holding both INVITEs, not a refused call followed by another. A call without credentials stays
+  refused.
+requires: [mock, sip-trace, call-trace]
+backend:
+  routes:
+    ua-auth:
+      challenge: {code: 401, realm: carrier.test, username: edge, password: s3cret}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+    proxy-auth:
+      challenge: {code: 407, realm: carrier.test, username: edge, password: s3cret}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+calls:
+  - id: ua-challenge
+    at: mock
+    to: ua-auth
+    auth: {username: edge, password: s3cret}
+    steps:
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      backend: {answered: true, challenged: 1}
+      callTrace: {outcome: answered, invites: 2}
+  - id: proxy-challenge
+    at: mock
+    to: proxy-auth
+    auth: {username: edge, password: s3cret}
+    steps:
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      backend: {answered: true, challenged: 1}
+      callTrace: {outcome: answered, invites: 2}
+  - id: no-credentials
+    at: mock
+    to: proxy-auth
+    expect:
+      status: 407
+      backend: {calls: 0}
+      callTrace: {outcome: refused, failed: true, invites: 1}
