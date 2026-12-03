@@ -232,8 +232,9 @@ type Fleet interface {
 	DeleteRoute(ctx context.Context, name string) error
 	// RoutesLoaded reports whether every KamailioCluster that dispatches to the fleet has written, and every ready
 	// Kamailio pod loaded, its route and dialplan tables, and has reported on each route in present at its current
-	// generation (status.parents), and if not, what is still to come.
-	RoutesLoaded(ctx context.Context, present []string) (bool, string, error)
+	// generation (status.parents), with each one Accepted in the written route table and none of absent left in it,
+	// and if not, what is still to come.
+	RoutesLoaded(ctx context.Context, present, absent []string) (bool, string, error)
 	// RouteConditions are a route's conditions on each KamailioCluster that dispatches to the fleet: cluster, then
 	// type, to status.
 	RouteConditions(ctx context.Context, name string) (map[string]map[string]string, error)
@@ -553,6 +554,16 @@ func (k *kube) DeleteRoute(ctx context.Context, name string) error {
 }
 
 // routeStatus is a SIPRoute's generation and its conditions on each parent.
+type routeCondition struct {
+	Type               string `json:"type"`
+	Status             string `json:"status"`
+	ObservedGeneration int64  `json:"observedGeneration"`
+}
+
+// routeRows is whether the route htable's db_text has a row for one of the route's rules: each rule ID,
+// "<route>/<rule>", follows a ':' (a key's escaped "\:" or a value's field separator).
+func routeRows(table, route string) bool { return strings.Contains(table, ":"+route+"/") }
+
 type routeStatus struct {
 	Metadata struct {
 		Generation int64 `json:"generation"`
@@ -562,11 +573,7 @@ type routeStatus struct {
 			ParentRef struct {
 				Name string `json:"name"`
 			} `json:"parentRef"`
-			Conditions []struct {
-				Type               string `json:"type"`
-				Status             string `json:"status"`
-				ObservedGeneration int64  `json:"observedGeneration"`
-			} `json:"conditions"`
+			Conditions []routeCondition `json:"conditions"`
 		} `json:"parents"`
 	} `json:"status"`
 }
@@ -602,17 +609,21 @@ func (k *kube) RouteConditions(ctx context.Context, name string) (map[string]map
 // RoutesLoaded reports, for each KamailioCluster that dispatches to the fleet, whether its status shows the route
 // and dialplan tables its ConfigMap holds, every ready pod has loaded them, and each route in present has its
 // conditions for the cluster at its current generation.
-func (k *kube) RoutesLoaded(ctx context.Context, present []string) (bool, string, error) {
+func (k *kube) RoutesLoaded(ctx context.Context, present, absent []string) (bool, string, error) {
 	proxies, err := k.proxies(ctx)
 	if err != nil {
 		return false, "", err
 	}
 	var waiting []string
 	for _, p := range proxies {
+		var routeTable string
 		for _, name := range []string{"route", "dialplan"} {
 			content, err := k.ConfigMapKey(ctx, p.Name+"-kamailio-dispatcher", name)
 			if err != nil {
 				return false, "", err
+			}
+			if name == "route" {
+				routeTable = content
 			}
 			t := table{}
 			for _, st := range p.tables {
@@ -632,14 +643,25 @@ func (k *kube) RoutesLoaded(ctx context.Context, present []string) (bool, string
 			if err != nil {
 				return false, "", err
 			}
-			reported := false
+			reported, accepted := false, false
 			for _, ps := range rs.Status.Parents {
 				if ps.ParentRef.Name == p.Name && len(ps.Conditions) > 0 && ps.Conditions[0].ObservedGeneration == rs.Metadata.Generation {
 					reported = true
+					accepted = slices.ContainsFunc(ps.Conditions, func(c routeCondition) bool { return c.Type == "Accepted" && c.Status == "True" })
 				}
 			}
-			if !reported {
+			// The operator reports on a route before it writes the tables: an Accepted route not yet in them means the
+			// hashes compared above are still the old tables'.
+			switch {
+			case !reported:
 				waiting = append(waiting, fmt.Sprintf("%s: no status for route %s yet", p.Name, r))
+			case accepted && !routeRows(routeTable, r):
+				waiting = append(waiting, fmt.Sprintf("%s: route %s not in the written route table yet", p.Name, r))
+			}
+		}
+		for _, r := range absent {
+			if routeRows(routeTable, r) {
+				waiting = append(waiting, fmt.Sprintf("%s: route %s still in the written route table", p.Name, r))
 			}
 		}
 	}

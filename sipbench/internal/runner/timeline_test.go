@@ -331,12 +331,17 @@ func (f *fakeFleet) DeleteRoute(_ context.Context, name string) error {
 	return nil
 }
 
-func (f *fakeFleet) RoutesLoaded(_ context.Context, present []string) (bool, string, error) {
+func (f *fakeFleet) RoutesLoaded(_ context.Context, present, absent []string) (bool, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, r := range present {
 		if _, ok := f.routes[r]; !ok {
 			return false, "no route " + r, nil
+		}
+	}
+	for _, r := range absent {
+		if _, ok := f.routes[r]; ok {
+			return false, "route " + r + " remains", nil
 		}
 	}
 	return true, "", nil
