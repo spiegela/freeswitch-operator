@@ -21,19 +21,19 @@ type fakeFleet struct {
 	mu sync.Mutex
 	// peers are the Peers that exist, by name; proxyPods is what ProxyPods answers, and restartOnPeers, when set,
 	// changes it the moment a Peer is applied, as a Kamailio that restarted for it would.
-	peers          map[string][]string
-	matches        map[string]any
+	peers   map[string][]string
+	matches map[string]any
 	// routes are the SIPRoutes that exist, by name, with their rules; routeConditions is what RouteConditions answers.
 	routes          map[string][]map[string]any
 	routeConditions map[string]map[string]map[string]string
-	names          map[string][]string // served DNS names (SetName), by name
-	proxyPods      map[string]string
-	restartOnPeers bool
-	status         fleet.Status
-	cordoned       map[string]bool
-	evicted        []string
-	rolls          []string
-	cms            map[string]map[string]string
+	names           map[string][]string // served DNS names (SetName), by name
+	proxyPods       map[string]string
+	restartOnPeers  bool
+	status          fleet.Status
+	cordoned        map[string]bool
+	evicted         []string
+	rolls           []string
+	cms             map[string]map[string]string
 	// next, when set, replaces status on each read, letting a test move the fleet along.
 	next  func(n int, s fleet.Status) fleet.Status
 	reads int
