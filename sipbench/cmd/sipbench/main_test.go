@@ -65,6 +65,7 @@ func TestShareable(t *testing.T) {
 		"netem-media-baseline":     false, // impairs the runner's own traffic
 		"rolling-update-live-call": false,
 		"raw-malformed-requests":   false, // checks Kamailio's counters
+		"peer-by-source":           false, // its Peer closes the edge to every other source
 	} {
 		if s := byName[name]; s == nil {
 			t.Errorf("no scenario %s", name)

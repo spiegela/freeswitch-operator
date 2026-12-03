@@ -1,0 +1,17 @@
+apiVersion: sip.instruments.com/v1alpha1
+kind: Peer
+metadata:
+  labels:
+    app.kubernetes.io/name: freeswitch-operator
+    app.kubernetes.io/managed-by: kustomize
+  # The name is the peer's tag: FreeSWITCH sees it on the peer's calls as X-Edge-Peer, and Kamailio drops any
+  # X-Edge-* header the peer sent itself.
+  name: carrier
+spec:
+  # The KamailioClusters that take its calls. Adding, changing or removing a Peer reaches them live, with no roll.
+  parentRefs:
+    - name: edge
+  # Where its signaling comes from. A source another Peer already claims is refused (status.parents: Accepted
+  # False, Conflicted). Media doesn't pass through Kamailio: open the FreeSWITCH nodes' RTP range to the peer's
+  # media addresses separately.
+  sources: ["198.51.100.0/30", "203.0.113.0/30"]

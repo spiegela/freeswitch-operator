@@ -106,6 +106,16 @@ func kamailioScriptsName(kc *sipv1alpha1.KamailioCluster) string {
 func kamailioDispatcherName(kc *sipv1alpha1.KamailioCluster) string {
 	return kc.Name + "-kamailio-dispatcher"
 }
+
+// kamailioTablesVolume is the pod volume holding the fleet's db_text tables (named for the dispatcher list it held
+// first).
+const kamailioTablesVolume = "dispatcher"
+
+// kamailioCredentialsName is the Secret holding the fleet's credential tables, beside the ConfigMap's.
+func kamailioCredentialsName(kc *sipv1alpha1.KamailioCluster) string {
+	return kc.Name + "-kamailio-credentials"
+}
+
 func kamailioTokenName(kc *sipv1alpha1.KamailioCluster) string { return kc.Name + "-jsonrpc" }
 
 // kamailioConfigName is the snapshot of a rendered kamailio.cfg with this hash.
@@ -332,18 +342,26 @@ func buildKamailioStatefulSet(kc *sipv1alpha1.KamailioCluster, configName, confi
 		{Name: volumeConfig, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: configName},
 		}}},
-		// A directory mount, so the kubelet updates the list in place; never subPath. Optional, since the operator
-		// writes it in the same reconcile.
-		{Name: "dispatcher", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: kamailioDispatcherName(kc)},
-			Optional:             ptr.To(true),
-		}}},
+		// The db_text directory: the operator's tables (dispatcher list, permissions, version) from its ConfigMap, and
+		// credential tables from a Secret, in one directory. A directory mount, so the kubelet updates the files in
+		// place; never subPath. Both optional: the operator writes the ConfigMap in the same reconcile, and the Secret
+		// only once a peer has credentials.
+		{Name: kamailioTablesVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
+			{ConfigMap: &corev1.ConfigMapProjection{
+				LocalObjectReference: corev1.LocalObjectReference{Name: kamailioDispatcherName(kc)},
+				Optional:             ptr.To(true),
+			}},
+			{Secret: &corev1.SecretProjection{
+				LocalObjectReference: corev1.LocalObjectReference{Name: kamailioCredentialsName(kc)},
+				Optional:             ptr.To(true),
+			}},
+		}}}},
 	}
 	mounts := []corev1.VolumeMount{
 		{Name: volumeScripts, MountPath: scriptsDir, ReadOnly: true},
 		{Name: volumePodInfo, MountPath: podInfoDir, ReadOnly: true},
 		{Name: volumeConfig, MountPath: kamailioConfigDir, ReadOnly: true},
-		{Name: "dispatcher", MountPath: kamailioDispatcherDir, ReadOnly: true},
+		{Name: kamailioTablesVolume, MountPath: kamailioDispatcherDir, ReadOnly: true},
 	}
 	script := func(name string) []string { return []string{shell, scriptsDir + "/" + name} }
 

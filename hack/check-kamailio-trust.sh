@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Functional check of spec.trustedPeers (make check-kamailio-trust): Kamailio in the pinned image, with the
-# trusted-peers config make check-kamailio-cfg renders, and a client on a Docker network that sends it an OPTIONS
-# keepalive. From a trusted source the client gets an answer (503: there is no FreeSWITCH node); from an untrusted
-# one, silence and one log line; from an untrusted one the operator has admitted over JSON-RPC (a FreeSWITCH node
-# ahead of the dispatcher list), an answer again.
+# Functional check of who Kamailio takes requests from (make check-kamailio-trust): Kamailio in the pinned image, with
+# a config make check-kamailio-cfg renders and the permissions address tables it writes beside them, and a client on
+# a Docker network that sends it an OPTIONS keepalive. Any answer (503: there is no FreeSWITCH node) means the source
+# was taken; silence and one log line, that it was dropped.
+#   open      no peers: the table holds every address, untagged, and the client is answered
+#   peers     Peers on documentation ranges only: the client is dropped
+#   reload    the same Kamailio, after a row for the client's network and permissions.addressReload: answered, with
+#             no restart
+#   admitted  Peers elsewhere, but the operator admitted the client over JSON-RPC (a FreeSWITCH node ahead of the
+#             dispatcher list): answered
 #   hack/check-kamailio-trust.sh <rendered config dir> <kamailio image>
 set -euo pipefail
 CFG_DIR="$1"
@@ -12,33 +17,56 @@ work=$(mktemp -d)
 net=fso-trust-test
 docker network rm "$net" >/dev/null 2>&1 || true
 docker network create --subnet 172.30.0.0/24 "$net" >/dev/null
-touch "$work/dispatcher.list"
-# trusted: the docker network; untrusted: the rendered config as is (documentation ranges only)
-sed 's|"198.51.100.0/30,203.0.113.8/29"|"172.30.0.0/24"|' "$CFG_DIR/trusted-peers.cfg" > "$work/trusted.cfg"
-cp "$CFG_DIR/trusted-peers.cfg" "$work/untrusted.cfg"
-cp "$CFG_DIR/trusted-peers.cfg" "$work/admitted.cfg"
-rpc_port=$(sed -n "s/^#!define RPC_PORT //p" "$CFG_DIR/trusted-peers.cfg")
-msg='OPTIONS sip:172.30.0.10 SIP/2.0\r\nVia: SIP/2.0/UDP 172.30.0.20:5099;branch=z9hG4bK-trust-1\r\nFrom: <sip:t@172.30.0.20>;tag=1\r\nTo: <sip:172.30.0.10>\r\nCall-ID: trust-1\r\nCSeq: 1 OPTIONS\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n'
-rc=0
-for case in trusted untrusted admitted; do
+rpc_port=$(sed -n "s/^#!define RPC_PORT //p" "$CFG_DIR/two-sets.cfg")
+msg='OPTIONS sip:172.30.0.10 SIP/2.0\r\nVia: SIP/2.0/UDP 172.30.0.20:5099;branch=z9hG4bK-trust-%s\r\nFrom: <sip:t@172.30.0.20>;tag=1\r\nTo: <sip:172.30.0.10>\r\nCall-ID: trust-%s\r\nCSeq: 1 OPTIONS\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n'
+rpc() {
+  docker run --rm --network "$net" busybox:1.37 wget -q -O - --header 'Authorization: Bearer tok' \
+    --post-data "{\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":${2:-[]},\"id\":1}" "http://172.30.0.10:$rpc_port/RPC"
+}
+start() { # tables dir
   docker run -d --rm --name fso-kam --network "$net" --ip 172.30.0.10 -e KAMAILIO_RPC_TOKEN=tok \
-    -v "$work:/cfg:ro" -v "$work/dispatcher.list:/etc/freeswitch-operator/dispatcher/dispatcher.list:ro" \
-    "$IMAGE" -m 128 -M 16 -f "/cfg/$case.cfg" -A PUBLIC_ADDR=172.30.0.10 -A PRIVATE_ADDR=172.30.0.10 >/dev/null
+    -v "$CFG_DIR:/cfg:ro" -v "$1:/cfg/tables:ro" -v "$1:/etc/freeswitch-operator/dispatcher:ro" \
+    "$IMAGE" -m 128 -M 16 -f /cfg/two-sets.cfg -A PUBLIC_ADDR=172.30.0.10 -A PRIVATE_ADDR=172.30.0.10 >/dev/null
   sleep 3
-  if [[ $case == admitted ]]; then
-    docker run --rm --network "$net" busybox:1.37 wget -q -O - --header 'Authorization: Bearer tok' \
-      --post-data '{"jsonrpc":"2.0","method":"htable.seti","params":["admitted","172.30.0.20",1],"id":1}' \
-      "http://172.30.0.10:$rpc_port/RPC" >/dev/null || echo "admitted: htable.seti failed"
-  fi
-  reply=$(docker run --rm --network "$net" --ip 172.30.0.20 busybox:1.37 \
-    sh -c "printf '$msg' | nc -u -w 3 -p 5099 172.30.0.10 5060" 2>/dev/null | head -1 | tr -d '\r' || true)
+}
+ask() { # case: prints the first line of the reply, or nothing
+  # shellcheck disable=SC2059
+  docker run --rm --network "$net" --ip 172.30.0.20 busybox:1.37 \
+    sh -c "printf '$(printf "$msg" "$1" "$1")' | nc -u -w 3 -p 5099 172.30.0.10 5060" 2>/dev/null | head -1 | tr -d '\r' || true
+}
+rc=0
+verdict() { # case want(answered|dropped) reply
+  local logs
   logs=$(docker logs fso-kam 2>&1 | grep -c "dropped OPTIONS from untrusted 172.30.0.20" || true)
-  docker stop fso-kam >/dev/null
-  echo "$case: reply='${reply:-<none>}' drop-log-lines=$logs"
-  if [[ $case == untrusted ]]; then [[ -z $reply && $logs == 1 ]] || rc=1
-  else [[ $reply == "SIP/2.0 503"* && $logs == 0 ]] || rc=1; fi
-done
+  echo "$1: reply='${3:-<none>}' drop-log-lines=$logs"
+  if [[ $2 == dropped ]]; then [[ -z $3 && $logs -ge 1 ]] || rc=1
+  else [[ $3 == "SIP/2.0 503"* ]] || rc=1; fi
+}
+
+cp -r "$CFG_DIR/tables-open" "$work/open"
+start "$work/open"
+verdict open answered "$(ask open)"
+docker stop fso-kam >/dev/null
+
+cp -r "$CFG_DIR/tables" "$work/peers"
+start "$work/peers"
+verdict peers dropped "$(ask peers)"
+# As the kubelet does: a new file in place of the old, with a new modification time (db_mode 1 re-reads on that).
+sleep 1
+{ cat "$work/peers/address"; printf '9:1:172.30.0.0:24:0:bench\n'; } >"$work/address.new"
+mv "$work/address.new" "$work/peers/address"
+reload=$(rpc permissions.addressReload | tr -d ' \n\t')
+[[ $reload == *'Reload OK'* || $reload == *'ReloadOK'* ]] || { echo "reload: $reload"; rc=1; }
+verdict reload answered "$(ask reload)"
+docker stop fso-kam >/dev/null
+
+cp "$CFG_DIR/tables/address" "$work/peers/address"
+start "$work/peers"
+rpc htable.seti '["admitted","172.30.0.20",1]' >/dev/null || echo "admitted: htable.seti failed"
+verdict admitted answered "$(ask admitted)"
+docker stop fso-kam >/dev/null
+
 docker network rm "$net" >/dev/null
 rm -r "$work"
-[[ $rc == 0 ]] && echo "trusted-peers functional check: ok" || echo "trusted-peers functional check: FAILED"
+[[ $rc == 0 ]] && echo "source check: ok" || echo "source check: FAILED"
 exit $rc

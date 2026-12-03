@@ -377,15 +377,6 @@ func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 		}
 	}
 
-	// Raw messages, one exchange at a time, before the calls.
-	for _, x := range s.Raw {
-		rr, fs := r.rawExchange(ctx, x, fmt.Sprintf("%s-%s-%s-%d", key, s.Name, x.ID, r.seq.Add(1)))
-		res.Raw = append(res.Raw, rr)
-		for _, f := range fs {
-			fail("raw %s: %s", x.ID, f)
-		}
-	}
-
 	// Each call's state lets the timeline wait on it and hang it up.
 	states := map[string]*callState{}
 	for _, c := range s.Calls {
@@ -400,6 +391,21 @@ func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 			res.Status = statusFail
 		}
 	}()
+
+	// The scenario's Peers, loaded by every Kamailio before the first message.
+	if err := r.startPeers(ctx, s, tl); err != nil {
+		res.Status, res.Reason = statusFail, "peers: "+err.Error()
+		return res
+	}
+
+	// Raw messages, one exchange at a time, before the calls.
+	for _, x := range s.Raw {
+		rr, fs := r.rawExchange(ctx, x, fmt.Sprintf("%s-%s-%s-%d", key, s.Name, x.ID, r.seq.Add(1)))
+		res.Raw = append(res.Raw, rr)
+		for _, f := range fs {
+			fail("raw %s: %s", x.ID, f)
+		}
+	}
 	if imp != nil && len(s.Calls) > 0 {
 		imp.schedule(ctx, states[s.Calls[0].ID], tl)
 	}
@@ -833,28 +839,33 @@ func (r *Runner) dest(at string) string {
 
 // options sends OPTIONS to the edge and returns the response code.
 func (r *Runner) options(ctx context.Context) (int, error) {
-	host, portS, err := net.SplitHostPort(r.cfg.Edge)
-	if err != nil {
-		return 0, err
-	}
-	port, _ := strconv.Atoi(portS)
-	ua, err := sipgo.NewUA(sipgo.WithUserAgent("sipbench"))
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = ua.Close() }()
-	client, err := sipgo.NewClient(ua)
-	if err != nil {
-		return 0, err
-	}
-	req := sip.NewRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", Host: host, Port: port})
-	octx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	res, err := client.Do(octx, req)
+	res, err := r.optionsResponse(ctx)
 	if err != nil {
 		return 0, err
 	}
 	return res.StatusCode, nil
+}
+
+// optionsResponse sends OPTIONS to the edge and returns its answer.
+func (r *Runner) optionsResponse(ctx context.Context) (*sip.Response, error) {
+	host, portS, err := net.SplitHostPort(r.cfg.Edge)
+	if err != nil {
+		return nil, err
+	}
+	port, _ := strconv.Atoi(portS)
+	ua, err := sipgo.NewUA(sipgo.WithUserAgent("sipbench"))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = ua.Close() }()
+	client, err := sipgo.NewClient(ua)
+	if err != nil {
+		return nil, err
+	}
+	req := sip.NewRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", Host: host, Port: port})
+	octx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return client.Do(octx, req)
 }
 
 func (r *Runner) eslRun(cmds []string) error {

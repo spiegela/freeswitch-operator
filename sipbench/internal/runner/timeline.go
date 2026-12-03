@@ -89,6 +89,9 @@ type timeline struct {
 	podTimes  fleet.PodTimes
 	recovered recoveryTimes
 
+	// peers are the scenario's Peers while they exist.
+	peers *peerSet
+
 	mu       sync.Mutex
 	log      []string
 	failures []string
@@ -214,6 +217,9 @@ func (t *timeline) do(ctx context.Context, a *scenario.Action) (string, error) {
 	case a.Hangup != "":
 		t.calls[a.Hangup].hangUp()
 		return "hung up call " + a.Hangup, nil
+
+	case a.RemovePeers != nil:
+		return t.peers.remove(ctx)
 
 	case a.DrainNodeOf != "":
 		m, err := t.memberOf(ctx, a.DrainNodeOf)
@@ -1081,6 +1087,16 @@ func (t *timeline) restore(ctx context.Context) ([]string, error) {
 // cleanup undoes what the actions left behind, however the scenario ended. A node taken dark comes back on its own;
 // cleanup waits for that first, so the next scenario finds the fleet whole.
 func (t *timeline) cleanup() {
+	// The Peers go first: until they do, the edge refuses every other source, the next scenario's included.
+	if t.peers != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), peersWait+30*time.Second)
+		if msg, err := t.peers.remove(ctx); err != nil {
+			t.fail("cleanup: %v", err)
+		} else if msg != "" {
+			t.note("cleanup: %s", msg)
+		}
+		cancel()
+	}
 	dark := make([]string, 0, len(t.blackouts))
 	for _, b := range t.blackouts {
 		dark = append(dark, b.node)

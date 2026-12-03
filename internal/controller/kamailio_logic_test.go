@@ -178,8 +178,10 @@ func TestKamailioPodMountsAndPorts(t *testing.T) {
 				t.Fatalf("config snapshot %s", v.ConfigMap.Name)
 			}
 		case "dispatcher":
-			if v.ConfigMap.Name != "proxy-kamailio-dispatcher" || v.ConfigMap.Items != nil {
-				t.Fatal("the dispatcher list is mounted whole, as a directory, so it updates in place")
+			src := v.Projected.Sources
+			if len(src) != 2 || src[0].ConfigMap.Name != "proxy-kamailio-dispatcher" || src[0].ConfigMap.Items != nil ||
+				src[1].Secret.Name != "proxy-kamailio-credentials" || src[1].Secret.Items != nil || !*src[1].Secret.Optional {
+				t.Fatal("the tables are mounted whole, the ConfigMap's and the credentials Secret's in one directory, so they update in place")
 			}
 		}
 	}

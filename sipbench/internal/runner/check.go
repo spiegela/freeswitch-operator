@@ -126,6 +126,11 @@ func end(name string, calls []uas.Call, e scenario.EndExpect) []string {
 			out = append(out, fmt.Sprintf("%s header %s = %q, want %q", name, k, got, v))
 		}
 	}
+	for _, k := range e.NoHeaders {
+		if got, ok := lookup(c.Headers, k); ok {
+			out = append(out, fmt.Sprintf("%s received header %s (%q), which must not reach it", name, k, got))
+		}
+	}
 	out = append(out, tones(name, c.TonesHeard, e.TonesHeard, e.TonesNotHeard)...)
 	out = append(out, gaps(name, c.AudioGapsMs, e.TonesHeard, e.MaxAudioGapMs)...)
 	if e.Digits != nil && c.Digits != *e.Digits {

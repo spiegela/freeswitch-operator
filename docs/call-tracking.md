@@ -262,7 +262,7 @@ subnets (another availability zone), or with `privateAddress: Primary` (no bind 
 a call recovered on another node loses its media. FreeSWITCH's own requests follow the route it saved, through
 Kamailio. Where Kamailio has a bind address, that route names Kamailio's pod rather than its node
 ([Kamailio](kamailio.md#routing)), so it still reaches Kamailio when Kamailio was replaced elsewhere. A FreeSWITCH
-on a node new to the fleet sends from that node's address, which Kamailio's `trustedPeers` check would drop until
+on a node new to the fleet sends from that node's address, which Kamailio's source check would drop until
 its dispatcher list names the node, which it does only once the pod is ready, after recovery. So while a pod starts
 with `spec.recovery`, from the moment it is placed on a node, the operator admits its address to every Kamailio
 sending to the fleet, over JSON-RPC: the pod's IP once the kubelet reports it, its node's internal address before

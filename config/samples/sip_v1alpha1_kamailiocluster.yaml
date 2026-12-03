@@ -35,9 +35,6 @@ spec:
   dispatch:
     - freeswitchCluster: edge
   reloadDelaySeconds: 75
-  # Only these sources (and the fleets above) may send requests; the rest are dropped unanswered. Omit to trust
-  # every source. Media doesn't pass through Kamailio: open the FreeSWITCH nodes' RTP range to the peers' media
-  # addresses separately.
-  trustedPeers:
-    - name: carrier
-      addresses: ["198.51.100.0/30", "203.0.113.0/30"]
+  # Who may send requests: the Peers that name this cluster in parentRefs (sip_v1alpha1_peer.yaml), and the fleets
+  # above. The rest are dropped unanswered. With no Peers every source is taken. (spec.trustedPeers, deprecated, still
+  # works: each entry is taken as a Peer of its name would be.)

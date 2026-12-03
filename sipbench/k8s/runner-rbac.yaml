@@ -26,6 +26,10 @@ rules:
   - apiGroups: ["sip.instruments.com"]
     resources: ["kamailioclusters"]
     verbs: ["list"]
+  # A scenario's Peers (peers:, removePeers), created and deleted around it.
+  - apiGroups: ["sip.instruments.com"]
+    resources: ["peers"]
+    verbs: ["get", "create", "update", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
     # patch: the fail-over annotation (failOverOf).

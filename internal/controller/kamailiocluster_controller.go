@@ -86,7 +86,8 @@ type KamailioClusterReconciler struct {
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile moves a proxy fleet toward its spec: the JSON-RPC token, the rendered config and the objects around
-// the pods, one planned replacement at a time, the combined dispatcher list and its live reload, and the status.
+// the pods, one planned replacement at a time, its tables (the combined dispatcher list, its Peers' sources) and
+// their live reload, and the status, its Peers' included.
 func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	fleet := fleetRef{kind: kindKamailio, namespace: req.Namespace, name: req.Name}
 	var kc sipv1alpha1.KamailioCluster
@@ -132,6 +133,10 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			return ctrl.Result{}, err
 		}
 	}
+	claims, err := r.syncPeers(ctx, &kc, status)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	setIDs := make([]int32, len(sets))
 	for i, s := range sets {
 		setIDs[i] = s.setID
@@ -142,8 +147,8 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		RPCPort:        cfg.rpcPort,
 		MetricsPort:    cfg.metricsPort,
 		DispatcherList: kamailioDispatcher,
+		TablesDir:      kamailioDispatcherDir,
 		Sets:           setIDs,
-		TrustedPeers:   kamailioTrustedPeers(kc.Spec.TrustedPeers),
 		Capture:        kc.Spec.Capture,
 	})
 	if err != nil {
@@ -182,11 +187,11 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	for i, m := range members {
 		status.Members[i] = sipv1alpha1.KamailioMember{Member: m}
 	}
-	// Health first: syncDispatcher's JSON-RPC calls to a pod on a lost node each wait out their timeout, which would
+	// Health first: syncTables' JSON-RPC calls to a pod on a lost node each wait out their timeout, which would
 	// hold back the failover that moves its address.
 	healthAgain, healthErr := r.syncHealth(ctx, &kc, fleet, cfg, pods, nodes, status)
 
-	requeue, err := r.syncDispatcher(ctx, &kc, fleet, cfg, token, sets, pods, status)
+	requeue, err := r.syncTables(ctx, &kc, fleet, cfg, token, sets, claims, pods, status)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -608,13 +613,30 @@ func combineDispatcherLists(sets []dispatchSet) (string, map[int32][]string) {
 	return b.String(), uris
 }
 
-// syncDispatcher writes the combined dispatcher list when it changes, takes destinations that left out of every
-// Kamailio pod at once, and has the pods reload once the kubelet has had time to update the mounted file, checking
-// that each did. It returns how long to wait before the reload is due or retried, or zero.
-func (r *KamailioClusterReconciler) syncDispatcher(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
+// kamailioTable is one db_text table in the fleet's ConfigMap, and how a pod reloads it and shows it holds it.
+type kamailioTable struct {
+	name    string // in status.tables
+	key     string // its file in the ConfigMap
+	content string
+	reload  func(context.Context, DispatcherNotifier) error
+}
+
+// syncTables writes the fleet's tables (the combined dispatcher list, the permissions address table and db_text's
+// version table) to its ConfigMap when one changes, takes destinations that left the dispatcher list out of every
+// Kamailio pod at once, and, once the kubelet has had time to update the mounted files, has the pods reload each
+// table that changed, checking that each did. It returns how long to wait before a reload is due or retried, or zero.
+func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
 	log := logf.FromContext(ctx)
-	content, want := combineDispatcherLists(sets)
-	hash := contentHash(content)
+	dispatcher, want := combineDispatcherLists(sets)
+	addresses, wantAddresses := addressTable(claims)
+	tables := []kamailioTable{
+		{name: "dispatcher", key: dispatcherListKey, content: dispatcher, reload: func(ctx context.Context, n DispatcherNotifier) error { return n.Reload(ctx, want) }},
+		{name: "permissions", key: addressTableKey, content: addresses, reload: func(ctx context.Context, n DispatcherNotifier) error { return n.ReloadAddresses(ctx, wantAddresses) }},
+	}
+	data := map[string]string{versionTableKey: versionTable()}
+	for _, t := range tables {
+		data[t.key] = t.content
+	}
 
 	status.Sets = make([]sipv1alpha1.DispatchSet, 0, len(sets))
 	bySet := map[int32]int{}
@@ -624,48 +646,10 @@ func (r *KamailioClusterReconciler) syncDispatcher(ctx context.Context, kc *sipv
 	}
 	recordDestinations(fleet, bySet)
 
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kamailioDispatcherName(kc), Namespace: kc.Namespace}}
-	var previous string
-	if err := r.Get(ctx, client.ObjectKeyFromObject(cm), cm); err == nil {
-		previous = cm.Data[dispatcherListKey]
-	} else if !apierrors.IsNotFound(err) {
-		return 0, err
-	}
 	notifier := r.podNotifier(kc, cfg, token, pods)
-
-	// As for a FreeswitchCluster, the ConfigMap records what changed when; the status only mirrors it.
-	if previous != content || cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation] == "" {
-		changedAt := r.now().UTC().Format(time.RFC3339Nano)
-		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
-			if cm.Labels == nil {
-				cm.Labels = map[string]string{}
-			}
-			maps.Copy(cm.Labels, kamailioLabels(kc))
-			if cm.Annotations == nil {
-				cm.Annotations = map[string]string{}
-			}
-			cm.Annotations[sipv1alpha1.DispatcherHashAnnotation] = hash
-			cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation] = changedAt
-			cm.Data = map[string]string{dispatcherListKey: content}
-			return controllerutil.SetControllerReference(kc, cm, r.Scheme)
-		})
-		if err != nil {
-			return 0, err
-		}
-		log.Info("combined dispatcher list updated", "sets", len(sets), "hash", hash)
-		dispatcherListUpdates.WithLabelValues(fleet.labels()...).Inc()
-		if notifier != nil {
-			for _, s := range sets {
-				for _, uri := range removedURIs(parseDispatcherURIs(previous, s.setID), want[s.setID]) {
-					err := notifier.SetInactive(ctx, s.setID, uri)
-					recordSetInactive(fleet, err)
-					if err != nil {
-						// Kamailio's probing and the paused node's 503s still protect calls; keep going.
-						log.Error(err, "could not mark destination inactive", "set", s.setID, "uri", uri)
-					}
-				}
-			}
-		}
+	cm, err := r.writeTables(ctx, kc, fleet, sets, want, data, notifier)
+	if err != nil {
+		return 0, err
 	}
 	if notifier != nil {
 		// The fleets' pods recovering calls as they start re-invite them before the list names them; admitted again on
@@ -680,52 +664,127 @@ func (r *KamailioClusterReconciler) syncDispatcher(ctx context.Context, kc *sipv
 			}
 		}
 	}
-	status.DispatcherHash = hash
-	status.DispatcherUpdatedAt = nil
+	status.TablesUpdatedAt = nil
 	if t, err := time.Parse(time.RFC3339Nano, cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation]); err == nil {
 		at := metav1.NewTime(t)
-		status.DispatcherUpdatedAt = &at
+		status.TablesUpdatedAt = &at
 	}
 
-	// Kamailio reads the mounted list when it starts, and the kubelet may not have caught that file up yet: a pod
-	// that has become ready since the last reconcile gets the reload and its check too, or it could keep a stale
-	// list while the status says every pod holds the current one. (kc.Status holds the last reconcile's members;
+	// Kamailio reads the mounted tables when it starts, and the kubelet may not have caught those files up yet: a pod
+	// that has become ready since the last reconcile gets the reloads and their checks too, or it could keep a stale
+	// table while the status says every pod holds the current one. (kc.Status holds the last reconcile's members;
 	// status.Members is already this one's.)
-	if newlyActive(kc.Status.Members, pods) {
-		status.DispatcherReloadedHash = ""
+	reset := newlyActive(kc.Status.Members, pods)
+	byName := map[string]sipv1alpha1.KamailioTable{}
+	for _, t := range kc.Status.Tables {
+		byName[t.Name] = t
 	}
-	defer func() {
-		recordPendingReload(fleet, notifier != nil && status.DispatcherReloadedHash != status.DispatcherHash)
-	}()
-	if notifier == nil || status.DispatcherReloadedHash == status.DispatcherHash {
+	status.Tables = make([]sipv1alpha1.KamailioTable, len(tables))
+	pending := false
+	for i, t := range tables {
+		status.Tables[i] = sipv1alpha1.KamailioTable{Name: t.name, Hash: contentHash(t.content)}
+		if !reset {
+			status.Tables[i].ReloadedHash = byName[t.name].ReloadedHash
+		}
+		pending = pending || status.Tables[i].ReloadedHash != status.Tables[i].Hash
+	}
+	recordPendingReload(fleet, notifier != nil && pending)
+	if notifier == nil || !pending {
 		return 0, nil
 	}
-	var uris []string
-	for _, id := range slices.Sorted(maps.Keys(want)) {
-		uris = append(uris, want[id]...)
-	}
-	// Best effort: the reload below covers these too, only later.
-	if err := notifier.Admit(ctx, dispatcherHosts(uris)); err != nil {
-		log.Error(err, "could not admit the fleets' addresses to Kamailio ahead of the reload")
+	if status.Tables[0].ReloadedHash != status.Tables[0].Hash {
+		var uris []string
+		for _, id := range slices.Sorted(maps.Keys(want)) {
+			uris = append(uris, want[id]...)
+		}
+		// Best effort: the reload below covers these too, only later.
+		if err := notifier.Admit(ctx, dispatcherHosts(uris)); err != nil {
+			log.Error(err, "could not admit the fleets' addresses to Kamailio ahead of the reload")
+		}
 	}
 	delay := time.Duration(cfg.reloadDelaySecs) * time.Second
-	if status.DispatcherUpdatedAt != nil {
-		if wait := delay - r.now().Sub(status.DispatcherUpdatedAt.Time); wait > 0 {
+	if status.TablesUpdatedAt != nil {
+		if wait := delay - r.now().Sub(status.TablesUpdatedAt.Time); wait > 0 {
 			return wait, nil
 		}
 	}
-	err := notifier.Reload(ctx, want)
-	recordReload(fleet, err)
-	if err != nil {
-		if onlyListNotLoaded(err) {
-			log.Info("a Kamailio pod has not loaded the new dispatcher list yet; will reload again", "detail", err.Error())
-			return 10 * time.Second, nil
-		}
-		log.Error(err, "could not reload the Kamailio dispatcher list; will retry")
-		return 30 * time.Second, nil
+	return reloadTables(ctx, fleet, tables, status, notifier), nil
+}
+
+// writeTables writes the fleet's tables to its ConfigMap when one changed, and takes destinations that left the
+// dispatcher list out of every Kamailio pod at once. It returns the ConfigMap as it now is.
+func (r *KamailioClusterReconciler) writeTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, sets []dispatchSet, want map[int32][]string, data map[string]string, notifier DispatcherNotifier) (*corev1.ConfigMap, error) {
+	log := logf.FromContext(ctx)
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kamailioDispatcherName(kc), Namespace: kc.Namespace}}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(cm), cm); err != nil && !apierrors.IsNotFound(err) {
+		return nil, err
 	}
-	status.DispatcherReloadedHash = status.DispatcherHash
-	return 0, nil
+	previous := cm.Data[dispatcherListKey]
+
+	// As for a FreeswitchCluster, the ConfigMap records what changed when; the status only mirrors it.
+	if !maps.Equal(cm.Data, data) || cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation] == "" {
+		changedAt := r.now().UTC().Format(time.RFC3339Nano)
+		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
+			if cm.Labels == nil {
+				cm.Labels = map[string]string{}
+			}
+			maps.Copy(cm.Labels, kamailioLabels(kc))
+			if cm.Annotations == nil {
+				cm.Annotations = map[string]string{}
+			}
+			cm.Annotations[sipv1alpha1.DispatcherHashAnnotation] = contentHash(data[dispatcherListKey])
+			cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation] = changedAt
+			cm.Data = data
+			return controllerutil.SetControllerReference(kc, cm, r.Scheme)
+		})
+		if err != nil {
+			return nil, err
+		}
+		log.Info("Kamailio tables updated", "sets", len(sets), "sources", strings.Count(data[addressTableKey], "\n")-1)
+		if previous != data[dispatcherListKey] {
+			dispatcherListUpdates.WithLabelValues(fleet.labels()...).Inc()
+		}
+		if notifier != nil {
+			for _, s := range sets {
+				for _, uri := range removedURIs(parseDispatcherURIs(previous, s.setID), want[s.setID]) {
+					err := notifier.SetInactive(ctx, s.setID, uri)
+					recordSetInactive(fleet, err)
+					if err != nil {
+						// Kamailio's probing and the paused node's 503s still protect calls; keep going.
+						log.Error(err, "could not mark destination inactive", "set", s.setID, "uri", uri)
+					}
+				}
+			}
+		}
+	}
+	return cm, nil
+}
+
+// reloadTables has every pod reload each table whose reloaded hash is behind, recording those that did, and returns
+// how long to wait before retrying the rest, or zero.
+func reloadTables(ctx context.Context, fleet fleetRef, tables []kamailioTable, status *sipv1alpha1.KamailioClusterStatus, notifier DispatcherNotifier) time.Duration {
+	log := logf.FromContext(ctx)
+	var again time.Duration
+	for i, t := range tables {
+		st := &status.Tables[i]
+		if st.ReloadedHash == st.Hash {
+			continue
+		}
+		err := t.reload(ctx, notifier)
+		recordReload(fleet, err)
+		switch {
+		case err == nil:
+			st.ReloadedHash = st.Hash
+		case onlyListNotLoaded(err):
+			log.Info("a Kamailio pod has not loaded a new table yet; will reload again", "table", t.name, "detail", err.Error())
+			again = minPositive(again, 10*time.Second)
+		default:
+			log.Error(err, "could not reload a Kamailio table; will retry", "table", t.name)
+			again = minPositive(again, 30*time.Second)
+		}
+	}
+	recordPendingReload(fleet, slices.ContainsFunc(status.Tables, func(t sipv1alpha1.KamailioTable) bool { return t.ReloadedHash != t.Hash }))
+	return again
 }
 
 // newlyActive reports whether a pod is active now that wasn't in the members the status last recorded.
@@ -745,7 +804,7 @@ func newlyActive(before []sipv1alpha1.KamailioMember, pods []corev1.Pod) bool {
 }
 
 // podNotifier makes each JSON-RPC call on every ready Kamailio pod, at its own address, with the token. A pod
-// that isn't ready yet is left out; syncDispatcher reloads it once it is.
+// that isn't ready yet is left out; syncTables reloads it once it is.
 func (r *KamailioClusterReconciler) podNotifier(kc *sipv1alpha1.KamailioCluster, cfg kamailioSettings, token string, pods []corev1.Pod) DispatcherNotifier {
 	if r.NewNotifier == nil {
 		return nil
@@ -851,6 +910,7 @@ func (r *KamailioClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Secret{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
 		Watches(&sipv1alpha1.FreeswitchCluster{}, fleetToProxies).
+		Watches(&sipv1alpha1.Peer{}, handler.EnqueueRequestsFromMapFunc(peerToParents)).
 		Watches(&corev1.ConfigMap{}, fleetListToProxies).
 		Watches(&corev1.Pod{}, podToProxy).
 		Watches(&corev1.Node{}, nodeToProxies).

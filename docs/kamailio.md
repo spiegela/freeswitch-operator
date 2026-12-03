@@ -59,10 +59,11 @@ first.
 
 ## What it refuses
 
-- **Untrusted sources,** with `spec.trustedPeers` set (each a named list of CIDRs). Only those sources and the
-  fleet's own FreeSWITCH nodes get any answer. A request from anywhere else, in a dialog or not, is dropped before
-  Kamailio answers anything, so a scanner learns nothing and a forged route set can't make Kamailio relay for a
-  stranger. Empty trusts every source. The fleet's nodes are the dispatcher list's, which Kamailio reloads only
+- **Sources no peer claims,** once the fleet has a [Peer](peers.md#recognising-a-peer) (or a deprecated
+  `spec.trustedPeers` entry). Only the Peers' sources and the fleet's own FreeSWITCH nodes get any answer. A request
+  from anywhere else, in a dialog or not, is dropped before Kamailio answers anything, so a scanner learns nothing and
+  a forged route set can't make Kamailio relay for a stranger. With no Peers every source is taken. A peer's request
+  loses any `X-Edge-*` header it carries, and a new call gains `X-Edge-Peer: <the Peer's name>`. The fleet's nodes are the dispatcher list's, which Kamailio reloads only
   `reloadDelaySeconds` after the operator writes it (the kubelet's time to update the mounted file): so the operator
   also admits each listed node's address at once, over JSON-RPC (`htable.seti admitted`, entries kept 15 minutes),
   and a FreeSWITCH that has just moved to a new node, with calls, isn't dropped meanwhile. A fleet with
@@ -70,8 +71,8 @@ first.
   operator admits each starting pod's address too, from the moment the pod is placed on a node
   ([call tracking](call-tracking.md)). It guards signaling only: carriers send media straight to FreeSWITCH, often
   from other addresses (Twilio signals from `/30`s per edge and sends media from `168.86.128.0/18`), so the firewall
-  in front of the FreeSWITCH nodes' RTP range must admit those. The list is in the rendered config, so changing it
-  rolls the fleet.
+  in front of the FreeSWITCH nodes' RTP range must admit those. The sources are a table (below), so changing them
+  reaches the pods live.
 - **Headers FreeSWITCH would silently discard:** a From or To with a display name outside quotes holding anything
   but token characters (a comma, `@`, UTF-8), or a bare URI with a comma or question mark, gets `400`.
 - **Unsupported extensions:** a request that requires one gets `420`.
@@ -80,30 +81,51 @@ It also inserts `Max-Forwards: 70` when missing and takes messages up to 64 KB o
 defaults stop at 32 KB). Every refusal and silent drop is counted and logged ([metrics](metrics.md)).
 
 `make check-kamailio-cfg` runs `kamailio -c` on rendered cases in the pinned image, in the lint workflow.
-`make check-kamailio-trust` checks that a trusted source gets an answer and an untrusted one gets none.
+`make check-kamailio-trust` runs Kamailio on the address tables the operator renders: with no Peers a source gets an
+answer, with Peers elsewhere it gets none, and after a row for it and a reload (no restart) it gets one again.
 `make check-kamailio-name` checks that, with a bind address, FreeSWITCH gets the address's name in Record-Route,
 that Kamailio, and another pod that takes the address over, take requests routed to that name as their own, and that
 the pod's name stays its own (in the lint workflow too).
 
-## Membership is live
+## Membership and peers are live
 
-Each `FreeswitchCluster` publishes its own dispatcher list. The `KamailioCluster` combines its fleets' lists into
-`<name>-kamailio-dispatcher`, which its pods mount as a directory, with every destination flagged for probing
-(Kamailio's probes take a dead node out on their own). A Kamailio pod knows a request as one of the fleet's by its
-source address alone: a node's requests over TCP come from any port.
+Kamailio's data is a set of `db_text` tables in one directory per fleet: the operator's ConfigMap
+`<name>-kamailio-dispatcher` (the dispatcher list, the `permissions` address table and `db_text`'s `version` table)
+and the Secret `<name>-kamailio-credentials` (credential tables, for later peer features), projected together and
+mounted as a directory. The modules that read them load whether or not anything is in them, so a change to the data
+never changes the config.
 
-When a destination leaves, the operator marks it inactive on every ready Kamailio pod at once, by pod address. Once
-`reloadDelaySeconds` have passed, it has each pod reload, reads each pod's list back, and reloads again every 10 s
-until every pod holds the combined list (`status.dispatcherReloadedHash`). Each reload keeps out of rotation the
-destinations a pod held inactive before it (failed probes, or a drain); Kamailio's own reload would put them back. A
-fleet that is missing, has no `spec.dispatcher`, or reuses another's `setID` is left out and named in the
-`SetConflict` condition.
+- **The dispatcher list.** Each `FreeswitchCluster` publishes its own; the `KamailioCluster` combines its fleets'
+  lists, with every destination flagged for probing (Kamailio's probes take a dead node out on their own). A Kamailio
+  pod knows a request as one of the fleet's by its source address alone: a node's requests over TCP come from any
+  port. A fleet that is missing, has no `spec.dispatcher`, or reuses another's `setID` is left out and named in the
+  `SetConflict` condition.
+- **The address table** maps each source a [Peer](peers.md#recognising-a-peer) (or a `spec.trustedPeers` entry)
+  claims to its tag, the Peer's name. With none, it holds every address, untagged (two `/1`s per family: the
+  `permissions` module stores a `/0` as a single address).
+
+The loop is the same for every table, each with its own hash pair in `status.tables`. When a dispatcher destination
+leaves, the operator marks it inactive on every ready Kamailio pod at once, by pod address. Once `reloadDelaySeconds`
+have passed since a table changed (`status.tablesUpdatedAt`), it has each pod reload that table (`dispatcher.reload`,
+`permissions.addressReload`), reads it back (`dispatcher.list`; `permissions.addressDump` and `subnetDump`), and
+reloads again every 10 s until every pod holds it (`reloadedHash` equal to `hash`). Only a table that changed is
+reloaded. Each dispatcher reload keeps out of rotation the destinations a pod held inactive before it (failed probes,
+or a drain); Kamailio's own reload would put them back.
+
+`db_text` needs `db_mode` 1, or a reload reads its cached copy of the file; the `permissions` module needs
+`load_backends` 1 (the address table only). One renderer writes every table: an empty field is NULL, `:` and `\`
+are escaped (an IPv6 address needs it), and every row ends in a newline, since `db_text` silently drops a last row
+without one. A table Kamailio can't load stops it starting, so the renderer is tested against the pinned image
+(`make check-kamailio-cfg`, `make check-kamailio-trust`).
 
 ## What restarts
 
-Membership reloads live. Everything in the rendered config and the pod template restarts: listening ports, loaded
-modules and their parameters, the routing script, the order of `spec.dispatch` (the sets are in the routing),
-`spec.trustedPeers` and `spec.capture`. A change to one of those makes a new config snapshot and a new template, and the fleet rolls
+Membership and peers reload live, `spec.trustedPeers` among them. Everything in the rendered config and the pod
+template restarts: listening ports, loaded modules and their parameters, the routing script, the order of
+`spec.dispatch` (the sets are in the routing) and `spec.capture`. Upgrading to the release with Peers rolls the fleet
+once (the `permissions` module in place of the `ipops` check, and the tables directory a projected volume); a fleet
+with `spec.trustedPeers` takes the same sources after it as before, and gets a `Deprecated` condition until each
+entry is a Peer. A change to one of those makes a new config snapshot and a new template, and the fleet rolls
 one pod at a time. That is cheap, because a Kamailio drain is short.
 
 ## JSON-RPC is authenticated
@@ -165,7 +187,7 @@ one of its own in place of `SIPUnreachable`:
 | `RPCUnreachable` | `rpcProbe.failureThreshold` HTTP requests in a row to the pod's JSON-RPC port, one every `periodSeconds`, get no answer within `timeoutSeconds` (by default 3, 2 s and 2 s, as FreeSWITCH's `sipProbe`) |
 
 Any HTTP answer counts: without the pod's token Kamailio answers `401`, which shows it running and reachable. A SIP
-probe wouldn't do here, since with `spec.trustedPeers` Kamailio drops the operator's requests unanswered. Only pods
+probe wouldn't do here, since once the fleet has Peers Kamailio drops the operator's requests unanswered. Only pods
 that have been ready are probed, so a standby waiting for an address is Healthy, not Suspect.
 
 ```yaml

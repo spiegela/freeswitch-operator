@@ -90,7 +90,7 @@ A password protects it, and the fleet won't be accepted without one.
 ### Only Kamailio reaches the SIP port
 
 FreeSWITCH listens on the node's address, so anything in the VPC or the cluster could send it an INVITE and skip
-Kamailio's checks: its trusted peers, its refusals and its counters. The operator tells each pod where Kamailio sends
+Kamailio's checks: its peers, its refusals and its counters. The operator tells each pod where Kamailio sends
 from, so the configuration can refuse everything else.
 
 - **The list** is every InternalIP of each node that a `KamailioCluster` dispatching to the fleet may run on (its

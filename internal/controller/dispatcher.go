@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -203,14 +204,18 @@ type DispatcherNotifier interface {
 	// kamailioAdmittedTable), ahead of the reload that puts them in the dispatcher list Kamailio checks: a node a
 	// pod has just moved to, with calls, would otherwise have its in-dialog requests dropped until then.
 	Admit(ctx context.Context, addrs []string) error
+	// ReloadAddresses makes Kamailio re-read its permissions address table (permissions.addressReload), then checks
+	// it holds exactly want, as addressRow gives each source. If it doesn't, the error wraps errListNotLoaded, as for
+	// Reload.
+	ReloadAddresses(ctx context.Context, want []string) error
 }
 
 // kamailioAdmittedTable is the htable of addresses the operator has admitted (Admit); entries expire on their own,
 // once the dispatcher list has long covered them.
 const kamailioAdmittedTable = "admitted"
 
-// errListNotLoaded means Kamailio reloaded but still holds another list than the one the operator wrote.
-var errListNotLoaded = errors.New("kamailio has not loaded the current dispatcher list")
+// errListNotLoaded means Kamailio reloaded but still holds another table than the one the operator wrote.
+var errListNotLoaded = errors.New("kamailio has not loaded the current table")
 
 // NotifierFactory builds a notifier for a Kamailio JSON-RPC URL. A non-empty token is sent as a bearer token.
 type NotifierFactory func(url, token string) DispatcherNotifier
@@ -296,6 +301,62 @@ func (n *jsonrpcNotifier) Reload(ctx context.Context, want map[int32][]string) e
 		}
 	}
 	return nil
+}
+
+func (n *jsonrpcNotifier) ReloadAddresses(ctx context.Context, want []string) error {
+	if err := n.call(ctx, "permissions.addressReload", nil, nil); err != nil {
+		// Within its reload delta of the last reload, Kamailio refuses another, as the dispatcher does; that reload
+		// read the file too, and what it loaded decides.
+		var rpcErr *rpcError
+		if !errors.As(err, &rpcErr) || !strings.Contains(strings.ToLower(rpcErr.Message), "ongoing reload") {
+			return err
+		}
+	}
+	have, err := n.addresses(ctx)
+	if err != nil {
+		return err
+	}
+	if !sameURIs(have, want) {
+		return fmt.Errorf("%w: permissions holds %v, want %v", errListNotLoaded, have, want)
+	}
+	return nil
+}
+
+// addresses lists the sources Kamailio's permissions module holds, as addressRow gives them: single addresses
+// (permissions.addressDump, which shows no mask and a missing tag as "NULL") and subnets (permissions.subnetDump).
+func (n *jsonrpcNotifier) addresses(ctx context.Context) ([]string, error) {
+	type entry struct {
+		Item struct {
+			IP   string `json:"ip"`
+			Mask int    `json:"mask"`
+			Tag  string `json:"tag"`
+		} `json:"item"`
+	}
+	var out []string
+	for _, method := range []string{"permissions.addressDump", "permissions.subnetDump"} {
+		var res []entry
+		if err := n.call(ctx, method, nil, &res); err != nil {
+			// What Kamailio answers for a table with no rows.
+			if re := (*rpcError)(nil); errors.As(err, &re) && strings.Contains(strings.ToLower(re.Message), "empty") {
+				continue
+			}
+			return nil, err
+		}
+		for _, e := range res {
+			bits, tag := e.Item.Mask, e.Item.Tag
+			if method == "permissions.addressDump" {
+				bits = 128
+				if a, err := netip.ParseAddr(e.Item.IP); err == nil && a.Is4() {
+					bits = 32
+				}
+				if tag == "NULL" {
+					tag = ""
+				}
+			}
+			out = append(out, addressRow(e.Item.IP, bits, tag))
+		}
+	}
+	return out, nil
 }
 
 // dispatcherTarget is one destination as dispatcher.list shows it.

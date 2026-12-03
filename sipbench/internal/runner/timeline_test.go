@@ -18,12 +18,17 @@ import (
 
 // fakeFleet is a fleet whose status the test scripts. Evicting a pod marks it Draining.
 type fakeFleet struct {
-	mu       sync.Mutex
-	status   fleet.Status
-	cordoned map[string]bool
-	evicted  []string
-	rolls    []string
-	cms      map[string]map[string]string
+	mu sync.Mutex
+	// peers are the Peers that exist, by name; proxyPods is what ProxyPods answers, and restartOnPeers, when set,
+	// changes it the moment a Peer is applied, as a Kamailio that restarted for it would.
+	peers          map[string][]string
+	proxyPods      map[string]string
+	restartOnPeers bool
+	status         fleet.Status
+	cordoned       map[string]bool
+	evicted        []string
+	rolls          []string
+	cms            map[string]map[string]string
 	// next, when set, replaces status on each read, letting a test move the fleet along.
 	next  func(n int, s fleet.Status) fleet.Status
 	reads int
@@ -290,6 +295,48 @@ func (f *fakeFleet) Container(_ context.Context, pod, _ string) (fleet.Container
 }
 
 func (f *fakeFleet) RecoversCalls(context.Context) (bool, error) { return true, nil }
+
+func (f *fakeFleet) ApplyPeer(_ context.Context, name string, sources []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.peers == nil {
+		f.peers = map[string][]string{}
+	}
+	f.peers[name] = sources
+	if f.restartOnPeers {
+		f.proxyPods = map[string]string{"proxy-kamailio-0": "restarted"}
+	}
+	return nil
+}
+
+func (f *fakeFleet) DeletePeer(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.peers, name)
+	return nil
+}
+
+func (f *fakeFleet) PeersLoaded(_ context.Context, present, absent []string) (bool, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range present {
+		if _, ok := f.peers[p]; !ok {
+			return false, "no " + p, nil
+		}
+	}
+	for _, p := range absent {
+		if _, ok := f.peers[p]; ok {
+			return false, "still " + p, nil
+		}
+	}
+	return true, "", nil
+}
+
+func (f *fakeFleet) ProxyPods(context.Context) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.proxyPods), nil
+}
 
 // readRecoveredCmd is how the runner reads what a pod's recovery on start wrote.
 const readRecoveredCmd = "/bin/sh -c cat " + recoveredFile + " 2>/dev/null || true"

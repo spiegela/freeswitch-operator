@@ -6,22 +6,39 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	sipv1alpha1 "github.com/spiegela/freeswitch-operator/api/v1alpha1"
 )
 
 // kamailioConfigCases are rendered by TestKamailioConfigRenders and, with KAMAILIO_CFG_OUT set, written out (with
 // the pod scripts, under scripts/) for make check-kamailio-cfg to run through kamailio -c in the pinned image.
 var kamailioConfigCases = map[string]kamailioConfigData{
-	"two-sets": {Name: "edge", SIPPort: 5060, RPCPort: 5070, MetricsPort: 5071, DispatcherList: kamailioDispatcher, Sets: []int32{2, 1}},
-	"one-set":  {Name: "edge", SIPPort: 5080, RPCPort: 5071, MetricsPort: 5072, DispatcherList: kamailioDispatcher, Sets: []int32{1}},
-	"no-sets":  {Name: "edge", SIPPort: 5060, RPCPort: 5070, MetricsPort: 5071, DispatcherList: kamailioDispatcher},
-	"trusted-peers": {Name: "edge", SIPPort: 5060, RPCPort: 5070, MetricsPort: 5071, DispatcherList: kamailioDispatcher,
-		Sets: []int32{1}, TrustedPeers: kamailioTrustedPeers([]sipv1alpha1.TrustedPeer{
-			{Name: "carrier", Addresses: []string{"198.51.100.0/30", "203.0.113.8/29"}},
-			{Name: "bench", Addresses: []string{"10.244.0.0/16", "2001:db8::/32"}},
-		})},
-	"capture": {Name: "edge", SIPPort: 5060, RPCPort: 5070, MetricsPort: 5071, DispatcherList: kamailioDispatcher,
+	"two-sets": {Name: "edge", SIPPort: 5060, RPCPort: 5070, MetricsPort: 5071, DispatcherList: kamailioDispatcher, TablesDir: cfgTablesDir, Sets: []int32{2, 1}},
+	"one-set":  {Name: "edge", SIPPort: 5080, RPCPort: 5071, MetricsPort: 5072, DispatcherList: kamailioDispatcher, TablesDir: cfgTablesDir, Sets: []int32{1}},
+	"no-sets":  {Name: "edge", SIPPort: 5060, RPCPort: 5070, MetricsPort: 5071, DispatcherList: kamailioDispatcher, TablesDir: cfgTablesDir},
+	"capture": {Name: "edge", SIPPort: 5060, RPCPort: 5070, MetricsPort: 5071, DispatcherList: kamailioDispatcher, TablesDir: cfgTablesDir,
 		Sets: []int32{1}, Capture: &sipv1alpha1.SIPCaptureSpec{Address: "call-tracer.monitoring.svc.cluster.local:9060", CaptureID: 7}},
+}
+
+// cfgTablesDir is where make check-kamailio-cfg mounts the tables TestKamailioConfigRenders writes: Kamailio loads
+// the permissions address table as it starts, so the configs are checked against the operator's own rendering.
+const cfgTablesDir = "/cfg/tables"
+
+// writeTables writes the tables a fleet with these claims gets into dir: the version table, the address table
+// and an empty dispatcher list.
+func writeTables(t *testing.T, dir string, claims []sourceClaim) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	address, _ := addressTable(claims)
+	list, _ := combineDispatcherLists(nil)
+	for name, body := range map[string]string{addressTableKey: address, versionTableKey: versionTable(), dispatcherListKey: list} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestKamailioConfigRenders(t *testing.T) {
@@ -36,6 +53,13 @@ func TestKamailioConfigRenders(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+	if out != "" {
+		// tables: two peers on documentation ranges (and IPv6); tables-open: no peers, every source taken.
+		claims, _ := peerClaims([]sipv1alpha1.TrustedPeer{{Name: "carrier", Addresses: []string{"198.51.100.0/30", "203.0.113.8/29"}}},
+			[]sipv1alpha1.Peer{{ObjectMeta: metav1.ObjectMeta{Name: "bench"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"192.0.2.1/32", "2001:db8::/32", "2001:db8:1::1/128"}}}})
+		writeTables(t, filepath.Join(out, "tables"), claims)
+		writeTables(t, filepath.Join(out, "tables-open"), nil)
 	}
 	for name, d := range kamailioConfigCases {
 		cfg, err := renderKamailioConfig(d)
@@ -93,36 +117,38 @@ func TestKamailioConfigRouting(t *testing.T) {
 	}
 }
 
-func TestKamailioConfigTrustedPeers(t *testing.T) {
-	cfg, err := renderKamailioConfig(kamailioConfigCases["trusted-peers"])
+func TestKamailioConfigPeers(t *testing.T) {
+	cfg, err := renderKamailioConfig(kamailioConfigCases["one-set"])
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`loadmodule "ipops.so"`,
-		"# Trusted peers: carrier bench",
-		`if (!ds_is_from_list("-1", "3") && $sht(admitted=>$si) == $null && !route(TRUSTED_PEER)) {`,
+		`loadmodule "db_text.so"`,
+		`loadmodule "permissions.so"`,
+		`modparam("db_text", "db_mode", 1)`, // or a reload reads db_text's cached copy
+		`modparam("permissions", "load_backends", 1)`,
+		`#!define TABLES_URL "text:///cfg/tables"`,
+		`if (!ds_is_from_list("-1", "3") && $sht(admitted=>$si) == $null) {`,
+		`if (!allow_source_address("1")) {`,
 		`prom_counter_inc("rejected_requests_total", "1", "untrusted_source");`,
-		`if (is_in_subnet("$si", "198.51.100.0/30,203.0.113.8/29")) {`,
-		`if (is_in_subnet("$si", "10.244.0.0/16,2001:db8::/32")) {`,
+		`remove_hf_re("^X-Edge-");`,
+		`append_hf("X-Edge-Peer: $avp(peer)\r\n");`,
 	} {
 		if !strings.Contains(cfg, want) {
 			t.Errorf("rendered config lacks %q", want)
 		}
 	}
-	// The check comes first: an untrusted source gets no answer at all, not even 483 or 416.
-	if strings.Index(cfg, "route(TRUSTED_PEER)") > strings.Index(cfg, "mf_process_maxfwd_header") {
-		t.Error("the trust check must come before anything that answers")
+	// The check comes first: an unknown source gets no answer at all, not even 483 or 416.
+	if strings.Index(cfg, "allow_source_address") > strings.Index(cfg, "mf_process_maxfwd_header") {
+		t.Error("the source check must come before anything that answers")
 	}
-
-	open, err := renderKamailioConfig(kamailioConfigCases["one-set"])
-	if err != nil {
-		t.Fatal(err)
+	// The tag is stamped after any forged one is removed, and only on the way to FreeSWITCH.
+	if strings.Index(cfg, "append_hf(\"X-Edge-Peer") < strings.Index(cfg, "remove_hf_re") ||
+		strings.Index(cfg, "append_hf(\"X-Edge-Peer") > strings.Index(cfg, "ds_select_routes") {
+		t.Error("X-Edge-Peer must be added after X-Edge-* is removed, and before dispatching")
 	}
-	for _, unwanted := range []string{"ipops", "TRUSTED_PEER", "untrusted_source\")"} {
-		if strings.Contains(open, unwanted) {
-			t.Errorf("with no trusted peers the config has %q", unwanted)
-		}
+	if strings.Contains(cfg, "ipops") {
+		t.Error("sources come from the address table, not the config")
 	}
 }
 

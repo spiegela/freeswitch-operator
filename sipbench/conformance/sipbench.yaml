@@ -406,6 +406,28 @@ cases:
     status: covered
     scenarios: [registrar-mock-all, registrar-mock-latest, registrar-mock-single]
 
+  - id: sb-peer-by-source
+    ref: peer-by-source
+    title: A peer is recognised by its source, and FreeSWITCH told which peer it is
+    area: security
+    component: proxy
+    expect: >
+      A call from an address a Peer claims reaches the backend with X-Edge-Peer naming the Peer; an X-Edge-Peer or
+      other X-Edge-* header the peer sent itself does not. Adding and removing the fleet's first Peer reach every
+      Kamailio live: no restart, no roll.
+    status: covered
+    scenarios: [peer-by-source]
+
+  - id: sb-peer-unknown-source
+    ref: peer-unknown-source
+    title: A source no peer claims is dropped unanswered, and taken again once the Peer that excluded it goes
+    area: security
+    component: proxy
+    expect: >
+      With a Peer elsewhere, an INVITE from an unclaimed source gets no answer and never reaches FreeSWITCH; after the
+      Peer is removed (live, no restart), a call from the same source connects, untagged.
+    status: covered
+    scenarios: [peer-unknown-source]
   - id: sb-teamup-registrar-mock
     ref: teamup-registrar-mock
     title: The TeamUp-shaped registrar mock challenges every INVITE and refuses a From host that is an IP

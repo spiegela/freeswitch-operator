@@ -13,6 +13,8 @@ net=fso-capture-test
 docker network rm "$net" >/dev/null 2>&1 || true
 docker network create --subnet 172.31.0.0/24 "$net" >/dev/null
 touch "$work/dispatcher.list"
+# The config reads its db_text tables from /cfg/tables: the no-peers set, so the client is answered.
+cp -r "$CFG_DIR/tables-open" "$work/tables"
 sed 's|sip:call-tracer.monitoring.svc.cluster.local:9060|sip:172.31.0.30:9060|' "$CFG_DIR/capture.cfg" > "$work/capture.cfg"
 msg='OPTIONS sip:172.31.0.10 SIP/2.0\r\nVia: SIP/2.0/UDP 172.31.0.20:5099;branch=z9hG4bK-capture-1\r\nFrom: <sip:t@172.31.0.20>;tag=1\r\nTo: <sip:172.31.0.10>\r\nCall-ID: capture-1\r\nCSeq: 1 OPTIONS\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n'
 docker run -d --rm --name fso-hep --network "$net" --ip 172.31.0.30 -v "$work:/out" busybox:1.37 \

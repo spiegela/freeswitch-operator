@@ -191,6 +191,10 @@ func (f *fanoutNotifier) Reload(ctx context.Context, want map[int32][]string) er
 	return f.each(func(n DispatcherNotifier) error { return n.Reload(ctx, want) })
 }
 
+func (f *fanoutNotifier) ReloadAddresses(ctx context.Context, want []string) error {
+	return f.each(func(n DispatcherNotifier) error { return n.ReloadAddresses(ctx, want) })
+}
+
 func (f *fanoutNotifier) each(call func(DispatcherNotifier) error) error {
 	var errs []error
 	for i, n := range f.notifiers {

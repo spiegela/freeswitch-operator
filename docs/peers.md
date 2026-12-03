@@ -1,9 +1,42 @@
-# Peers (planned)
+# Peers
 
-Apart from [what a peer allow-lists](#what-a-peer-allow-lists), none of this is built yet; it is the design for the
-peer features on the [roadmap](../README.md#roadmap). Today the Kamailio fleet treats every trusted source the same
-([Kamailio](kamailio.md)). The resources users write for this, and the loop behind them, are in
+Built: [what a peer allow-lists](#what-a-peer-allow-lists) and [recognising a peer](#recognising-a-peer) by its
+source addresses. The rest is the design for the peer features on the [roadmap](../README.md#roadmap), each marked
+planned where it appears. The resources users write for this, and the loop behind them, are in
 [the edge's user API](edge-api.md).
+
+## Recognising a peer
+
+A `Peer` names who the edge talks to and where its signaling comes from:
+
+```yaml
+apiVersion: sip.instruments.com/v1alpha1
+kind: Peer
+metadata:
+  name: carrier-a                 # the tag: X-Edge-Peer, and the permissions table's tag
+spec:
+  parentRefs: [{name: edge}]      # KamailioClusters in this namespace
+  sources: [203.0.113.0/28]       # CIDRs
+```
+
+- **The name is the tag.** Kamailio removes any `X-Edge-*` header a peer sends, so a peer can't forge one, and adds
+  `X-Edge-Peer: carrier-a` to each new call it sends to FreeSWITCH. FreeSWITCH's dialplan reads it.
+- **Only claimed sources get an answer,** once a fleet has a Peer: a request from any other address is dropped
+  unanswered, as `spec.trustedPeers` dropped one ([what Kamailio refuses](kamailio.md#what-it-refuses)). A fleet
+  with no Peers takes every source, untagged.
+- **It's data.** The sources are rows of the `permissions` address table, which the operator writes and Kamailio
+  reloads over JSON-RPC ([the table loop](kamailio.md#membership-and-peers-are-live)). Adding, changing or removing a
+  Peer, the first included, never restarts or rolls the fleet; sipbench's `peer-by-source` and `peer-unknown-source`
+  check both, on kind.
+- **Overlaps are refused.** Two Peers that claim overlapping sources can't be told apart yet, so the newer one is
+  left out: its `status.parents` entry for the fleet says `Accepted: False`, reason `Conflicted`, naming the source
+  and the older Peer, which keeps working. A `spec.trustedPeers` entry counts as older than any Peer.
+- **`spec.trustedPeers` is deprecated.** Each entry renders into the same table, its name as the tag, so a cluster
+  that has it upgrades with no change in who it takes; the `KamailioCluster` gets a `Deprecated` condition. Move
+  each entry to a Peer of the same name, then remove it: both steps are live.
+
+Next, in #46: a source by DNS name (the operator resolves it, re-resolves at its TTL, and shows the addresses in
+status), and Peers that share sources, told apart by a header or the called number.
 
 ## What a peer allow-lists
 
@@ -39,7 +72,7 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
 
 | Peer needs | Kamailio |
 | --- | --- |
-| Recognise the peer by its source address | `permissions` address table: address to peer tag |
+| Recognise the peer by its source address (built) | `permissions` address table: address to peer tag |
 | Several signaling addresses for one peer, each with its own health checks (some peers want none) | A dispatcher set per peer; the operator marks which destinations to probe (below) |
 | Its own hosts (From, Request-URI, To) and number format each way; names passed as they are | Per-peer rewrite rules (`dialplan` module) |
 | Recognised among tenants of a shared platform (by a header, the called number, or its login) | `permissions` plus a per-peer check |
@@ -49,9 +82,9 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
 | Reached on the inside network (a VPN), with no NAT | [Inside network](#peers-on-the-inside-network) |
 | Inbound calls only after registering | [Outbound registrations](#outbound-registrations) |
 
-- **Everything reloads live.** Peer data lives in `db_text` tables the operator renders: `permissions` addresses,
-  `dialplan` rules, `uac` registrations, and an `htable` for per-peer flags and digest credentials. Each reloads
-  over JSON-RPC, so none of it restarts the fleet. `spec.trustedPeers` moves into the `permissions` table too.
+- **Everything reloads live.** Peer data lives in `db_text` tables the operator renders: `permissions` addresses
+  (built), `dialplan` rules, `uac` registrations, and an `htable` for per-peer flags and digest credentials. Each
+  reloads over JSON-RPC, so none of it restarts the fleet.
   `uac_auth()` reads credentials from AVPs filled from that htable, with no static `credential` parameter. The #44
   spike checked all of this against sipbench's peer mock, and found what the build has to get right
   ([below](#what-the-44-spike-settled)).
@@ -62,13 +95,13 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
   Sets the operator creates (a peer's, or a fleet's inside set) take IDs from 100 up, recorded in the owning
   resource's status.
 - **What FreeSWITCH needs to know travels in headers.** Kamailio removes any `X-Edge-*` header a peer sent, so a
-  peer can't forge one. It then adds the peer's tag (`X-Edge-Peer`) and the flags FreeSWITCH acts on, such as
+  peer can't forge one. It then adds the peer's tag (`X-Edge-Peer`, built) and the flags FreeSWITCH acts on, such as
   `X-Edge-Refer: edge|pass`. FreeSWITCH's dialplan reads them. With `edge`, it sets `force_transfer_context` and
   places the transfer itself, as sipbench does today. With `pass`, it passes the REFER on to the peer.
 - **FreeSWITCH keeps only its own config:** its profiles and the ACL of who may reach it, reloaded with `reloadxml`
   and `reloadacl` rather than a roll.
 
-## Outbound registrations
+## Outbound registrations (planned)
 
 Some carriers send inbound calls only to an address that has registered for the number, with a username and
 password. The registration names one address (its `Contact`), so it belongs on the proxy, whose address is fixed,
@@ -91,7 +124,7 @@ source address, or challenge each call. So this is built when the first peer nee
     sipbench and a test call against that carrier show it accepts several contacts.
 - A draining Kamailio pod that holds registrations hands them over before it goes.
 
-## Peers on the inside network
+## Peers on the inside network (planned)
 
 Some peers reach the edge over a VPN into the VPC rather than over the internet, with no NAT on either side. For
 them, both fleets have to use the nodes' internal addresses, for signaling and media alike. The public address that

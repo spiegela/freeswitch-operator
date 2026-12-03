@@ -163,10 +163,13 @@ KAMAILIO_CFG_DIR ?= $(LOCALBIN)/kamailio-cfg
 check-kamailio-cfg: ## Render the KamailioCluster config template's test cases and check each with kamailio -c (needs docker)
 	mkdir -p "$(KAMAILIO_CFG_DIR)"
 	KAMAILIO_CFG_OUT="$(KAMAILIO_CFG_DIR)" go test ./internal/controller -run '^TestKamailioConfigRenders$$' -count=1
-	for name in no-sets one-set two-sets trusted-peers capture; do \
+	for name in no-sets one-set two-sets capture; do \
 	  docker run --rm -v "$(KAMAILIO_CFG_DIR):/cfg:ro" $(KAMAILIO_IMAGE) -c -f "/cfg/$$name.cfg" \
 	    -A PUBLIC_ADDR=192.0.2.10 -A PRIVATE_ADDR=127.0.0.1 >/dev/null || exit 1; \
 	  echo "kamailio -c $$name.cfg: ok"; \
+	  docker run --rm -v "$(KAMAILIO_CFG_DIR):/cfg:ro" -v "$(KAMAILIO_CFG_DIR)/tables-open:/cfg/tables:ro" $(KAMAILIO_IMAGE) \
+	    -c -f "/cfg/$$name.cfg" -A PUBLIC_ADDR=192.0.2.10 -A PRIVATE_ADDR=127.0.0.1 >/dev/null || exit 1; \
+	  echo "kamailio -c $$name.cfg with no peers: ok"; \
 	  docker run --rm -v "$(KAMAILIO_CFG_DIR):/cfg:ro" $(KAMAILIO_IMAGE) -c -f "/cfg/$$name.cfg" \
 	    -A PUBLIC_ADDR=192.0.2.10 -A PRIVATE_ADDR=127.0.0.1 -A BIND_ADDR=127.0.0.2 >/dev/null || exit 1; \
 	  echo "kamailio -c $$name.cfg with a bind address: ok"; \
@@ -190,7 +193,7 @@ check-kamailio-name: check-kamailio-cfg ## Run Kamailio with a bind address and 
 	hack/check-kamailio-name.sh "$(KAMAILIO_CFG_DIR)" "$(KAMAILIO_IMAGE)"
 
 .PHONY: check-kamailio-trust
-check-kamailio-trust: check-kamailio-cfg ## Run Kamailio with spec.trustedPeers and check who gets an answer (needs docker)
+check-kamailio-trust: check-kamailio-cfg ## Run Kamailio with a permissions address table and check who gets an answer (needs docker)
 	hack/check-kamailio-trust.sh "$(KAMAILIO_CFG_DIR)" "$(KAMAILIO_IMAGE)"
 
 # The Prometheus image whose promtool checks the alert rules (and which deploy/kind/monitoring runs).

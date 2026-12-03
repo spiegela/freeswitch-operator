@@ -53,6 +53,14 @@ type fakeNotifier struct {
 	token    string             // the bearer token the notifier was built with
 	stale    int                // reloads still to come that find the old file, as before the kubelet syncs it
 	admitted []string           // addresses admitted ahead of a reload, each once
+	sources  []string           // the address rows the last permissions reload asked for
+}
+
+func (f *fakeNotifier) ReloadAddresses(_ context.Context, want []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sources = want
+	return nil
 }
 
 func (f *fakeNotifier) SetInactive(_ context.Context, setID int32, uri string) error {
