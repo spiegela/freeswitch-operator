@@ -170,6 +170,8 @@ type Options struct {
 	Log  *slog.Logger
 	// Challenged is recorded as the call's Challenged.
 	Challenged int
+	// OnRefer carries out a REFER the far end sends (see diago.AnswerOptions); nil refuses every REFER (406).
+	OnRefer func(*diago.DialogClientSession) error
 }
 
 // Handle answers d by running steps, recording everything into store. It returns when the call has ended.
@@ -260,9 +262,9 @@ func Handle( //nolint:gocyclo // one dispatch over every script step; splitting 
 			}
 		case s.Answer != nil:
 			if med != nil {
-				err = d.AnswerEarlyMedia(med, diago.AnswerOptions{})
+				err = d.AnswerEarlyMedia(med, diago.AnswerOptions{OnRefer: opts.OnRefer})
 			} else {
-				med, err = d.Answer(diago.AnswerOptions{})
+				med, err = d.Answer(diago.AnswerOptions{OnRefer: opts.OnRefer})
 			}
 			if err == nil {
 				answered = true

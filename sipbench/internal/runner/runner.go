@@ -129,6 +129,34 @@ func New(cfg Config) *Runner {
 	}
 }
 
+// callerRefer sends a REFER in the caller's call d, to to (a bare user: the runner's transfer target), and records
+// the far end's answer.
+func (r *Runner) callerRefer(ctx context.Context, d *diago.DialogClientSession, to string, cr *CallResult) error {
+	target := to
+	if !strings.HasPrefix(strings.ToLower(target), "sip") {
+		_, tport, err := net.SplitHostPort(r.cfg.TargetListen)
+		if err != nil {
+			return fmt.Errorf("no transfer target to refer to: %w", err)
+		}
+		target = fmt.Sprintf("sip:%s@%s", to, net.JoinHostPort(d.InviteRequest.Contact().Address.Host, tport))
+	}
+	var uri sip.Uri
+	if err := sip.ParseUri(target, &uri); err != nil {
+		return fmt.Errorf("target %q: %w", target, err)
+	}
+	err := d.Refer(ctx, uri)
+	var dr sipgo.ErrDialogResponse
+	switch {
+	case err == nil:
+		cr.ReferStatus = int(sip.StatusAccepted)
+	case errors.As(err, &dr):
+		cr.ReferStatus = dr.Res.StatusCode
+	default:
+		return err
+	}
+	return nil
+}
+
 // newRunID returns 8 random hex digits: unlikely to meet another runner's on the same mock.
 func newRunID() string {
 	b := make([]byte, 4)
@@ -202,6 +230,8 @@ type CallResult struct {
 	BenchCall       string            `json:"benchCall"`
 	Status          int               `json:"status"`
 	ResponseHeaders map[string]string `json:"responseHeaders,omitempty"`
+	// ReferStatus is the response to the REFER the caller sent, if it sent one.
+	ReferStatus int `json:"referStatus,omitempty"`
 	Codec           string            `json:"codec,omitempty"`
 	TonesHeard      []float64         `json:"tonesHeard"`
 	AudioGapsMs     map[string]int    `json:"audioGapsMs,omitempty"`
@@ -519,6 +549,9 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	dg.HandleFunc(refuse)
 
 	recipient := sip.Uri{Scheme: "sip", User: c.To, Host: host, Port: port}
+	if c.Domain != "" {
+		recipient = sip.Uri{Scheme: "sip", User: c.To, Host: c.Domain}
+	}
 	d, err := dg.NewDialog(recipient, diago.NewDialogOptions{Transport: transportUDP})
 	if err != nil {
 		cr.Error = "new dialog: " + err.Error()
@@ -538,11 +571,18 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	for _, k := range names {
 		opts.Headers = append(opts.Headers, sip.NewHeader(k, c.Headers[k]))
 	}
-	from := c.From
+	if c.Domain != "" {
+		// Still sent to At's address: a loose route there, which sipgo sends to ahead of the Request-URI.
+		opts.Headers = append(opts.Headers, sip.NewHeader("Route", fmt.Sprintf("<sip:%s;lr>", net.JoinHostPort(host, portS))))
+	}
+	from, fromHost, _ := strings.Cut(c.From, "@")
 	if from == "" {
 		from = "sipbench"
 	}
-	opts.WithCaller("", from, host)
+	if fromHost == "" {
+		fromHost = host
+	}
+	opts.WithCaller("", from, fromHost)
 
 	var final atomic.Pointer[sip.Response]
 	opts.OnResponse = func(res *sip.Response) error {
@@ -629,8 +669,11 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 			break
 		}
 		if step.Refer != nil {
-			cr.Error = "refer from the caller is not supported yet"
-			break
+			if err := r.callerRefer(stepCtx, d, step.Refer.To, &cr); err != nil {
+				cr.Error = "refer: " + err.Error()
+				break
+			}
+			continue
 		}
 		if err := eng.RunMedia(stepCtx, step, hangup); err != nil {
 			if stopped.Load() {

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/emiago/diago"
+	"github.com/emiago/sipgo"
+	"github.com/emiago/sipgo/sip"
 	"gopkg.in/yaml.v3"
 
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/script"
@@ -139,6 +141,8 @@ type Server struct {
 	// shortcut: a call never retried leaves its count here until /reset; bound it if the mock ever runs for long
 	// under real traffic.
 	challenged map[string]int
+	// requires holds each call's peer rules while it is up, by dialog ID, for the REFERs sent in it.
+	requires map[string]*Require
 
 	// Diago places the calls registrar routes send on to their contacts. Set it before serving.
 	Diago *diago.Diago
@@ -150,7 +154,8 @@ func NewServer(cfg *Config, log *slog.Logger) *Server {
 		log = slog.Default()
 	}
 	return &Server{log: log, initial: cfg.clone(), cfg: cfg.clone(), store: &uas.Store{}, runs: map[string]map[string]Route{},
-		bindings: map[string]map[string][]binding{}, challenged: map[string]int{}}
+		bindings: map[string]map[string][]binding{}, challenged: map[string]int{},
+		requires: map[string]*Require{}}
 }
 
 // Store exposes the call records.
@@ -197,7 +202,7 @@ func (s *Server) HandleCall(d *diago.DialogServerSession) {
 	if !ok {
 		name = ""
 		steps = reject(404, "No such route")
-	} else if code, reason := route.Require.check(d.InviteRequest.Recipient); code != 0 {
+	} else if code, reason := route.Require.refuse(d.InviteRequest); code != 0 {
 		steps = reject(code, reason)
 	} else {
 		refused = false
@@ -232,8 +237,66 @@ func (s *Server) HandleCall(d *diago.DialogServerSession) {
 			}()
 		}
 	}
+	s.mu.Lock()
+	s.requires[d.ID] = route.Require
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.requires, d.ID)
+		s.mu.Unlock()
+	}()
 	hold := time.Duration(cfg.HoldMs) * time.Millisecond
-	uas.Handle(d, name, steps, s.store, uas.Options{DetectHz: cfg.DetectHz, Hold: hold, Log: s.log, Challenged: challenged})
+	uas.Handle(d, name, steps, s.store, uas.Options{DetectHz: cfg.DetectHz, Hold: hold, Log: s.log,
+		Challenged: challenged, OnRefer: s.onRefer(d)})
+}
+
+// onRefer carries out a REFER sent in d, as a peer that takes transfers does: it calls the Refer-To (carrying the
+// call's X-Sipbench-Call, so the runner's target files it under the run) and holds that leg until d ends.
+func (s *Server) onRefer(d *diago.DialogServerSession) func(*diago.DialogClientSession) error {
+	return func(leg *diago.DialogClientSession) error {
+		var hs []sip.Header
+		if h := d.InviteRequest.GetHeader(uas.BenchCallHeader); h != nil {
+			hs = append(hs, sip.NewHeader(uas.BenchCallHeader, h.Value()))
+		}
+		if _, err := leg.Invite(d.Context(), diago.InviteClientOptions{Headers: hs}); err != nil {
+			return err
+		}
+		if err := leg.Ack(d.Context()); err != nil {
+			return err
+		}
+		select {
+		case <-d.Context().Done():
+		case <-leg.Context().Done():
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return uas.HangupClient(ctx, leg)
+	}
+}
+
+// ReferMiddleware refuses a REFER whose Refer-To its call's route doesn't take (Require.ReferTo) before diago
+// accepts it. Pass it to diago.WithServerRequestMiddleware.
+func (s *Server) ReferMiddleware(next sipgo.RequestHandler) sipgo.RequestHandler {
+	return func(req *sip.Request, tx sip.ServerTransaction) {
+		if req.Method == sip.REFER {
+			id, _ := sip.DialogIDFromRequestUAS(req)
+			s.mu.RLock()
+			r := s.requires[id]
+			s.mu.RUnlock()
+			var to sip.Uri
+			ps := sip.NewParams()
+			if h := req.GetHeader("Refer-To"); h != nil {
+				if _, err := sip.ParseAddressValue(h.Value(), &to, &ps); err == nil {
+					if code, reason := r.refuseRefer(to); code != 0 {
+						s.log.Info("REFER refused", "call", id, "referTo", to.String(), "code", code)
+						_ = tx.Respond(sip.NewResponseFromRequest(req, code, reason, nil))
+						return
+					}
+				}
+			}
+		}
+		next(req, tx)
+	}
 }
 
 // Handler is the control API:

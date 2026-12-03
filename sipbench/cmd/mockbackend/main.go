@@ -99,7 +99,9 @@ func run() error {
 			media.CodecAudioUlaw, media.CodecAudioAlaw, media.CodecTelephoneEvent8000,
 		}}),
 		diago.WithLogger(log),
-		diago.WithServerRequestMiddleware(uas.InfoMiddleware(srv.Store(), log)),
+		diago.WithServerRequestMiddleware(func(next sipgo.RequestHandler) sipgo.RequestHandler {
+			return uas.InfoMiddleware(srv.Store(), log)(srv.ReferMiddleware(next))
+		}),
 		diago.WithServer(sipSrv),
 	)
 	srv.Diago = dg
