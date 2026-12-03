@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -137,6 +138,14 @@ func (n recordingNotifier) Reload(context.Context, map[int32][]string) error {
 	return nil
 }
 
+func (n recordingNotifier) ReloadAddresses(context.Context, []string) error {
+	*n.calls = append(*n.calls, n.url+" reload addresses")
+	if n.fail {
+		return errors.New("down")
+	}
+	return nil
+}
+
 func TestOnlyListNotLoaded(t *testing.T) {
 	stale := fmt.Errorf("%w: x", errListNotLoaded)
 	down := errors.New("connection refused")
@@ -231,5 +240,39 @@ func TestJSONRPCNotifierAdmitStopsAtAPodThatDoesNotAnswer(t *testing.T) {
 	calls, hangUp = 0, false
 	if err := n.Admit(context.Background(), addrs); err == nil || calls != len(addrs) {
 		t.Fatalf("an error answer: %d calls (want %d), err %v", calls, len(addrs), err)
+	}
+}
+
+// ReloadAddresses reads back what Kamailio 6.0.8 holds, in the shapes it answers: single addresses from addressDump
+// (no mask, a missing tag as "NULL"), subnets from subnetDump, and "ongoing reload" for a reload within its delta.
+func TestJSONRPCNotifierReloadAddresses(t *testing.T) {
+	reload := `{"jsonrpc":"2.0","result":"Reload OK","id":1}`
+	hash := `{"jsonrpc":"2.0","result":[{"table":119,"group":1,"item":{"ip":"192.0.2.7","port":0,"tag":"carrier"}},` +
+		`{"table":3,"group":1,"item":{"ip":"2001:db8::1","port":0,"tag":"NULL"}}],"id":1}`
+	subnets := `{"jsonrpc":"2.0","result":[{"id":0,"group":1,"item":{"ip":"198.51.100.0","mask":24,"port":0,"tag":"net"}}],"id":1}`
+	var methods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Method string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		methods = append(methods, req.Method)
+		switch req.Method {
+		case "permissions.addressReload":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(strings.Replace(reload, `"result":"Reload OK"`, `"error":{"code":500,"message":"ongoing reload"}`, 1)))
+		case "permissions.addressDump":
+			_, _ = w.Write([]byte(hash))
+		case "permissions.subnetDump":
+			_, _ = w.Write([]byte(subnets))
+		}
+	}))
+	defer srv.Close()
+	n := NewJSONRPCNotifier(srv.URL, "")
+	want := []string{"192.0.2.7/32 carrier", "2001:db8::1/128 ", "198.51.100.0/24 net"}
+	if err := n.ReloadAddresses(context.Background(), want); err != nil {
+		t.Fatalf("%v (calls %v)", err, methods)
+	}
+	err := n.ReloadAddresses(context.Background(), want[:2])
+	if !errors.Is(err, errListNotLoaded) {
+		t.Fatalf("a table other than the one written: %v", err)
 	}
 }

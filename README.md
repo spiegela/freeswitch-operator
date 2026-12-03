@@ -47,7 +47,7 @@ the same pieces by hand:
 - Kamailio config rendered by the operator, dispatching to one or more FreeSWITCH fleets in priority order, with
   failover on `503` or silence.
 - Dispatcher membership reloaded live on every Kamailio pod, and checked until each one holds the list.
-- A source allow-list for signaling (`spec.trustedPeers`).
+- Peers (`Peer`): a source allow-list for signaling, live, that tells FreeSWITCH which peer each call is from.
 - Refusal of malformed requests that FreeSWITCH would silently drop.
 - Authenticated JSON-RPC, and short drains that send new calls to another Kamailio.
 
@@ -134,7 +134,7 @@ flowchart LR
 | [Metrics and alerts](docs/metrics.md) | Every metric, the alert rules, scraping |
 | [Dashboards](docs/dashboards.md) | The Grafana dashboards for Kamailio, FreeSWITCH and the operator, with screenshots |
 | [Call tracing](docs/call-tracing.md) | One trace per call from HEP captures and LiveKit webhooks: setup, nesting, running the tracer |
-| [Peers (planned)](docs/peers.md) | Design for per-peer behaviour, outbound registrations and inside-network peers |
+| [Peers](docs/peers.md) | Recognising a peer by source; the design for the rest of per-peer behaviour, outbound registrations and inside-network peers |
 | [Development](docs/development.md) | Building, testing, the edge on kind, the report card |
 | [sipbench](sipbench/README.md) | The test bench: scenarios, mocks, impairments, the conformance record |
 | [Deploying with Flux](deploy/flux/README.md) | An example fleet repository layout |
@@ -170,9 +170,10 @@ Features still to come, each with the stories that make it up.
 - Add more providers: plain routed addresses (`static`), and other clouds' reserved addresses.
 
 **Peers** ([design](docs/peers.md))
-- Typed peer resources, rendered into Kamailio as data that reloads live: recognising a peer by source address,
+- Typed peer resources, rendered into Kamailio as data that reloads live: recognising a peer by source address
+  (built, as are the tables and the loop beneath it), by a DNS name, and among a shared platform's tenants;
   Request-URI and number rewrites, answering digest challenges, REFER at the edge or passed on, per-destination
-  health checks. `spec.trustedPeers` moves there.
+  health checks.
 - sipbench peer mocks: one that rejects a wrong Request-URI host or a non-E.164 number, one that challenges each
   call, and registrars that try every contact, keep only the latest, or reject the second.
 - Outbound registrations, when the first peer needs them.

@@ -67,6 +67,16 @@ func publishFleetList(ctx context.Context, fsc *sipv1alpha1.FreeswitchCluster, d
 	Expect(k8sClient.Update(ctx, cm)).To(Succeed())
 }
 
+// kamailioTableOf is the fleet's status.tables entry for a table.
+func kamailioTableOf(kc *sipv1alpha1.KamailioCluster, name string) sipv1alpha1.KamailioTable {
+	for _, t := range kc.Status.Tables {
+		if t.Name == name {
+			return t
+		}
+	}
+	return sipv1alpha1.KamailioTable{}
+}
+
 func kamailioPod(ns, name, ip, rev string) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -335,14 +345,14 @@ var _ = Describe("KamailioCluster controller", func() {
 		}
 		Expect(res.RequeueAfter).To(Equal(10*time.Second), "one pod's kubelet is slow: reload again soon")
 		kc := getProxy(ns)
-		Expect(kc.Status.DispatcherReloadedHash).NotTo(Equal(kc.Status.DispatcherHash))
+		Expect(kamailioTableOf(kc, "dispatcher").ReloadedHash).NotTo(Equal(kamailioTableOf(kc, "dispatcher").Hash))
 
 		reconcileProxy(r, ns)
 		for url, n := range notifiers {
 			Expect(n.loaded).To(HaveKeyWithValue(int32(1), ConsistOf("sip:10.0.1.10:5060", "sip:10.0.1.20:5060")), url)
 		}
 		kc = getProxy(ns)
-		Expect(kc.Status.DispatcherReloadedHash).To(Equal(kc.Status.DispatcherHash))
+		Expect(kamailioTableOf(kc, "dispatcher").ReloadedHash).To(Equal(kamailioTableOf(kc, "dispatcher").Hash))
 
 		By("a pod that becomes ready later may have read a stale file at start: it is reloaded and checked too")
 		var late corev1.Pod
@@ -353,11 +363,11 @@ var _ = Describe("KamailioCluster controller", func() {
 		res = reconcileProxy(r, ns)
 		Expect(res.RequeueAfter).To(Equal(10*time.Second), "the late pod's file is stale: reload again soon")
 		kc = getProxy(ns)
-		Expect(kc.Status.DispatcherReloadedHash).NotTo(Equal(kc.Status.DispatcherHash))
+		Expect(kamailioTableOf(kc, "dispatcher").ReloadedHash).NotTo(Equal(kamailioTableOf(kc, "dispatcher").Hash))
 		reconcileProxy(r, ns)
 		Expect(notifiers["http://10.0.9.3:5070/RPC"].loaded).To(HaveKeyWithValue(int32(1), ConsistOf("sip:10.0.1.10:5060", "sip:10.0.1.20:5060")))
 		kc = getProxy(ns)
-		Expect(kc.Status.DispatcherReloadedHash).To(Equal(kc.Status.DispatcherHash))
+		Expect(kamailioTableOf(kc, "dispatcher").ReloadedHash).To(Equal(kamailioTableOf(kc, "dispatcher").Hash))
 		reloads := notifiers["http://10.0.9.3:5070/RPC"].reloads
 		reconcileProxy(r, ns)
 		Expect(notifiers["http://10.0.9.3:5070/RPC"].reloads).To(Equal(reloads), "once confirmed, no more reloads")

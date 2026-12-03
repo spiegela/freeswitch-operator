@@ -31,4 +31,7 @@ resources:
 - freeswitchcluster_admin_role.yaml
 - freeswitchcluster_editor_role.yaml
 - freeswitchcluster_viewer_role.yaml
+- peer_admin_role.yaml
+- peer_editor_role.yaml
+- peer_viewer_role.yaml
 

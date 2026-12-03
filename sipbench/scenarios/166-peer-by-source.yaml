@@ -1,0 +1,26 @@
+name: peer-by-source
+area: peers
+description: >
+  A Peer claims the runner's address, and is the fleet's first. The runner's call reaches the backend with
+  X-Edge-Peer naming the Peer, though the call carried a forged X-Edge-Peer and another X-Edge-* header of its own:
+  Kamailio removes every X-Edge-* header a peer sends before it adds the tag. Creating the Peer and removing it reach
+  every Kamailio live, with no restart and no roll (the runner checks both).
+requires: [proxy, fleet, mock]
+peers:
+  - name: bench-peer
+    sources: [runner]
+calls:
+  - id: a
+    to: agent
+    headers:
+      X-Edge-Peer: forged
+      X-Edge-Forged: "yes"
+    steps:
+      - wait: {ms: 1000}
+      - hangup: {}
+    expect:
+      status: 200
+      backend:
+        headers:
+          X-Edge-Peer: bench-peer
+        noHeaders: [X-Edge-Forged]

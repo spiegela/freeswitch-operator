@@ -7,6 +7,8 @@ package fleet
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -210,6 +212,17 @@ type Fleet interface {
 	// ProxyHolding returns the Kamailio pod in the fleet's namespace whose external address is addr (a ready one,
 	// if two claim it), and whether there is one.
 	ProxyHolding(ctx context.Context, addr string) (ProxyPod, bool, error)
+	// ApplyPeer creates a Peer naming every KamailioCluster that dispatches to the fleet, or replaces its spec.
+	ApplyPeer(ctx context.Context, name string, sources []string) error
+	// DeletePeer deletes a Peer; one already gone is no error.
+	DeletePeer(ctx context.Context, name string) error
+	// PeersLoaded reports whether every KamailioCluster that dispatches to the fleet has written, and every ready
+	// Kamailio pod loaded, a permissions table with rows for each tag in present and none for those in absent, and
+	// if not, what is still to come.
+	PeersLoaded(ctx context.Context, present, absent []string) (bool, string, error)
+	// ProxyPods describes each Kamailio pod of those clusters (UID, revision, container restarts), by name: a pod
+	// replaced, rolled or restarted reads differently.
+	ProxyPods(ctx context.Context) (map[string]string, error)
 	// RecoversCalls reports whether the fleet keeps its calls in a shared recovery table and recovers them when
 	// FreeSWITCH starts: its spec.env sets TRACK_CALLS to "true" and CORE_DB_DSN (sipbench's FreeSWITCH config reads
 	// both), and spec.recovery is set.
@@ -369,10 +382,9 @@ func (k *kube) proxies(ctx context.Context) ([]Proxy, error) {
 					FreeswitchCluster string `json:"freeswitchCluster"`
 					Destinations      int32  `json:"destinations"`
 				} `json:"sets"`
-				DispatcherHash         string   `json:"dispatcherHash"`
-				DispatcherReloadedHash string   `json:"dispatcherReloadedHash"`
-				SignalingAddresses     []string `json:"signalingAddresses"`
-				Media                  []struct {
+				Tables             []table  `json:"tables"`
+				SignalingAddresses []string `json:"signalingAddresses"`
+				Media              []struct {
 					FreeswitchCluster string   `json:"freeswitchCluster"`
 					Addresses         []string `json:"addresses"`
 				} `json:"media"`
@@ -388,9 +400,11 @@ func (k *kube) proxies(ctx context.Context) ([]Proxy, error) {
 		if !dispatches {
 			continue
 		}
-		p := Proxy{
-			Name:   u.GetName(),
-			Loaded: obj.Status.DispatcherHash != "" && obj.Status.DispatcherReloadedHash == obj.Status.DispatcherHash,
+		p := Proxy{Name: u.GetName()}
+		for _, t := range obj.Status.Tables {
+			if t.Name == "dispatcher" {
+				p.Loaded = t.Hash != "" && t.ReloadedHash == t.Hash
+			}
 		}
 		for _, set := range obj.Status.Sets {
 			if set.FreeswitchCluster == k.name {
@@ -404,6 +418,141 @@ func (k *kube) proxies(ctx context.Context) ([]Proxy, error) {
 			}
 		}
 		out = append(out, p)
+	}
+	return out, nil
+}
+
+// table is a KamailioCluster's status.tables entry.
+type table struct {
+	Name         string `json:"name"`
+	Hash         string `json:"hash"`
+	ReloadedHash string `json:"reloadedHash"`
+}
+
+var peerResource = schema.GroupVersionResource{Group: "sip.instruments.com", Version: "v1alpha1", Resource: "peers"}
+
+func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string) error {
+	proxies, err := k.proxies(ctx)
+	if err != nil {
+		return err
+	}
+	parents := make([]any, 0, len(proxies))
+	for _, p := range proxies {
+		parents = append(parents, map[string]any{"name": p.Name})
+	}
+	srcs := make([]any, len(sources))
+	for i, s := range sources {
+		srcs[i] = s
+	}
+	spec := map[string]any{"parentRefs": parents, "sources": srcs}
+	res := k.dyn.Resource(peerResource).Namespace(k.ns)
+	cur, err := res.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = res.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "sip.instruments.com/v1alpha1", "kind": "Peer",
+			"metadata": map[string]any{"name": name, "namespace": k.ns}, "spec": spec,
+		}}, metav1.CreateOptions{})
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	cur.Object["spec"] = spec
+	_, err = res.Update(ctx, cur, metav1.UpdateOptions{})
+	return err
+}
+
+func (k *kube) DeletePeer(ctx context.Context, name string) error {
+	err := k.dyn.Resource(peerResource).Namespace(k.ns).Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// PeersLoaded reports, for each KamailioCluster that dispatches to the fleet, whether the permissions table in its
+// ConfigMap names every tag in present and none in absent, its status shows that table (by hash), and every ready
+// pod has loaded it.
+func (k *kube) PeersLoaded(ctx context.Context, present, absent []string) (bool, string, error) {
+	l, err := k.dyn.Resource(kcResource).Namespace(k.ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, "", err
+	}
+	proxies, err := k.proxies(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	var waiting []string
+	for _, p := range proxies {
+		var tables []table
+		for _, u := range l.Items {
+			if u.GetName() == p.Name {
+				b, _ := json.Marshal(u.Object["status"])
+				var st struct {
+					Tables []table `json:"tables"`
+				}
+				_ = json.Unmarshal(b, &st)
+				tables = st.Tables
+			}
+		}
+		address, err := k.ConfigMapKey(ctx, p.Name+"-kamailio-dispatcher", "address")
+		if err != nil {
+			return false, "", err
+		}
+		perm := table{}
+		for _, t := range tables {
+			if t.Name == "permissions" {
+				perm = t
+			}
+		}
+		switch {
+		case perm.Hash != contentHash(address):
+			waiting = append(waiting, p.Name+": status doesn't show the written table yet")
+		case perm.ReloadedHash != perm.Hash:
+			waiting = append(waiting, p.Name+": not every pod has loaded it")
+		}
+		for _, tag := range present {
+			if !strings.Contains(address, ":"+tag+"\n") {
+				waiting = append(waiting, fmt.Sprintf("%s: no rows for %s", p.Name, tag))
+			}
+		}
+		for _, tag := range absent {
+			if strings.Contains(address, ":"+tag+"\n") {
+				waiting = append(waiting, fmt.Sprintf("%s: still has rows for %s", p.Name, tag))
+			}
+		}
+	}
+	if len(proxies) == 0 {
+		return false, "no KamailioCluster dispatches to the fleet", nil
+	}
+	return len(waiting) == 0, strings.Join(waiting, "; "), nil
+}
+
+// contentHash is the operator's hash of a table (its contentHash): the first 8 bytes of its SHA-256, in hex.
+func contentHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (k *kube) ProxyPods(ctx context.Context) (map[string]string, error) {
+	proxies, err := k.proxies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, p := range proxies {
+		pods, err := k.core.CoreV1().Pods(k.ns).List(ctx, metav1.ListOptions{LabelSelector: KamailioClusterLabel + "=" + p.Name})
+		if err != nil {
+			return nil, err
+		}
+		for _, pod := range pods.Items {
+			var restarts int32
+			for _, c := range pod.Status.ContainerStatuses {
+				restarts += c.RestartCount
+			}
+			rev := pod.Labels["controller-revision-hash"]
+			out[pod.Name] = fmt.Sprintf("uid %s, revision %s, %d restarts", pod.UID, rev, restarts)
+		}
 	}
 	return out, nil
 }

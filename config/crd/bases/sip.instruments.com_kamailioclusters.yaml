@@ -574,10 +574,13 @@ spec:
                 type: array
               trustedPeers:
                 description: |-
-                  trustedPeers, when set, are the only sources Kamailio takes requests from, besides the FreeSWITCH nodes in
-                  spec.dispatch: any request from another address (a new call, a keepalive, a request inside a dialog) is
-                  dropped unanswered and counted in kamailio_rejected_requests_total{reason="untrusted_source"}. Empty trusts
-                  every source. Changing this list rolls the Kamailio pods.
+                  trustedPeers is deprecated: write a Peer for each instead. Each entry is a source of its own, as a Peer by its
+                  name would be: it renders into the permissions table with its name as the tag (X-Edge-Peer), and sets a
+                  Deprecated condition. With entries here or any Peer, those are the only sources Kamailio takes requests from,
+                  besides the FreeSWITCH nodes in spec.dispatch: any request from another address (a new call, a keepalive, a
+                  request inside a dialog) is dropped unanswered and counted in
+                  kamailio_rejected_requests_total{reason="untrusted_source"}. With neither, every source is taken. Changes
+                  reach the pods live, with no roll.
 
                   It guards signaling only. Media goes straight between peers and FreeSWITCH, so a firewall in front of the
                   FreeSWITCH nodes' RTP ports should admit the peers' media addresses, which often differ from these.
@@ -627,7 +630,8 @@ spec:
                   conditions: Ready (every member ready and current), Available (at least one member takes calls),
                   Progressing (a rolling update is under way), Degraded (fewer ready members than replicas), SetConflict
                   (a fleet in dispatch is left out: missing, without spec.dispatcher, or sharing another's setID) and
-                  MembersHealthy (no pod Suspect or Failed, and no failover waiting for a pod to take over).
+                  MembersHealthy (no pod Suspect or Failed, and no failover waiting for a pod to take over) and Deprecated (the
+                  spec uses a field that is going away: spec.trustedPeers, which Peers replace).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -689,18 +693,6 @@ spec:
               currentRevision:
                 description: currentRevision is the revision most pods were created
                   from.
-                type: string
-              dispatcherHash:
-                description: dispatcherHash is the content hash of the combined dispatcher
-                  list last written.
-                type: string
-              dispatcherReloadedHash:
-                description: dispatcherReloadedHash is the content hash every ready
-                  Kamailio pod was last confirmed to hold.
-                type: string
-              dispatcherUpdatedAt:
-                description: dispatcherUpdatedAt is when the combined list last changed.
-                format: date-time
                 type: string
               lastFailover:
                 description: |-
@@ -912,6 +904,38 @@ spec:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
+              tables:
+                description: |-
+                  tables are the db_text tables the operator renders for Kamailio (the dispatcher list, the permissions address
+                  table), each with the hash last written and the hash every ready pod was last confirmed to hold. Only a table
+                  whose two hashes differ is reloaded.
+                items:
+                  description: KamailioTable is one db_text table the operator renders
+                    and has Kamailio reload.
+                  properties:
+                    hash:
+                      description: hash of the content last written.
+                      type: string
+                    name:
+                      description: 'name of the table: dispatcher or permissions.'
+                      type: string
+                    reloadedHash:
+                      description: reloadedHash is the hash every ready pod was last
+                        confirmed to hold.
+                      type: string
+                  required:
+                  - hash
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              tablesUpdatedAt:
+                description: tablesUpdatedAt is when a table last changed. The operator
+                  asks the pods to reload reloadDelaySeconds later.
+                format: date-time
+                type: string
               updateRevision:
                 description: updateRevision is the revision pods are being moved to.
                 type: string

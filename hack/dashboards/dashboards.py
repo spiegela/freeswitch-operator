@@ -349,8 +349,8 @@ def kamailio(out):
         ts("Refused before any node saw it", [
             (f'sum by (reason) (rate({k("kamailio_rejected_requests_total")}[$__rate_interval]))', "{{reason}}")],
            unit="reqps", stack=True, no_value="None",
-           desc="The edge's kamailio_rejected_requests_total. untrusted_source: dropped unanswered, the source isn't "
-                "in spec.trustedPeers (scanners, mostly). sanity: the sanity module's own 4xx. uri_scheme: 416. "
+           desc="The edge's kamailio_rejected_requests_total. untrusted_source: dropped unanswered, no Peer claims "
+                "the source (scanners, mostly). sanity: the sanity module's own 4xx. uri_scheme: 416. "
                 "display_name: a From or To a node would discard."),
         ts("Nodes that stayed silent", [
             (f'sum by (cause) (rate({k("kamailio_silent_drops_total")}[$__rate_interval]))', "408 to the caller: {{cause}}"),

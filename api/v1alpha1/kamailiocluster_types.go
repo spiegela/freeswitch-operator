@@ -177,10 +177,13 @@ type KamailioClusterSpec struct {
 	// +optional
 	Dispatch []DispatchTarget `json:"dispatch,omitempty"`
 
-	// trustedPeers, when set, are the only sources Kamailio takes requests from, besides the FreeSWITCH nodes in
-	// spec.dispatch: any request from another address (a new call, a keepalive, a request inside a dialog) is
-	// dropped unanswered and counted in kamailio_rejected_requests_total{reason="untrusted_source"}. Empty trusts
-	// every source. Changing this list rolls the Kamailio pods.
+	// trustedPeers is deprecated: write a Peer for each instead. Each entry is a source of its own, as a Peer by its
+	// name would be: it renders into the permissions table with its name as the tag (X-Edge-Peer), and sets a
+	// Deprecated condition. With entries here or any Peer, those are the only sources Kamailio takes requests from,
+	// besides the FreeSWITCH nodes in spec.dispatch: any request from another address (a new call, a keepalive, a
+	// request inside a dialog) is dropped unanswered and counted in
+	// kamailio_rejected_requests_total{reason="untrusted_source"}. With neither, every source is taken. Changes
+	// reach the pods live, with no roll.
 	//
 	// It guards signaling only. Media goes straight between peers and FreeSWITCH, so a firewall in front of the
 	// FreeSWITCH nodes' RTP ports should admit the peers' media addresses, which often differ from these.
@@ -262,6 +265,17 @@ type DispatchSet struct {
 	Destinations int32 `json:"destinations"`
 }
 
+// KamailioTable is one db_text table the operator renders and has Kamailio reload.
+type KamailioTable struct {
+	// name of the table: dispatcher or permissions.
+	Name string `json:"name"`
+	// hash of the content last written.
+	Hash string `json:"hash"`
+	// reloadedHash is the hash every ready pod was last confirmed to hold.
+	// +optional
+	ReloadedHash string `json:"reloadedHash,omitempty"`
+}
+
 // FleetMediaAddresses are the addresses one FreeSWITCH fleet sends and receives media from.
 type FleetMediaAddresses struct {
 	// freeswitchCluster the addresses belong to.
@@ -328,22 +342,23 @@ type KamailioClusterStatus struct {
 	// +optional
 	Media []FleetMediaAddresses `json:"media,omitempty"`
 
-	// dispatcherHash is the content hash of the combined dispatcher list last written.
+	// tables are the db_text tables the operator renders for Kamailio (the dispatcher list, the permissions address
+	// table), each with the hash last written and the hash every ready pod was last confirmed to hold. Only a table
+	// whose two hashes differ is reloaded.
+	// +listType=map
+	// +listMapKey=name
 	// +optional
-	DispatcherHash string `json:"dispatcherHash,omitempty"`
+	Tables []KamailioTable `json:"tables,omitempty"`
 
-	// dispatcherReloadedHash is the content hash every ready Kamailio pod was last confirmed to hold.
+	// tablesUpdatedAt is when a table last changed. The operator asks the pods to reload reloadDelaySeconds later.
 	// +optional
-	DispatcherReloadedHash string `json:"dispatcherReloadedHash,omitempty"`
-
-	// dispatcherUpdatedAt is when the combined list last changed.
-	// +optional
-	DispatcherUpdatedAt *metav1.Time `json:"dispatcherUpdatedAt,omitempty"`
+	TablesUpdatedAt *metav1.Time `json:"tablesUpdatedAt,omitempty"`
 
 	// conditions: Ready (every member ready and current), Available (at least one member takes calls),
 	// Progressing (a rolling update is under way), Degraded (fewer ready members than replicas), SetConflict
 	// (a fleet in dispatch is left out: missing, without spec.dispatcher, or sharing another's setID) and
-	// MembersHealthy (no pod Suspect or Failed, and no failover waiting for a pod to take over).
+	// MembersHealthy (no pod Suspect or Failed, and no failover waiting for a pod to take over) and Deprecated (the
+	// spec uses a field that is going away: spec.trustedPeers, which Peers replace).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

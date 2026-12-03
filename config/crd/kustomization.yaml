@@ -5,6 +5,7 @@ resources:
 - bases/sip.instruments.com_freeswitchclusters.yaml
 - bases/sip.instruments.com_kamailioclusters.yaml
 - bases/sip.instruments.com_sipaddresspools.yaml
+- bases/sip.instruments.com_peers.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

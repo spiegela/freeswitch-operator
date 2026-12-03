@@ -340,7 +340,7 @@ kamailio_rpc() {
 wait_proxy() {
   local deadline=$((SECONDS + $1)) want have list pod behind state
   while :; do
-    state=$("${KUBECTL[@]}" -n "$NS" get kamailiocluster "$PROXY" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status} {.status.dispatcherHash} {.status.dispatcherReloadedHash} {.status.updatedReplicas}/{.spec.replicas}')
+    state=$("${KUBECTL[@]}" -n "$NS" get kamailiocluster "$PROXY" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status} {.status.tables[?(@.name=="dispatcher")].hash} {.status.tables[?(@.name=="dispatcher")].reloadedHash} {.status.updatedReplicas}/{.spec.replicas}')
     want=$("${KUBECTL[@]}" -n "$NS" get configmap "$PROXY-kamailio-dispatcher" -o jsonpath='{.data.dispatcher\.list}' \
       | awk '!/^#/ && NF { print $2 }' | sort)
     behind=

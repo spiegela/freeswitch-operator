@@ -125,8 +125,17 @@ rules:
   resources:
   - freeswitchclusters/status
   - kamailioclusters/status
+  - peers/status
   - sipaddresspools/status
   verbs:
   - get
   - patch
   - update
+- apiGroups:
+  - sip.instruments.com
+  resources:
+  - peers
+  verbs:
+  - get
+  - list
+  - watch

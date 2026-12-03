@@ -1,0 +1,47 @@
+name: peer-unknown-source
+area: peers
+description: >
+  With a Peer on another network, the runner's address is a source no peer claims: its INVITE is dropped unanswered,
+  as spec.trustedPeers dropped one, and never reaches FreeSWITCH. Removing the Peer, live and with no restart, makes
+  the edge take every source again: a call after it connects, with no X-Edge-Peer.
+requires: [proxy, fleet, mock]
+peers:
+  - name: elsewhere
+    sources: [192.0.2.0/24]
+raw:
+  - id: refused
+    message: |
+      INVITE sip:agent@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:agent@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 INVITE
+      Contact: <sip:sipbench@{{local}}>
+      X-Sipbench-Call: {{bench}}
+      Content-Type: application/sdp
+      Content-Length: {{len}}
+
+      v=0
+      o=sipbench 1 1 IN IP4 {{localHost}}
+      s=-
+      c=IN IP4 {{localHost}}
+      t=0 0
+      m=audio 40000 RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    expect: {noResponse: true, backend: {calls: 0}}
+actions:
+  - name: removed
+    removePeers: {}
+calls:
+  - id: after
+    to: agent
+    startAfter: removed
+    steps:
+      - wait: {ms: 1000}
+      - hangup: {}
+    expect:
+      status: 200
+      backend:
+        noHeaders: [X-Edge-Peer]

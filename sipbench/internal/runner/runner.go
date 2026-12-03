@@ -347,15 +347,6 @@ func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 		}
 	}
 
-	// Raw messages, one exchange at a time, before the calls.
-	for _, x := range s.Raw {
-		rr, fs := r.rawExchange(ctx, x, fmt.Sprintf("%s-%s-%s-%d", key, s.Name, x.ID, r.seq.Add(1)))
-		res.Raw = append(res.Raw, rr)
-		for _, f := range fs {
-			fail("raw %s: %s", x.ID, f)
-		}
-	}
-
 	// Each call's state lets the timeline wait on it and hang it up.
 	states := map[string]*callState{}
 	for _, c := range s.Calls {
@@ -370,6 +361,26 @@ func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 			res.Status = statusFail
 		}
 	}()
+
+	// The scenario's Peers, loaded by every Kamailio before the first message.
+	if len(s.Peers) > 0 {
+		ps, msg, err := r.applyPeers(ctx, s.Peers)
+		tl.peers = ps
+		if err != nil {
+			res.Status, res.Reason = statusFail, "peers: "+err.Error()
+			return res
+		}
+		tl.note("%s", msg)
+	}
+
+	// Raw messages, one exchange at a time, before the calls.
+	for _, x := range s.Raw {
+		rr, fs := r.rawExchange(ctx, x, fmt.Sprintf("%s-%s-%s-%d", key, s.Name, x.ID, r.seq.Add(1)))
+		res.Raw = append(res.Raw, rr)
+		for _, f := range fs {
+			fail("raw %s: %s", x.ID, f)
+		}
+	}
 	if imp != nil && len(s.Calls) > 0 {
 		imp.schedule(ctx, states[s.Calls[0].ID], tl)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,6 +34,10 @@ type Scenario struct {
 	// Setup and Teardown are FreeSWITCH API commands run over the event socket around the scenario.
 	Setup    []string `yaml:"setup,omitempty"`
 	Teardown []string `yaml:"teardown,omitempty"`
+	// Peers are created before the scenario's first message, each naming every KamailioCluster that dispatches to
+	// the fleet, and deleted when it ends (or by a removePeers action). Each change waits until every Kamailio has
+	// loaded it, and fails if a Kamailio pod restarted or the fleet rolled meanwhile: peers are data. Needs the fleet.
+	Peers []Peer `yaml:"peers,omitempty"`
 	// Backend routes are added to the mock backend for this scenario (merged over its defaults).
 	Backend *Backend `yaml:"backend,omitempty"`
 	// Target is how the runner's transfer target answers. Defaults to answering and playing 1800 Hz.
@@ -62,6 +67,18 @@ type Scenario struct {
 	// File is where the scenario was loaded from.
 	File string `yaml:"-"`
 }
+
+// Peer is a Peer resource the scenario creates.
+type Peer struct {
+	// Name is the Peer's, and so its tag: the X-Edge-Peer value FreeSWITCH sees on its calls.
+	Name string `yaml:"name"`
+	// Sources are CIDRs, or PeerSourceRunner for the runner's own address as the edge sees it.
+	Sources []string `yaml:"sources"`
+}
+
+// PeerSourceRunner in a Peer's sources is the runner's own address, as the edge sees it (the received parameter
+// Kamailio puts on the Via of its answer to an OPTIONS).
+const PeerSourceRunner = "runner"
 
 // MetricCheck is one counter checked through the metrics backend: its value must rise by at least Increase from
 // before the scenario to after it.
@@ -291,9 +308,11 @@ type EndExpect struct {
 	// Calls is how many legs reached this end for the call. Default 1; 0 means none must have.
 	Calls *int `yaml:"calls,omitempty"`
 	// Headers that must have arrived. An empty value means present with any value.
-	Headers       map[string]string `yaml:"headers,omitempty"`
-	TonesHeard    []float64         `yaml:"tonesHeard,omitempty"`
-	TonesNotHeard []float64         `yaml:"tonesNotHeard,omitempty"`
+	Headers map[string]string `yaml:"headers,omitempty"`
+	// NoHeaders must not have arrived: an X-Edge-* header a peer forged, which the edge removes.
+	NoHeaders     []string  `yaml:"noHeaders,omitempty"`
+	TonesHeard    []float64 `yaml:"tonesHeard,omitempty"`
+	TonesNotHeard []float64 `yaml:"tonesNotHeard,omitempty"`
 	// MaxAudioGapMs bounds how long any tone in tonesHeard may go missing at this end (see Expect).
 	MaxAudioGapMs int     `yaml:"maxAudioGapMs,omitempty"`
 	Digits        *string `yaml:"digits,omitempty"`
@@ -455,6 +474,9 @@ type Action struct {
 	WaitFailover *WaitFailoverOf `yaml:"waitFailover,omitempty"`
 	// Hangup ends the named call from the runner's side.
 	Hangup string `yaml:"hangup,omitempty"`
+	// RemovePeers deletes the scenario's Peers and waits until every Kamailio has loaded the change, with no restart
+	// and no roll.
+	RemovePeers *Empty `yaml:"removePeers,omitempty"`
 	// CrashFreeswitchOf crashes FreeSWITCH in the pod that carries the named call (fsctl crash), as a fault would:
 	// no drain, and its calls left in the shared recovery table. The action ends once the kubelet has restarted
 	// the container and it is ready again, on the same node with the same address.
@@ -664,6 +686,7 @@ func (a *Action) Kind() string {
 	add(a.ExpectRecovered != "", "expectRecovered")
 	add(a.MoveFreeswitchOf != "", "moveFreeswitchOf")
 	add(a.FailOverOf != "", "failOverOf")
+	add(a.RemovePeers != nil, "removePeers")
 	if len(kinds) != 1 {
 		return ""
 	}
@@ -762,6 +785,9 @@ func (s *Scenario) Validate() error {
 		return fmt.Errorf("scenario %q has no calls, raw messages or options check", s.Name)
 	}
 	if err := s.validateRaw(); err != nil {
+		return err
+	}
+	if err := s.validatePeers(); err != nil {
 		return err
 	}
 	ids := map[string]bool{}
@@ -1069,7 +1095,10 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 		if kind == "" {
 			return fmt.Errorf("%s: needs exactly one of drainNodeOf, uncordon, rollFleet, breakConfig, "+
 				"restoreConfig, waitMember, waitFleetCurrent, expectRollStuck, blackoutNodeOf, waitNode, hangup, "+
-				"crashFreeswitchOf, expectRecovered, moveFreeswitchOf, failOverOf", label)
+				"crashFreeswitchOf, expectRecovered, moveFreeswitchOf, failOverOf, removePeers", label)
+		}
+		if kind == "removePeers" && len(s.Peers) == 0 {
+			return fmt.Errorf("%s: removePeers with no peers", label)
 		}
 		fleet = fleet || a.OnFleet()
 		for field, call := range map[string]string{
@@ -1168,13 +1197,32 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 
 // NeedsFleet reports whether the scenario needs the runner's fleet: an action acts on it, or a call's media
 // address is checked against it.
+func (s *Scenario) validatePeers() error {
+	names := map[string]bool{}
+	for i, p := range s.Peers {
+		if p.Name == "" || names[p.Name] {
+			return fmt.Errorf("peer %d: a name, and one no other peer has, is required", i+1)
+		}
+		names[p.Name] = true
+		if len(p.Sources) == 0 {
+			return fmt.Errorf("peer %q: sources are required", p.Name)
+		}
+		for _, src := range p.Sources {
+			if _, err := netip.ParsePrefix(src); err != nil && src != PeerSourceRunner {
+				return fmt.Errorf("peer %q: source %q is neither a CIDR nor %q", p.Name, src, PeerSourceRunner)
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Scenario) NeedsFleet() bool {
 	for i := range s.Actions {
 		if s.Actions[i].OnFleet() {
 			return true
 		}
 	}
-	return s.addressesFromFleet() || slices.ContainsFunc(s.Raw, func(x Raw) bool { return x.At == AtNode })
+	return s.addressesFromFleet() || len(s.Peers) > 0 || slices.ContainsFunc(s.Raw, func(x Raw) bool { return x.At == AtNode })
 }
 
 func (s *Scenario) addressesFromFleet() bool {

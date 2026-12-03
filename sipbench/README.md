@@ -38,7 +38,7 @@ docker compose down
 name on the compose network.
 
 `-short` leaves out the scenarios marked `long: true`. `-parallel <n>` runs up to n scenarios at once, first, among
-those that leave the edge and the network alone: no `setup`, `actions`, `impairments` or `metrics`, which would
+those that leave the edge and the network alone: no `setup`, `actions`, `impairments`, `peers` or `metrics`, which would
 disturb or count each other's calls. The rest then run one at a time. Results stay in file order either way.
 
 Unit tests and the integration test:
