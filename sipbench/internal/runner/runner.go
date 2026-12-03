@@ -72,6 +72,10 @@ type Config struct {
 	// LKAgentURL is the stand-in LiveKit agent's API (cmd/lkagent), e.g. http://lkagent.livekit:8080; with it, add
 	// scenario.LiveKitCapability to Caps. Empty: no scenario checks what LiveKit saw.
 	LKAgentURL string
+	// CallTracer is a call tracer's HEP address, host:port: calls whose scenario checks their trace send it copies
+	// of their SIP, and the tracer exports its spans to the runner at traceListen. With it, add
+	// scenario.CallTraceCapability to Caps.
+	CallTracer string
 	// ESL is FreeSWITCH's event socket, host:port, and its password. Empty disables setup/teardown commands.
 	ESL         string
 	ESLPassword string
@@ -107,6 +111,9 @@ type Runner struct {
 	targets sync.Map
 	tstore  *uas.Store
 	seq     atomic.Int64
+	// hep and traces are the call tracer's way in and out, with Config.CallTracer.
+	hep    *netem.HEP
+	traces *callTraces
 }
 
 // New returns a runner for cfg. It confines the process's RTP to netem.RTPPortBase..RTPPortLast, so tc can tell
@@ -171,8 +178,11 @@ var DefaultTarget = scenario.Target{Steps: []script.Step{
 	{Wait: &script.Wait{Ms: 30000}},
 }}
 
-// Start begins answering transfers on cfg.TargetListen.
+// Start begins answering transfers on cfg.TargetListen, and taking the call tracer's spans with cfg.CallTracer.
 func (r *Runner) Start(ctx context.Context) error {
+	if err := r.startTracer(ctx); err != nil {
+		return err
+	}
 	if r.cfg.TargetListen == "" {
 		return nil
 	}
@@ -226,8 +236,10 @@ type Result struct {
 
 // CallResult is what the runner saw of one call.
 type CallResult struct {
-	ID              string            `json:"id"`
-	BenchCall       string            `json:"benchCall"`
+	ID        string `json:"id"`
+	BenchCall string `json:"benchCall"`
+	// CallID is the Call-ID of the call's INVITE.
+	CallID          string            `json:"callId,omitempty"`
 	Status          int               `json:"status"`
 	ResponseHeaders map[string]string `json:"responseHeaders,omitempty"`
 	// ReferStatus is the response to the REFER the caller sent, if it sent one.
@@ -262,6 +274,8 @@ type CallResult struct {
 	Target  []uas.Call         `json:"target,omitempty"`
 	// LiveKit is what the stand-in LiveKit agent saw of the call: the participants it brought into the room.
 	LiveKit []lkagent.Participant `json:"livekit,omitempty"`
+	// CallTrace is what the call tracer's trace of the call said, when the scenario checks it.
+	CallTrace *CallTrace `json:"callTrace,omitempty"`
 }
 
 // RTPStats is what the caller received of the edge's RTP.
@@ -454,6 +468,10 @@ func (r *Runner) checkCalls(ctx context.Context, s *scenario.Scenario, results [
 			}
 		}
 		fs := check(c, *cr, r.cfg.MockURL != "")
+		if c.Expect.CallTrace != nil && r.traces != nil {
+			cr.CallTrace = r.traces.wait(ctx, cr.CallID)
+			fs = append(fs, callTraceCheck(cr.CallTrace, *c.Expect.CallTrace)...)
+		}
 		fs = append(fs, addrs.check(ctx, c.Expect.MediaAddress, *cr)...)
 		if c.Expect.Published {
 			fs = append(fs, addrs.checkPublished(ctx, *cr)...)
@@ -546,6 +564,9 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	if s.NeedsTrace() {
 		trace = netem.NewTrace()
 		defer func() { cr.SIP = trace.Entries() }()
+		if c.Expect.CallTrace != nil {
+			trace.Mirror(r.hep)
+		}
 	}
 	dg, err := r.callerDiago(callCtx, ua, codecs, log, netem.NewSIPRules(s.Impaired), trace)
 	if err != nil {
@@ -564,6 +585,11 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 		return cr
 	}
 	defer func() { _ = d.Close() }()
+	defer func() {
+		if h := d.InviteRequest.CallID(); h != nil {
+			cr.CallID = h.Value()
+		}
+	}()
 
 	opts := diago.InviteClientOptions{Headers: []sip.Header{sip.NewHeader(uas.BenchCallHeader, bench)}}
 	if c.Auth != nil {

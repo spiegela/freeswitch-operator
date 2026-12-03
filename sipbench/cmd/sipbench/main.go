@@ -127,6 +127,9 @@ func run(args []string) (int, error) {
 		"mock backend SIP address (host:port) for scenarios that call it directly; default -mock's host, port 5060")
 	lkAgent := fs.String("lkagent", env("SIPBENCH_LKAGENT", ""),
 		"stand-in LiveKit agent's API (cmd/lkagent); adds the livekit capability. Empty: livekit scenarios skip")
+	callTracer := fs.String("call-tracer", env("SIPBENCH_CALL_TRACER", ""),
+		"a call tracer's HEP address (host:port) to copy each call's SIP to, which exports its spans to the runner "+
+			"at http://127.0.0.1:4318/v1/traces; adds the call-trace capability. Empty: call-trace scenarios skip")
 	eslAddr := fs.String("esl", env("SIPBENCH_ESL", "freeswitch:8021"),
 		"FreeSWITCH event socket; empty disables setup/teardown")
 	eslPass := fs.String("esl-password", env("SIPBENCH_ESL_PASSWORD", "ClueCon"), "event socket password")
@@ -213,14 +216,18 @@ func run(args []string) (int, error) {
 		capSet[scenario.LiveKitCapability] = true
 		capList = append(capList, scenario.LiveKitCapability)
 	}
+	if *callTracer != "" && !capSet[scenario.CallTraceCapability] {
+		capSet[scenario.CallTraceCapability] = true
+		capList = append(capList, scenario.CallTraceCapability)
+	}
 	slices.Sort(capList)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	r := runner.New(runner.Config{
-		Edge: *edge, MockURL: *mockURL, MockSIP: *mockSIP, LKAgentURL: *lkAgent, ESL: *eslAddr, ESLPassword: *eslPass,
-		TargetListen: *target, Caps: capSet, Fleet: fl, BlackoutImage: *blackoutImage,
+		Edge: *edge, MockURL: *mockURL, MockSIP: *mockSIP, LKAgentURL: *lkAgent, CallTracer: *callTracer,
+		ESL: *eslAddr, ESLPassword: *eslPass, TargetListen: *target, Caps: capSet, Fleet: fl, BlackoutImage: *blackoutImage,
 		PrometheusURL: strings.TrimRight(*prom, "/"), Log: log,
 	})
 	if err := r.Start(ctx); err != nil {

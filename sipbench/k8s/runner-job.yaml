@@ -22,6 +22,11 @@
 # then. Through the kamailio-sip Service VIP in-dialog requests would collide in conntrack with the VIP's NAT entry
 # and be dropped, so with SIPBENCH_EDGE set to kamailio-sip:5060, take sip-trace out of SIPBENCH_CAPS and those
 # scenarios skip.
+#
+# The call-tracer sidecar is the call tracer (cmd/call-tracer) the call-trace scenarios check: the runner sends it HEP
+# copies of those calls' SIP (SIPBENCH_CALL_TRACER), and it exports their spans back to the runner on
+# 127.0.0.1:4318. Its grace is a second, so a call's trace is done a few seconds after the call. Empty
+# SIPBENCH_CALL_TRACER skips those scenarios.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -39,6 +44,13 @@ spec:
     spec:
       restartPolicy: Never
       serviceAccountName: sipbench-runner
+      initContainers:
+        - name: call-tracer
+          image: call-tracer:dev
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always  # a native sidecar: it stops when the runner does
+          args: [-hep-listen=127.0.0.1:9060, -http-listen=127.0.0.1:8081, -otlp-endpoint=http://127.0.0.1:4318/v1/traces,
+            -capture-names=9=sipbench, -grace=1s]
       containers:
         - name: sipbench
           image: sipbench:dev
@@ -53,6 +65,7 @@ spec:
             - {name: SIPBENCH_FLEET, value: "telephony/edge"}    # namespace/name; empty skips the fleet scenarios
             - {name: SIPBENCH_BLACKOUT_IMAGE, value: "sipbench:dev"}  # this image; empty skips node-blackout scenarios
             - {name: SIPBENCH_PROMETHEUS, value: "http://prometheus.monitoring.svc:9090"}  # metric checks; empty skips them
+            - {name: SIPBENCH_CALL_TRACER, value: "127.0.0.1:9060"}  # the call-tracer sidecar's HEP address
             - {name: SIPBENCH_LKAGENT, value: ""}         # the stand-in LiveKit agent's API; hack/kind.sh bench sets it when deploy/kind/livekit is up
             - {name: SIPBENCH_RUN, value: ""}             # a regexp picking scenarios by name; hack/kind.sh bench sets it
             - {name: SIPBENCH_JSON, value: ""}            # "-" prints the JSON report after the summary; hack/kind.sh bench sets it

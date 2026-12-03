@@ -52,20 +52,29 @@ the spans' services.
 - **Trace ID:** the MD5 of the Call-ID the call arrived with (an MD5 is exactly a trace ID's 16 bytes). Anything
   that logs the caller's Call-ID can open the trace: `md5 -s "<Call-ID>"`.
 - **A span per SIP transaction per hop:** from the request to its final response, with each provisional response
-  and the ACK as events, and retransmissions counted. When both ends of a hop capture the same message, it is
+  and the ACK as events. A retransmitted request or final response is folded into the same span and counted
+  (`sip.retransmissions`, `sip.response_retransmissions`); `sip.via_branch`, the top Via's branch, is what tells a
+  retransmission from a new transaction. ACK and CANCEL carry their INVITE's CSeq number: the ACK is an event on the
+  INVITE's span, the CANCEL a span under it. When both ends of a hop capture the same message, it is
   one span, owned by the end that captured it first (the sender); the tracer learns from that which addresses
   belong to which component, and names a span for the component it went to (`INVITE to freeswitch`).
+- **A challenged call is one call:** when the caller's INVITE gets a 401 or 407 and the caller sends it again with
+  credentials (same hop, Call-ID and From tag, a higher CSeq), the new INVITE becomes the call's setup and the call
+  goes on; the challenged INVITE stays a span of its own beside it. A challenge is not an error.
+- **An answer no ACK follows:** an INVITE answered with a 2xx and no ACK captured on that hop by the time the answerer
+  stops resending it (64*T1, 32 s) is marked `sip.ack_missing`. When the call then ends with a BYE from the answering
+  side (the drop RFC 3261 calls for), the call span carries `call.ack_missing` and is an error.
 - **Nesting:** a new INVITE goes under the INVITE that was still open when it started, so failover branches sit
   side by side under the caller's INVITE, and the leg FreeSWITCH bridges sits under the hop that reached it. A
   branch that never answered ends when the next one started. CANCELs go under the INVITE they cancel; BYEs and
   other requests in the dialog under the call.
 - **The call span** (`call`) starts a microsecond before the call's first message, so trace lists (Grafana's
   Jaeger search) name the trace and give its duration from it rather than from the INVITE starting with it. It ends
-  when the call does (a BYE answered, or the caller's INVITE refused or cancelled). It carries `call.outcome` (answered, refused, cancelled, no_answer), `call.answer_ms`,
+  when the call does (a BYE answered, or the caller's INVITE refused or cancelled). It carries `call.outcome` (answered, refused, cancelled, no_answer), `call.answer_ms` (from the first INVITE, a challenge included),
   `call.talk_ms`, `call.agent_join_ms` (until an `AGENT` participant joined), `call.hangup` (caller or callee),
   `sip.from.user` and `sip.to.user`.
 - **When spans go out:** each transaction's span about two seconds after its final response (so a call's setup is
-  visible while it lasts); the rest a minute (`-grace`) after the call ends, for LiveKit's `participant_left` and
+  visible while it lasts), an answered INVITE's once its ACK is in too (or after 32 s without one); the rest a minute (`-grace`) after the call ends, for LiveKit's `participant_left` and
   `room_finished` to arrive. A call that never gets a final answer is closed after three idle minutes
   (`-setup-timeout`), and any call after four hours (`-max-call-age`). Spans still open then are marked
   (`sip.no_final_response`, `livekit.left_unseen`).
@@ -101,6 +110,7 @@ them as it stops.
 
 **Metrics** at `/metrics`: `call_tracer_hep_packets_total{result}`, `call_tracer_sip_messages_total{result}`,
 `call_tracer_webhooks_total{result}`, `call_tracer_calls_total{end}`, `call_tracer_active_calls`,
+`call_tracer_ack_missing_total` (2xx answers to INVITEs no ACK followed, per hop),
 `call_tracer_spans_exported_total`, `call_tracer_spans_dropped_total` and `call_tracer_export_errors_total`.
 
 ## Checked
@@ -108,6 +118,10 @@ them as it stops.
 - `make check-kamailio-capture` runs Kamailio with `spec.capture` and checks a collector gets HEPv3 copies with the
   configured capture ID. [`internal/calltrace/testdata`](../internal/calltrace/testdata) keeps two of those
   packets, which the decoder's test reads.
+- sipbench's `call-trace-challenged` and `call-trace-ack-missing` scenarios run calls with a call tracer beside the
+  runner (the kind Job's sidecar), which gets HEP copies of the runner's own SIP, and check the traces it exports: a
+  call challenged with 401 or 407 is one answered call, and an answer whose ACKs never reach the edge is a failed
+  call with `call.ack_missing`.
 - `go test ./cmd/call-tracer` plays a call into a running tracer over UDP and HTTP. With `CALL_TRACER_TEST_OTLP`
   pointing at a real trace store (a VictoriaTraces in docker, say), the trace can be read back there.
 

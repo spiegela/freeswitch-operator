@@ -394,6 +394,29 @@ cases:
     status: covered
     scenarios: [peer-mock-challenge]
 
+  - id: sb-call-trace-challenged
+    ref: call-trace-challenged
+    title: A challenged call traces as one answered call
+    area: security
+    component: call-tracer
+    expect: >
+      A call challenged with 401 or 407 and answered with credentials traces as one answered call, not an error,
+      with the challenged INVITE and the retry both in its trace. A call that never answers the challenge traces as
+      refused.
+    status: covered
+    scenarios: [call-trace-challenged]
+
+  - id: sb-call-trace-ack-missing
+    ref: call-trace-ack-missing
+    title: An answer no ACK follows traces as failed
+    area: timers
+    component: call-tracer
+    expect: >
+      When no ACK reaches the edge and it hangs up after 64*T1, the call traces as answered but failed, flagged ack
+      missing on the call span and on the INVITE's.
+    status: covered
+    scenarios: [call-trace-ack-missing]
+
   - id: sb-registrar-mocks
     ref: registrar-mock-all
     title: The registrar mocks keep every contact, only the latest, or only the first
