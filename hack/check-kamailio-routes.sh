@@ -51,13 +51,15 @@ invite() { # case user: prints the first final reply (not 100 Trying), or nothin
   docker run --rm --network "$net" --ip 172.30.0.20 busybox:1.37 \
     sh -c "printf '$m' | nc -u -w 2 -p 5099 172.30.0.10 5060" 2>/dev/null | tr -d '\r' | grep '^SIP/2.0' | grep -v '^SIP/2.0 100' | head -1 || true
 }
-# The INVITE a node got for a case: its request line and headers (nc prints each datagram with no separator).
+# The INVITE a node got for a case: its request line and headers (nc prints each datagram with no separator). awk
+# reads to the end rather than exit at the match: an early exit breaks the pipe, which pipefail turns into an error.
 got() { # node case
   docker logs "fso-$1" 2>&1 | tr -d '\r' | awk -v id="Call-ID: routes-$2" '
-    /^INVITE / { if (hit) { print buf; exit } buf = $0; hit = 0; next }
+    done { next }
+    /^INVITE / { if (hit) { print buf; done = 1; next } buf = $0; hit = 0; next }
     /^nc: / || /^$/ { next }
     { buf = buf "\n" $0; if ($0 == id) hit = 1 }
-    END { if (hit) print buf }'
+    END { if (hit && !done) print buf }'
 }
 rc=0
 fail() { echo "  FAIL: $*"; rc=1; }
