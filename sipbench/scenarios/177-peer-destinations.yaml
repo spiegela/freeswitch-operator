@@ -6,6 +6,8 @@ description: >
   Peer's Available condition says 2/3, and the next call reaches b. With b down too, Available says 1/3 and a call
   reaches c, which Kamailio never probed. No Kamailio restart or roll.
 requires: [proxy, fleet]
+# Two waits for the probes to take a destination out (two misses 10 s apart, then the operator's next look).
+timeoutMs: 240000
 peers:
   - name: bench-dests
     sources: [runner]

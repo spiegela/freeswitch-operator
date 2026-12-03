@@ -22,7 +22,8 @@ import (
 const peerAvailableWait = 90 * time.Second
 
 // endpoint is a peer destination the runner serves: it answers OPTIONS with 200, an INVITE with 200 and an offer of
-// silence, and anything else with 200, and records the calls that reach it, until it is taken down.
+// silence, and anything else with 200, and records the calls that reach it, until it is taken down. It counts the
+// OPTIONS it receives, down or not.
 type endpoint struct {
 	name    string
 	probed  bool // the Peer asked for health checks
@@ -84,15 +85,19 @@ func (ep *endpoint) serve(host string) {
 		if err != nil {
 			return
 		}
-		if ep.down.Load() {
-			continue
-		}
 		msg, err := sip.ParseMessage(buf[:n])
 		if err != nil {
 			continue
 		}
 		req, ok := msg.(*sip.Request)
 		if !ok || req.Method == sip.ACK {
+			continue
+		}
+		// A probe counts even while the endpoint is down: it was probed, and didn't answer.
+		if req.Method == sip.OPTIONS {
+			ep.options.Add(1)
+		}
+		if ep.down.Load() {
 			continue
 		}
 		if res := ep.answer(req, host); res != nil {
@@ -104,8 +109,6 @@ func (ep *endpoint) serve(host string) {
 // answer is the endpoint's response to a request.
 func (ep *endpoint) answer(req *sip.Request, host string) *sip.Response {
 	switch req.Method {
-	case sip.OPTIONS:
-		ep.options.Add(1)
 	case sip.INVITE:
 		if h := req.GetHeader("X-Sipbench-Call"); h != nil {
 			ep.mu.Lock()
