@@ -4,13 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"net"
 	"net/netip"
-	"strconv"
 	"time"
-
-	"github.com/emiago/sipgo"
-	"github.com/emiago/sipgo/sip"
 
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/scenario"
 )
@@ -24,6 +19,20 @@ type peerSet struct {
 	r       *Runner
 	peers   []scenario.Peer
 	removed bool
+}
+
+// startPeers creates the scenario's Peers, if it has any, for the timeline to remove when it ends.
+func (r *Runner) startPeers(ctx context.Context, s *scenario.Scenario, tl *timeline) error {
+	if len(s.Peers) == 0 {
+		return nil
+	}
+	ps, msg, err := r.applyPeers(ctx, s.Peers)
+	tl.peers = ps
+	if err != nil {
+		return err
+	}
+	tl.note("%s", msg)
+	return nil
 }
 
 // applyPeers creates the scenario's Peers and waits until every Kamailio has loaded them, failing if one restarted
@@ -109,7 +118,7 @@ func (r *Runner) waitPeers(ctx context.Context, before map[string]string, presen
 		detail = d
 		select {
 		case <-wctx.Done():
-			return 0, fmt.Errorf("Kamailio didn't load the Peers within %s: %s", peersWait, detail)
+			return 0, fmt.Errorf("not every Kamailio loaded the Peers within %s: %s", peersWait, detail)
 		case <-time.After(2 * time.Second):
 		}
 	}
@@ -128,24 +137,7 @@ func (r *Runner) waitPeers(ctx context.Context, before map[string]string, presen
 // the edge's answer to an OPTIONS (Kamailio adds it when the source differs from what the Via names), else the
 // runner's own address.
 func (r *Runner) sourceSeen(ctx context.Context) (string, error) {
-	host, portS, err := net.SplitHostPort(r.cfg.Edge)
-	if err != nil {
-		return "", err
-	}
-	port, _ := strconv.Atoi(portS)
-	ua, err := sipgo.NewUA(sipgo.WithUserAgent("sipbench"))
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = ua.Close() }()
-	client, err := sipgo.NewClient(ua)
-	if err != nil {
-		return "", err
-	}
-	req := sip.NewRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", Host: host, Port: port})
-	octx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	res, err := client.Do(octx, req)
+	res, err := r.optionsResponse(ctx)
 	if err != nil {
 		return "", err
 	}

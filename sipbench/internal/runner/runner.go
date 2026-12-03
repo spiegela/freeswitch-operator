@@ -393,14 +393,9 @@ func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 	}()
 
 	// The scenario's Peers, loaded by every Kamailio before the first message.
-	if len(s.Peers) > 0 {
-		ps, msg, err := r.applyPeers(ctx, s.Peers)
-		tl.peers = ps
-		if err != nil {
-			res.Status, res.Reason = statusFail, "peers: "+err.Error()
-			return res
-		}
-		tl.note("%s", msg)
+	if err := r.startPeers(ctx, s, tl); err != nil {
+		res.Status, res.Reason = statusFail, "peers: "+err.Error()
+		return res
 	}
 
 	// Raw messages, one exchange at a time, before the calls.
@@ -844,28 +839,33 @@ func (r *Runner) dest(at string) string {
 
 // options sends OPTIONS to the edge and returns the response code.
 func (r *Runner) options(ctx context.Context) (int, error) {
-	host, portS, err := net.SplitHostPort(r.cfg.Edge)
-	if err != nil {
-		return 0, err
-	}
-	port, _ := strconv.Atoi(portS)
-	ua, err := sipgo.NewUA(sipgo.WithUserAgent("sipbench"))
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = ua.Close() }()
-	client, err := sipgo.NewClient(ua)
-	if err != nil {
-		return 0, err
-	}
-	req := sip.NewRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", Host: host, Port: port})
-	octx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	res, err := client.Do(octx, req)
+	res, err := r.optionsResponse(ctx)
 	if err != nil {
 		return 0, err
 	}
 	return res.StatusCode, nil
+}
+
+// optionsResponse sends OPTIONS to the edge and returns its answer.
+func (r *Runner) optionsResponse(ctx context.Context) (*sip.Response, error) {
+	host, portS, err := net.SplitHostPort(r.cfg.Edge)
+	if err != nil {
+		return nil, err
+	}
+	port, _ := strconv.Atoi(portS)
+	ua, err := sipgo.NewUA(sipgo.WithUserAgent("sipbench"))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = ua.Close() }()
+	client, err := sipgo.NewClient(ua)
+	if err != nil {
+		return nil, err
+	}
+	req := sip.NewRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", Host: host, Port: port})
+	octx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return client.Do(octx, req)
 }
 
 func (r *Runner) eslRun(cmds []string) error {

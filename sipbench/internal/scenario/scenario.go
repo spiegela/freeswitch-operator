@@ -3,6 +3,7 @@
 package scenario
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net"
@@ -791,10 +792,7 @@ func (s *Scenario) Validate() error {
 	if len(s.Calls) == 0 && s.Options == nil && len(s.Raw) == 0 {
 		return fmt.Errorf("scenario %q has no calls, raw messages or options check", s.Name)
 	}
-	if err := s.validateRaw(); err != nil {
-		return err
-	}
-	if err := s.validatePeers(); err != nil {
+	if err := cmp.Or(s.validateRaw(), s.validatePeers()); err != nil {
 		return err
 	}
 	ids := map[string]bool{}
@@ -1202,8 +1200,7 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 	return s.validateAudioBack()
 }
 
-// NeedsFleet reports whether the scenario needs the runner's fleet: an action acts on it, or a call's media
-// address is checked against it.
+// validatePeers checks the scenario's Peers: each named once, with sources.
 func (s *Scenario) validatePeers() error {
 	names := map[string]bool{}
 	for i, p := range s.Peers {
@@ -1223,6 +1220,8 @@ func (s *Scenario) validatePeers() error {
 	return nil
 }
 
+// NeedsFleet reports whether the scenario needs the runner's fleet: an action acts on it, or a call's media
+// address is checked against it.
 func (s *Scenario) NeedsFleet() bool {
 	for i := range s.Actions {
 		if s.Actions[i].OnFleet() {

@@ -267,8 +267,8 @@ func (b BlackoutState) Finished() bool {
 }
 
 var (
-	fscResource = schema.GroupVersionResource{Group: "sip.instruments.com", Version: "v1alpha1", Resource: "freeswitchclusters"}
-	kcResource  = schema.GroupVersionResource{Group: "sip.instruments.com", Version: "v1alpha1", Resource: "kamailioclusters"}
+	fscResource = schema.GroupVersionResource{Group: sipGroup, Version: "v1alpha1", Resource: "freeswitchclusters"}
+	kcResource  = schema.GroupVersionResource{Group: sipGroup, Version: "v1alpha1", Resource: "kamailioclusters"}
 )
 
 type kube struct {
@@ -429,29 +429,46 @@ type table struct {
 	ReloadedHash string `json:"reloadedHash"`
 }
 
-var peerResource = schema.GroupVersionResource{Group: "sip.instruments.com", Version: "v1alpha1", Resource: "peers"}
+// sipGroup is the operator's API group.
+const sipGroup = "sip.instruments.com"
+
+var peerResource = schema.GroupVersionResource{Group: sipGroup, Version: "v1alpha1", Resource: "peers"}
+
+// peerSpec is the part of a Peer's spec the runner writes.
+type peerSpec struct {
+	ParentRefs []peerParentRef `json:"parentRefs"`
+	Sources    []string        `json:"sources"`
+}
+
+type peerParentRef struct {
+	Name string `json:"name"`
+}
 
 func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string) error {
 	proxies, err := k.proxies(ctx)
 	if err != nil {
 		return err
 	}
-	parents := make([]any, 0, len(proxies))
+	ps := peerSpec{Sources: sources}
 	for _, p := range proxies {
-		parents = append(parents, map[string]any{"name": p.Name})
+		ps.ParentRefs = append(ps.ParentRefs, peerParentRef{Name: p.Name})
 	}
-	srcs := make([]any, len(sources))
-	for i, s := range sources {
-		srcs[i] = s
+	// As JSON values: an unstructured object holds nothing else.
+	b, err := json.Marshal(ps)
+	if err != nil {
+		return err
 	}
-	spec := map[string]any{"parentRefs": parents, "sources": srcs}
+	var spec map[string]any
+	if err := json.Unmarshal(b, &spec); err != nil {
+		return err
+	}
 	res := k.dyn.Resource(peerResource).Namespace(k.ns)
 	cur, err := res.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		_, err = res.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "sip.instruments.com/v1alpha1", "kind": "Peer",
-			"metadata": map[string]any{"name": name, "namespace": k.ns}, "spec": spec,
-		}}, metav1.CreateOptions{})
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": sipGroup + "/v1alpha1", "kind": "Peer", "spec": spec}}
+		u.SetName(name)
+		u.SetNamespace(k.ns)
+		_, err = res.Create(ctx, u, metav1.CreateOptions{})
 		return err
 	}
 	if err != nil {
