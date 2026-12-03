@@ -512,7 +512,7 @@ func (k *kube) DeletePeer(ctx context.Context, name string) error {
 	return err
 }
 
-var routeResource = schema.GroupVersionResource{Group: "sip.instruments.com", Version: "v1alpha1", Resource: "siproutes"}
+var routeResource = sipGV.WithResource("siproutes")
 
 func (k *kube) ApplyRoute(ctx context.Context, name string, rules []map[string]any) error {
 	proxies, err := k.proxies(ctx)
@@ -532,7 +532,7 @@ func (k *kube) ApplyRoute(ctx context.Context, name string, rules []map[string]a
 	cur, err := res.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		_, err = res.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "sip.instruments.com/v1alpha1", "kind": "SIPRoute",
+			"apiVersion": sipGV.String(), "kind": "SIPRoute",
 			"metadata": map[string]any{"name": name, "namespace": k.ns}, "spec": spec,
 		}}, metav1.CreateOptions{})
 		return err
