@@ -1,0 +1,68 @@
+name: teamup-registrar-mock
+area: peers
+description: >
+  The TeamUp-shaped registrar mock, called straight (no edge): it challenges every INVITE as a proxy does (407),
+  and once answered, refuses one whose From host is an IP address (403); a From that names a host gets through. It
+  challenges a registration as a user agent does (401). The edge's outbound calls through TeamUp, with the From
+  host rewritten (#48) and the challenge answered at the edge (#50), are tested against it. Which of the registrar
+  modes TeamUp has is still to be decided by a test call (docs/peers.md); latest stands in.
+requires: [mock]
+backend:
+  routes:
+    "+15555550123":
+      challenge: {code: 401, realm: teamup.test, username: edge, password: s3cret}
+      registrar: {mode: latest}
+      steps:
+        - answer: {}
+    "*":
+      challenge: {code: 407, realm: teamup.test, username: edge, password: s3cret}
+      require: {fromName: true}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+raw:
+  - id: register-without-credentials
+    at: mock
+    message: |
+      REGISTER sip:{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:+15555550123@{{edge}}>;tag={{tag}}
+      To: <sip:+15555550123@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 REGISTER
+      Contact: <sip:edge@{{local}}>
+      Expires: 60
+      X-Sipbench-Call: {{bench}}
+      Content-Length: 0
+    expect:
+      status: 401
+      headers: {WWW-Authenticate: realm="teamup.test"}
+calls:
+  - id: from-a-name
+    at: mock
+    to: "+15555550100"
+    from: "+15555550123@edge.test"
+    auth: {username: edge, password: s3cret}
+    steps:
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      tonesHeard: [1000]
+      backend: {answered: true, challenged: 1}
+  - id: from-an-ip
+    at: mock
+    to: "+15555550100"
+    from: "+15555550123"
+    auth: {username: edge, password: s3cret}
+    expect:
+      status: 403
+      backend: {answered: false, challenged: 1}
+  - id: no-credentials
+    at: mock
+    to: "+15555550100"
+    from: "+15555550123@edge.test"
+    expect:
+      status: 407
+      backend: {calls: 0}

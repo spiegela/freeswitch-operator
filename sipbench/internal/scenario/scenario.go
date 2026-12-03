@@ -114,8 +114,12 @@ type Call struct {
 	At string `yaml:"at,omitempty"`
 	// Auth answers a 401 or 407 with digest credentials.
 	Auth *Auth `yaml:"auth,omitempty"`
-	// From is the calling user. Default "sipbench".
+	// From is the calling user, or user@host to name the From host too (default: the host called). Default
+	// "sipbench".
 	From string `yaml:"from,omitempty"`
+	// Domain is the host the Request-URI and To name, as a peer's termination hostname; the call is still sent to
+	// At's address. Default: that address.
+	Domain string `yaml:"domain,omitempty"`
 	// StartMs delays this call from the start of the scenario, so calls can overlap; with StartAfter, from the
 	// end of that action.
 	StartMs int `yaml:"startMs,omitempty"`
@@ -127,7 +131,8 @@ type Call struct {
 	Headers map[string]string `yaml:"headers,omitempty"`
 	// CancelAfterMs sends CANCEL if the call isn't answered within this time.
 	CancelAfterMs int `yaml:"cancelAfterMs,omitempty"`
-	// Steps run after the call is answered: tone, digits, wait, echo, hangup.
+	// Steps run after the call is answered: tone, digits, wait, echo, refer, hangup. A refer to a bare user names
+	// the runner's transfer target.
 	Steps []script.Step `yaml:"steps,omitempty"`
 	// DetectHz are the frequencies the caller listens for. Default: every frequency named in expectations,
 	// plus the bench's standard tones.
@@ -223,6 +228,8 @@ func (e SIPExpect) Message() (string, string) {
 type Expect struct {
 	// Status is the final response code to the INVITE: 200, 486, 487 (cancelled), 503...
 	Status int `yaml:"status"`
+	// ReferStatus is the response to the REFER the caller sent (a refer step): 202, or the far end's refusal.
+	ReferStatus int `yaml:"referStatus,omitempty"`
 	// ResponseHeaders must be on the final response. An empty value means present with any value.
 	ResponseHeaders map[string]string `yaml:"responseHeaders,omitempty"`
 	TonesHeard      []float64         `yaml:"tonesHeard,omitempty"`

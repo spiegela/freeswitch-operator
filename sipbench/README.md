@@ -72,13 +72,19 @@ Set `SIPBENCH_SIP_DEBUG=true` with `-log-level debug` to log every SIP message t
 ## Peer mocks
 
 A mock route can stand in for a peer (a carrier, a PBX) instead of a backend. The peer features at the edge are
-tested against these; scenarios 160–164 show each one on its own, called straight with `at: mock` (no edge).
+tested against these; scenarios 160–164, 166 (TeamUp-shaped) and 167 (Zoom-shaped) show each one on its own, called straight with `at: mock` (no edge).
 
 ```yaml
 backend:
   routes:
     "*":                                    # "*" takes every user no other route names
       require: {host: carrier.test, e164: true}   # else 404 (host) or 484 (not E.164)
+      steps: [{answer: {}}]
+    zoom:
+      require: {host: zoom.test, toHost: true, referTo: "+1"}  # To names host too (else 404); REFER to +1… (else 403)
+      steps: [{answer: {}}]
+    teamup:
+      require: {fromName: true}             # From host must be a name, not an IP (else 403)
       steps: [{answer: {}}]
     proxy-auth:
       challenge: {code: 407, realm: carrier.test, username: edge, password: s3cret}  # 401 (default) or 407
@@ -88,7 +94,11 @@ backend:
       steps: [{answer: {}}]                 # run on the caller's leg once a contact answers
 ```
 
-- **require** refuses a Request-URI the peer wouldn't take.
+- **require** refuses a Request-URI, To or From the peer wouldn't take, after any challenge. A REFER it takes, the
+  mock carries out: it calls the Refer-To and holds that leg until the call ends. A call sends a REFER with a
+  `refer: {to: user}` step (a bare user is the runner's transfer target) and checks the answer with
+  `expect: {referStatus: 202}`; `domain: zoom.test` names that host in its Request-URI and To while still sending
+  to `at`'s address, and `from: user@host` names its From host.
 - **challenge** asks for digest credentials on every INVITE and REGISTER without valid ones. The mock records how
   many challenges a call needed (`backend: {challenged: 1}`); the challenged INVITEs aren't legs of their own. A
   call answers a challenge with `auth: {username, password}`.
