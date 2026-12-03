@@ -133,7 +133,7 @@ func New(cfg Config) *Runner {
 // the far end's answer.
 func (r *Runner) callerRefer(ctx context.Context, d *diago.DialogClientSession, to string, cr *CallResult) error {
 	target := to
-	if !strings.HasPrefix(strings.ToLower(target), "sip") {
+	if !strings.Contains(target, ":") {
 		_, tport, err := net.SplitHostPort(r.cfg.TargetListen)
 		if err != nil {
 			return fmt.Errorf("no transfer target to refer to: %w", err)
@@ -550,7 +550,7 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 
 	recipient := sip.Uri{Scheme: "sip", User: c.To, Host: host, Port: port}
 	if c.Domain != "" {
-		recipient = sip.Uri{Scheme: "sip", User: c.To, Host: c.Domain}
+		recipient.Host, recipient.Port = c.Domain, 0
 	}
 	d, err := dg.NewDialog(recipient, diago.NewDialogOptions{Transport: transportUDP})
 	if err != nil {
