@@ -1,0 +1,151 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/spiegela/freeswitch-operator/sipbench/internal/scenario"
+)
+
+// routeSet is a scenario's SIPRoutes while they exist.
+type routeSet struct {
+	r       *Runner
+	names   []string
+	removed bool
+}
+
+// routeAgeGap separates the routes' creation: the API's creation time is in whole seconds, and the older route wins
+// a conflict.
+const routeAgeGap = 1100 * time.Millisecond
+
+// applyRoutes creates the scenario's routes in order, waits until every Kamailio has loaded them (failing if one
+// restarted or rolled meanwhile), and checks each route's expected conditions. It returns what it did, and any
+// condition that isn't as expected.
+func (r *Runner) applyRoutes(ctx context.Context, routes []scenario.SIPRoute) (*routeSet, string, []string, error) {
+	f := r.cfg.Fleet
+	before, err := f.ProxyPods(ctx)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	set := &routeSet{r: r}
+	_, fleetName, _ := strings.Cut(f.Name(), "/")
+	for i, rt := range routes {
+		if i > 0 {
+			time.Sleep(routeAgeGap)
+		}
+		if err := f.ApplyRoute(ctx, rt.Name, rulesForFleet(rt.Rules, fleetName)); err != nil {
+			return set, "", nil, fmt.Errorf("creating SIPRoute %s: %w", rt.Name, err)
+		}
+		set.names = append(set.names, rt.Name)
+	}
+	took, err := r.waitRoutes(ctx, before, set.names)
+	if err != nil {
+		return set, "", nil, err
+	}
+	var wrong []string
+	for _, rt := range routes {
+		if len(rt.Expect) == 0 {
+			continue
+		}
+		byParent, err := f.RouteConditions(ctx, rt.Name)
+		if err != nil {
+			return set, "", nil, err
+		}
+		for _, parent := range slices.Sorted(maps.Keys(byParent)) {
+			for _, typ := range slices.Sorted(maps.Keys(rt.Expect)) {
+				if got := byParent[parent][typ]; got != rt.Expect[typ] {
+					wrong = append(wrong, fmt.Sprintf("route %s on %s: %s is %q, want %q", rt.Name, parent, typ, got, rt.Expect[typ]))
+				}
+			}
+		}
+	}
+	return set, fmt.Sprintf("SIPRoutes %v loaded by every Kamailio in %s, with no restart or roll", set.names, took.Round(time.Second)), wrong, nil
+}
+
+// rulesForFleet is rules with each backendRef named scenario.RouteBackendFleet naming the run's FreeswitchCluster.
+func rulesForFleet(rules []map[string]any, fleet string) []map[string]any {
+	out := make([]map[string]any, len(rules))
+	for i, rule := range rules {
+		out[i] = maps.Clone(rule)
+		refs, _ := rule["backendRefs"].([]any)
+		if refs == nil {
+			continue
+		}
+		named := make([]any, len(refs))
+		for j, ref := range refs {
+			m, ok := ref.(map[string]any)
+			if ok && m["name"] == scenario.RouteBackendFleet {
+				m = maps.Clone(m)
+				m["name"] = fleet
+			}
+			if ok {
+				named[j] = m
+			} else {
+				named[j] = ref
+			}
+		}
+		out[i]["backendRefs"] = named
+	}
+	return out
+}
+
+// remove deletes the routes, once, and waits until every Kamailio has loaded the change.
+func (rs *routeSet) remove(ctx context.Context) (string, error) {
+	if rs == nil || rs.removed || len(rs.names) == 0 {
+		return "", nil
+	}
+	rs.removed = true
+	f := rs.r.cfg.Fleet
+	before, err := f.ProxyPods(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, n := range rs.names {
+		if err := f.DeleteRoute(ctx, n); err != nil {
+			return "", fmt.Errorf("deleting SIPRoute %s: %w", n, err)
+		}
+	}
+	took, err := rs.r.waitRoutes(ctx, before, nil)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("removed SIPRoutes %v; every Kamailio loaded the change in %s, with no restart or roll", rs.names, took.Round(time.Second)), nil
+}
+
+// waitRoutes waits until every Kamailio holds the current route tables and has reported on each route in present,
+// then checks no Kamailio pod was replaced, rolled or restarted since before.
+func (r *Runner) waitRoutes(ctx context.Context, before map[string]string, present []string) (time.Duration, error) {
+	f := r.cfg.Fleet
+	start := time.Now()
+	wctx, cancel := context.WithTimeout(ctx, peersWait)
+	defer cancel()
+	var detail string
+	for {
+		ok, d, err := f.RoutesLoaded(wctx, present)
+		if err == nil && ok {
+			break
+		}
+		if err != nil {
+			d = err.Error()
+		}
+		detail = d
+		select {
+		case <-wctx.Done():
+			return 0, fmt.Errorf("Kamailio didn't load the routes within %s: %s", peersWait, detail)
+		case <-time.After(2 * time.Second):
+		}
+	}
+	took := time.Since(start)
+	after, err := f.ProxyPods(ctx)
+	if err != nil {
+		return took, err
+	}
+	if !maps.Equal(before, after) {
+		return took, fmt.Errorf("a Kamailio pod restarted, rolled or was replaced: before %v, after %v", before, after)
+	}
+	return took, nil
+}

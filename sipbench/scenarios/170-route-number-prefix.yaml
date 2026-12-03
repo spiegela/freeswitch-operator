@@ -1,0 +1,39 @@
+name: route-number-prefix
+area: routes
+description: >
+  A SIPRoute with two prefix rules, +1555 and +155501, each setting X-Edge-Assistant. A call to +15550101234 takes
+  the longer prefix, one to +15559999 the shorter, and FreeSWITCH sees the rule in X-Edge-Route and the header the
+  rule set. A call matching no route goes to spec.dispatch as before, with neither header. Creating the route
+  reaches every Kamailio live, with no restart and no roll.
+requires: [proxy, fleet, mock]
+routes:
+  - name: numbers
+    rules:
+      - name: short
+        matches: [{number: {prefix: "+1555"}}]
+        filters: [{type: SetHeader, setHeader: {name: X-Edge-Assistant, value: short}}]
+        backendRefs: [{name: fleet}]
+      - name: long
+        matches: [{number: {prefix: "+155501"}}]
+        filters: [{type: SetHeader, setHeader: {name: X-Edge-Assistant, value: long}}]
+        backendRefs: [{name: fleet}]
+    expect: {Accepted: "True", ResolvedRefs: "True", Conflicted: "False"}
+calls:
+  - id: long
+    to: "+15550101234"
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Route: numbers/long, X-Edge-Assistant: long}}
+  - id: short
+    to: "+15559999"
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Route: numbers/short, X-Edge-Assistant: short}}
+  - id: unrouted
+    to: agent
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {noHeaders: [X-Edge-Route, X-Edge-Assistant]}

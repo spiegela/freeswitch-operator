@@ -56,3 +56,31 @@ func TestPeersByNameFollowTheName(t *testing.T) {
 		t.Fatalf("remove: %v, names left %v", err, ff.names)
 	}
 }
+
+func TestRoutesAppliedCheckedAndRemoved(t *testing.T) {
+	ff := &fakeFleet{proxyPods: map[string]string{"proxy-kamailio-0": "uid a, 0 restarts"},
+		routeConditions: map[string]map[string]map[string]string{"newer": {"proxy": {"Conflicted": "False"}}}}
+	r := New(Config{Fleet: ff})
+	rule := map[string]any{"matches": []any{map[string]any{"number": map[string]any{"prefix": "+1555"}}},
+		"backendRefs": []any{map[string]any{"name": scenario.RouteBackendFleet}, map[string]any{"name": "other"}}}
+	rs, msg, wrong, err := r.applyRoutes(context.Background(), []scenario.SIPRoute{
+		{Name: "older", Rules: []map[string]any{rule}},
+		{Name: "newer", Rules: []map[string]any{rule}, Expect: map[string]string{"Conflicted": "True"}},
+	})
+	if err != nil || !strings.Contains(msg, "[older newer] loaded") {
+		t.Fatalf("apply: %q, %v", msg, err)
+	}
+	refs := ff.routes["older"][0]["backendRefs"].([]any)
+	if refs[0].(map[string]any)["name"] == scenario.RouteBackendFleet || refs[1].(map[string]any)["name"] != "other" {
+		t.Errorf("backendRefs %v: fleet should name the run's FreeswitchCluster, others stay", refs)
+	}
+	if rule["backendRefs"].([]any)[0].(map[string]any)["name"] != scenario.RouteBackendFleet {
+		t.Error("the scenario's own rules must not change")
+	}
+	if !slices.Equal(wrong, []string{`route newer on proxy: Conflicted is "False", want "True"`}) {
+		t.Errorf("wrong %v", wrong)
+	}
+	if _, err := rs.remove(context.Background()); err != nil || len(ff.routes) != 0 {
+		t.Fatalf("remove: %v, left %v", err, ff.routes)
+	}
+}

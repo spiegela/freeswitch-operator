@@ -397,6 +397,19 @@ func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 		res.Status, res.Reason = statusFail, "peers: "+err.Error()
 		return res
 	}
+	// Its routes, after the Peers they may name.
+	if len(s.Routes) > 0 {
+		rs, msg, wrong, err := r.applyRoutes(ctx, s.Routes)
+		tl.routes = rs
+		if err != nil {
+			res.Status, res.Reason = statusFail, "routes: "+err.Error()
+			return res
+		}
+		tl.note("%s", msg)
+		for _, w := range wrong {
+			fail("%s", w)
+		}
+	}
 
 	// Raw messages, one exchange at a time, before the calls.
 	for _, x := range s.Raw {

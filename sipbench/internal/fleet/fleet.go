@@ -124,6 +124,8 @@ type Proxy struct {
 	SignalingAddresses []string
 	// MediaAddresses are what it publishes for the fleet's media (its status.media entry for the fleet).
 	MediaAddresses []string
+	// tables is its status.tables.
+	tables []table
 }
 
 // Current reports whether every pod runs the latest template and takes calls, and every Kamailio that dispatches
@@ -223,6 +225,18 @@ type Fleet interface {
 	// what is still to come. Each is a tag (a Peer's name, in either table), or "<tag> <address>/<bits>": the Peer's
 	// row for that source.
 	PeersLoaded(ctx context.Context, present, absent []string) (bool, string, error)
+	// ApplyRoute creates a SIPRoute naming every KamailioCluster that dispatches to the fleet, with these rules (as
+	// the API takes them), or replaces its rules.
+	ApplyRoute(ctx context.Context, name string, rules []map[string]any) error
+	// DeleteRoute deletes a SIPRoute; one already gone is no error.
+	DeleteRoute(ctx context.Context, name string) error
+	// RoutesLoaded reports whether every KamailioCluster that dispatches to the fleet has written, and every ready
+	// Kamailio pod loaded, its route and dialplan tables, and has reported on each route in present at its current
+	// generation (status.parents), and if not, what is still to come.
+	RoutesLoaded(ctx context.Context, present []string) (bool, string, error)
+	// RouteConditions are a route's conditions on each KamailioCluster that dispatches to the fleet: cluster, then
+	// type, to status.
+	RouteConditions(ctx context.Context, name string) (map[string]map[string]string, error)
 	// SetName serves a DNS name in the fleet's namespace with these IPv4 addresses (a Service with no selector,
 	// headless, and an EndpointSlice the runner writes), creating it or replacing its addresses, and returns the
 	// fully qualified name.
@@ -409,7 +423,7 @@ func (k *kube) proxies(ctx context.Context) ([]Proxy, error) {
 		if !dispatches {
 			continue
 		}
-		p := Proxy{Name: u.GetName()}
+		p := Proxy{Name: u.GetName(), tables: obj.Status.Tables}
 		for _, t := range obj.Status.Tables {
 			if t.Name == "dispatcher" {
 				p.Loaded = t.Hash != "" && t.ReloadedHash == t.Hash
@@ -495,6 +509,144 @@ func (k *kube) DeletePeer(ctx context.Context, name string) error {
 		return nil
 	}
 	return err
+}
+
+var routeResource = schema.GroupVersionResource{Group: "sip.instruments.com", Version: "v1alpha1", Resource: "siproutes"}
+
+func (k *kube) ApplyRoute(ctx context.Context, name string, rules []map[string]any) error {
+	proxies, err := k.proxies(ctx)
+	if err != nil {
+		return err
+	}
+	parents := make([]any, 0, len(proxies))
+	for _, p := range proxies {
+		parents = append(parents, map[string]any{"name": p.Name})
+	}
+	rs := make([]any, len(rules))
+	for i, r := range rules {
+		rs[i] = r
+	}
+	spec := map[string]any{"parentRefs": parents, "rules": rs}
+	res := k.dyn.Resource(routeResource).Namespace(k.ns)
+	cur, err := res.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = res.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "sip.instruments.com/v1alpha1", "kind": "SIPRoute",
+			"metadata": map[string]any{"name": name, "namespace": k.ns}, "spec": spec,
+		}}, metav1.CreateOptions{})
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	cur.Object["spec"] = spec
+	_, err = res.Update(ctx, cur, metav1.UpdateOptions{})
+	return err
+}
+
+func (k *kube) DeleteRoute(ctx context.Context, name string) error {
+	err := k.dyn.Resource(routeResource).Namespace(k.ns).Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// routeStatus is a SIPRoute's generation and its conditions on each parent.
+type routeStatus struct {
+	Metadata struct {
+		Generation int64 `json:"generation"`
+	} `json:"metadata"`
+	Status struct {
+		Parents []struct {
+			ParentRef struct {
+				Name string `json:"name"`
+			} `json:"parentRef"`
+			Conditions []struct {
+				Type               string `json:"type"`
+				Status             string `json:"status"`
+				ObservedGeneration int64  `json:"observedGeneration"`
+			} `json:"conditions"`
+		} `json:"parents"`
+	} `json:"status"`
+}
+
+func (k *kube) routeStatus(ctx context.Context, name string) (*routeStatus, error) {
+	u, err := k.dyn.Resource(routeResource).Namespace(k.ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(u.Object)
+	if err != nil {
+		return nil, err
+	}
+	var rs routeStatus
+	return &rs, json.Unmarshal(b, &rs)
+}
+
+func (k *kube) RouteConditions(ctx context.Context, name string) (map[string]map[string]string, error) {
+	rs, err := k.routeStatus(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]string{}
+	for _, p := range rs.Status.Parents {
+		out[p.ParentRef.Name] = map[string]string{}
+		for _, c := range p.Conditions {
+			out[p.ParentRef.Name][c.Type] = c.Status
+		}
+	}
+	return out, nil
+}
+
+// RoutesLoaded reports, for each KamailioCluster that dispatches to the fleet, whether its status shows the route
+// and dialplan tables its ConfigMap holds, every ready pod has loaded them, and each route in present has its
+// conditions for the cluster at its current generation.
+func (k *kube) RoutesLoaded(ctx context.Context, present []string) (bool, string, error) {
+	proxies, err := k.proxies(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	var waiting []string
+	for _, p := range proxies {
+		for _, name := range []string{"route", "dialplan"} {
+			content, err := k.ConfigMapKey(ctx, p.Name+"-kamailio-dispatcher", name)
+			if err != nil {
+				return false, "", err
+			}
+			t := table{}
+			for _, st := range p.tables {
+				if st.Name == name {
+					t = st
+				}
+			}
+			switch {
+			case t.Hash != contentHash(content):
+				waiting = append(waiting, fmt.Sprintf("%s: status doesn't show the written %s table yet", p.Name, name))
+			case t.ReloadedHash != t.Hash:
+				waiting = append(waiting, fmt.Sprintf("%s: not every pod has loaded its %s table", p.Name, name))
+			}
+		}
+		for _, r := range present {
+			rs, err := k.routeStatus(ctx, r)
+			if err != nil {
+				return false, "", err
+			}
+			reported := false
+			for _, ps := range rs.Status.Parents {
+				if ps.ParentRef.Name == p.Name && len(ps.Conditions) > 0 && ps.Conditions[0].ObservedGeneration == rs.Metadata.Generation {
+					reported = true
+				}
+			}
+			if !reported {
+				waiting = append(waiting, fmt.Sprintf("%s: no status for route %s yet", p.Name, r))
+			}
+		}
+	}
+	if len(proxies) == 0 {
+		return false, "no KamailioCluster dispatches to the fleet", nil
+	}
+	return len(waiting) == 0, strings.Join(waiting, "; "), nil
 }
 
 // PeersLoaded reports, for each KamailioCluster that dispatches to the fleet, whether the permissions and peermatch

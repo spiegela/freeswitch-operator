@@ -1,0 +1,22 @@
+name: route-reject
+area: routes
+description: >
+  A Reject filter bars a prefix: a call to +19005551234 gets 403 from Kamailio and never reaches FreeSWITCH, while
+  a call to another number connects.
+requires: [proxy, fleet, mock]
+routes:
+  - name: barring
+    rules:
+      - matches: [{number: {prefix: "+1900"}}]
+        filters: [{type: Reject, reject: {code: 403}}]
+calls:
+  - id: barred
+    to: "+19005551234"
+    expect:
+      status: 403
+      backend: {calls: 0}
+  - id: other
+    to: agent
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200

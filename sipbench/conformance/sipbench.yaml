@@ -473,3 +473,79 @@ cases:
       and the runner's call reaches the backend with X-Edge-Peer naming the Peer.
     status: covered
     scenarios: [peer-by-name]
+
+  - id: sb-route-number-prefix
+    ref: route-number-prefix
+    title: A SIPRoute picks a call's rule by number prefix, the longest first, and says which in X-Edge-Route
+    area: call-setup
+    component: proxy
+    expect: >
+      Of two prefix rules, a call takes the longer prefix that matches; FreeSWITCH sees X-Edge-Route naming the rule
+      and the X-Edge-* header the rule set. A call matching no route goes to spec.dispatch with neither header.
+      Creating the route reaches every Kamailio live: no restart, no roll.
+    status: covered
+    scenarios: [route-number-prefix]
+
+  - id: sb-route-exact-user
+    ref: route-exact-user
+    title: An exact called user, a number or a name, beats any prefix
+    area: call-setup
+    component: proxy
+    expect: >
+      A call to a number with an exact rule takes it over a matching prefix rule; a neighbouring number takes the
+      prefix; a name (SUPPORT) routes by its exact rule.
+    status: covered
+    scenarios: [route-exact-user]
+
+  - id: sb-route-from-peer
+    ref: route-from-peer
+    title: A route match narrowed to a Peer beats one for anyone at equal prefix length, and not a longer prefix
+    area: call-setup
+    component: proxy
+    expect: >
+      From the Peer, a call takes the fromPeer rule over an equal-length prefix for anyone, but a longer prefix for
+      anyone over both.
+    status: covered
+    scenarios: [route-from-peer]
+
+  - id: sb-route-rewrite
+    ref: route-rewrite
+    title: A route's RewriteNumber filter rewrites the called number before FreeSWITCH sees it
+    area: call-setup
+    component: proxy
+    expect: >
+      +12125550199 reaches the backend as 12125550199 (the backend refuses only the rewritten number, and the edge's
+      fallback says USER_BUSY).
+    status: covered
+    scenarios: [route-rewrite]
+
+  - id: sb-route-reject
+    ref: route-reject
+    title: A route's Reject filter bars a prefix at Kamailio
+    area: security
+    component: proxy
+    expect: A call to a barred prefix gets the route's code (403) and never reaches FreeSWITCH; other calls connect.
+    status: covered
+    scenarios: [route-reject]
+
+  - id: sb-route-conflict
+    ref: route-conflict
+    title: Two routes claiming one match, the older keeps it and the newer says Conflicted
+    area: call-setup
+    component: proxy
+    expect: >
+      The call takes the older route's rule; the newer route reports Conflicted True and its other rule still
+      routes calls.
+    status: covered
+    scenarios: [route-conflict]
+
+  - id: sb-route-unresolved-backend
+    ref: route-unresolved-backend
+    title: A route's backend that doesn't resolve is skipped, never replaced by spec.dispatch
+    area: call-setup
+    component: proxy
+    expect: >
+      With a missing fleet before the run's, the call reaches the run's fleet; with only a missing fleet, the call
+      gets 503 and never reaches FreeSWITCH. Both routes report ResolvedRefs False.
+    status: covered
+    scenarios: [route-unresolved-backend]

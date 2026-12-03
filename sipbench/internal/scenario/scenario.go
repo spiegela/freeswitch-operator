@@ -39,6 +39,10 @@ type Scenario struct {
 	// the fleet, and deleted when it ends (or by a removePeers action). Each change waits until every Kamailio has
 	// loaded it, and fails if a Kamailio pod restarted or the fleet rolled meanwhile: peers are data. Needs the fleet.
 	Peers []Peer `yaml:"peers,omitempty"`
+	// Routes are SIPRoutes created after the Peers, in order (a second apart, so each is older than the next), each
+	// naming every KamailioCluster that dispatches to the fleet, and deleted when the scenario ends. Each waits
+	// until every Kamailio has loaded the route tables, with no restart or roll. Needs the fleet.
+	Routes []SIPRoute `yaml:"routes,omitempty"`
 	// Backend routes are added to the mock backend for this scenario (merged over its defaults).
 	Backend *Backend `yaml:"backend,omitempty"`
 	// Target is how the runner's transfer target answers. Defaults to answering and playing 1800 Hz.
@@ -82,6 +86,21 @@ type Peer struct {
 	// Match is the Peer's spec.match, which tells it apart from Peers sharing its sources.
 	Match *PeerMatch `yaml:"match,omitempty"`
 }
+
+// SIPRoute is a SIPRoute resource the scenario creates.
+type SIPRoute struct {
+	// Name is the route's; a rule is "<name>/<rule name or index>" in X-Edge-Route.
+	Name string `yaml:"name"`
+	// Rules are the route's spec.rules, as the API takes them. A backendRef named RouteBackendFleet is the run's
+	// FreeswitchCluster.
+	Rules []map[string]any `yaml:"rules"`
+	// Expect are conditions the route must have, by type ("True" or "False"), on every KamailioCluster once loaded:
+	// Accepted, ResolvedRefs, Conflicted.
+	Expect map[string]string `yaml:"expect,omitempty"`
+}
+
+// RouteBackendFleet as a SIPRoute backendRef's name is the run's FreeswitchCluster.
+const RouteBackendFleet = "fleet"
 
 // PeerMatch is a Peer's spec.match: exactly one of a header and called number prefixes.
 type PeerMatch struct {
@@ -827,6 +846,9 @@ func (s *Scenario) Validate() error {
 	if err := errors.Join(s.validateRaw(), s.validatePeers()); err != nil {
 		return err
 	}
+	if err := s.validateRoutes(); err != nil {
+		return err
+	}
 	ids := map[string]bool{}
 	for i, c := range s.Calls {
 		if c.ID == "" {
@@ -1274,6 +1296,27 @@ func (s *Scenario) validatePeers() error {
 	return nil
 }
 
+// validateRoutes checks what the API server can't: each route has a name no other has, and rules. The API server
+// checks the rest when the runner creates it.
+func (s *Scenario) validateRoutes() error {
+	names := map[string]bool{}
+	for i, r := range s.Routes {
+		if r.Name == "" || names[r.Name] {
+			return fmt.Errorf("route %d: a name, and one no other route has, is required", i+1)
+		}
+		names[r.Name] = true
+		if len(r.Rules) == 0 {
+			return fmt.Errorf("route %q: rules are required", r.Name)
+		}
+		for typ, st := range r.Expect {
+			if st != "True" && st != "False" {
+				return fmt.Errorf("route %q: expect %s is %q, not True or False", r.Name, typ, st)
+			}
+		}
+	}
+	return nil
+}
+
 func validateNameAddresses(n *Name) error {
 	if len(n.Addresses) == 0 {
 		return fmt.Errorf("name %q: addresses are required", n.Name)
@@ -1294,7 +1337,7 @@ func (s *Scenario) NeedsFleet() bool {
 			return true
 		}
 	}
-	return s.addressesFromFleet() || len(s.Peers) > 0 || len(s.Names) > 0 || slices.ContainsFunc(s.Raw, func(x Raw) bool { return x.At == AtNode })
+	return s.addressesFromFleet() || len(s.Peers) > 0 || len(s.Routes) > 0 || len(s.Names) > 0 || slices.ContainsFunc(s.Raw, func(x Raw) bool { return x.At == AtNode })
 }
 
 func (s *Scenario) addressesFromFleet() bool {

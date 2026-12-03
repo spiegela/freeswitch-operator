@@ -30,6 +30,10 @@ rules:
   - apiGroups: ["sip.instruments.com"]
     resources: ["peers"]
     verbs: ["get", "create", "update", "delete"]
+  # A scenario's SIPRoutes (routes:), created and deleted around it.
+  - apiGroups: ["sip.instruments.com"]
+    resources: ["siproutes"]
+    verbs: ["get", "create", "update", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
     # patch: the fail-over annotation (failOverOf).
