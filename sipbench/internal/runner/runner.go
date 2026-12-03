@@ -231,10 +231,10 @@ type CallResult struct {
 	Status          int               `json:"status"`
 	ResponseHeaders map[string]string `json:"responseHeaders,omitempty"`
 	// ReferStatus is the response to the REFER the caller sent, if it sent one.
-	ReferStatus int `json:"referStatus,omitempty"`
-	Codec           string            `json:"codec,omitempty"`
-	TonesHeard      []float64         `json:"tonesHeard"`
-	AudioGapsMs     map[string]int    `json:"audioGapsMs,omitempty"`
+	ReferStatus int            `json:"referStatus,omitempty"`
+	Codec       string         `json:"codec,omitempty"`
+	TonesHeard  []float64      `json:"tonesHeard"`
+	AudioGapsMs map[string]int `json:"audioGapsMs,omitempty"`
 	// AudioBackAt is, per tone heard, when it came back after its longest gap (see tone.Detector.BackAfterLongestGap).
 	AudioBackAt map[string]time.Time `json:"audioBackAt,omitempty"`
 	Digits      string               `json:"digits"`
