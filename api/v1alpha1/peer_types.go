@@ -38,6 +38,18 @@ const (
 	PeerReasonResolved = "Resolved"
 	// PeerReasonResolveFailed: a name didn't resolve. Its last addresses (in status.resolved) stay in use.
 	PeerReasonResolveFailed = "ResolveFailed"
+
+	// PeerAvailable, in a status.parents entry, is True while at least one of spec.destinations is up on every
+	// active Kamailio of the parent, as its dispatcher's probes see it ("2/2 destinations up"). Only a Peer with
+	// destinations, once the parent has read them, has it.
+	PeerAvailable = "Available"
+	// PeerReasonDestinationsUp: at least one destination is up.
+	PeerReasonDestinationsUp = "DestinationsUp"
+	// PeerReasonDestinationsDown: no destination is up.
+	PeerReasonDestinationsDown = "DestinationsDown"
+
+	// PeerSetIDMin is the first dispatcher set ID a Peer's destinations take; fleets keep 1-99.
+	PeerSetIDMin = 100
 )
 
 // PeerParentRef names a KamailioCluster in the Peer's namespace.
@@ -75,6 +87,31 @@ type PeerSpec struct {
 	// checked before called-number rules.
 	// +optional
 	Match *PeerMatch `json:"match,omitempty"`
+
+	// destinations are where calls to the peer go, in failover order: the first that is up takes each call, and a
+	// call it answers with 503, or doesn't answer, goes on to the next. Each is the peer's dispatcher set in its
+	// parents' Kamailio, from set 100 up (status.parents[].setID), reloaded live. A request from one of the parents'
+	// FreeSWITCH nodes whose Request-URI host is the Peer's name goes there, with the destination as its host.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(d, self.exists_one(e, e.uri == d.uri))",message="each destination is listed once"
+	// +listType=atomic
+	// +optional
+	Destinations []PeerDestination `json:"destinations,omitempty"`
+}
+
+// PeerDestination is one signaling address of a peer.
+type PeerDestination struct {
+	// uri of the destination: sip:<host>[:<port>][;transport=udp|tcp]. A host name is resolved by Kamailio when it
+	// loads the set.
+	// +kubebuilder:validation:MinLength=5
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^sip:(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?)(:[0-9]{1,5})?(;transport=(udp|tcp))?$`
+	URI string `json:"uri"`
+
+	// healthCheck: Kamailio probes the destination with OPTIONS (every 10 s; two misses take it out of rotation,
+	// and an answer brings it back). False: never probed, and always taken as up. Default true.
+	// +optional
+	HealthCheck *bool `json:"healthCheck,omitempty"`
 }
 
 // PeerMatch is one rule that picks out a peer's requests among those from sources other Peers share. Exactly one
@@ -127,8 +164,14 @@ type PeerParentStatus struct {
 	// parentRef is the KamailioCluster.
 	ParentRef PeerParentRef `json:"parentRef"`
 
+	// setID is the dispatcher set holding spec.destinations in this parent's Kamailio, from 100 up, kept for as long
+	// as the Peer has destinations and is Accepted there.
+	// +optional
+	SetID *int32 `json:"setID,omitempty"`
+
 	// conditions: Accepted (False with reason Conflicted when an older Peer, or a spec.trustedPeers entry, claims an
-	// overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working).
+	// overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working),
+	// and Available, for a Peer with destinations ("1/2 destinations up").
 	// +listType=map
 	// +listMapKey=type
 	// +optional

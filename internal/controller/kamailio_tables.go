@@ -47,7 +47,7 @@ var dbtextEscape = strings.NewReplacer(`\`, `\\`, `:`, `\:`).Replace
 // versionTable lists each table's version as its module expects it.
 func versionTable() string {
 	return dbtextTable("id(int,auto) table_name(string) table_version(int)", [][]string{
-		{"1", addressTableKey, "6"}, {"2", peerMatchTableKey, "2"}, {"3", routeTableKey, "2"}, {"4", dialplanTableKey, "2"},
+		{"1", addressTableKey, "6"}, {"2", peerMatchTableKey, "2"}, {"3", routeTableKey, "2"}, {"4", dialplanTableKey, "2"}, {"5", peerTableKey, "2"},
 	})
 }
 

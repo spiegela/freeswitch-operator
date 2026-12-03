@@ -137,7 +137,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			return ctrl.Result{}, err
 		}
 	}
-	claims, resolveAgain, err := r.syncPeers(ctx, &kc, status)
+	claims, peerSets, resolveAgain, err := r.syncPeers(ctx, &kc, status)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -199,11 +199,12 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// hold back the failover that moves its address.
 	healthAgain, healthErr := r.syncHealth(ctx, &kc, fleet, cfg, pods, nodes, status)
 
-	requeue, err := r.syncTables(ctx, &kc, fleet, cfg, token, sets, claims, routes, pods, status)
+	requeue, err := r.syncTables(ctx, &kc, fleet, cfg, token, sets, claims, peerSets, routes, pods, status)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	requeue = minPositive(minPositive(requeue, healthAgain), resolveAgain)
+	availableAgain := r.syncPeerAvailable(ctx, &kc, fleet, cfg, token, peerSets, pods)
+	requeue = minPositive(minPositive(minPositive(requeue, healthAgain), resolveAgain), availableAgain)
 	status.Replicas = int32(len(pods))
 	status.ReadyReplicas = ready
 	status.UpdatedReplicas = updated
@@ -634,13 +635,22 @@ type kamailioTable struct {
 // version table) to its ConfigMap when one changes, takes destinations that left the dispatcher list out of every
 // Kamailio pod at once, and, once the kubelet has had time to update the mounted files, has the pods reload each
 // table that changed, checking that each did. It returns how long to wait before a reload is due or retried, or zero.
-func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, routes routeTables, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
+func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, peerSets []peerSet, routes routeTables, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
 	log := logf.FromContext(ctx)
 	dispatcher, want := combineDispatcherLists(sets)
+	peerList, peerWant := peerDispatcherList(peerSets)
+	dispatcher += peerList
+	maps.Copy(want, peerWant)
+	peers, wantPeers := peerTable(peerSets)
 	addresses, wantAddresses := addressTable(claims)
 	matches, wantMatches := peerMatchTable(claims)
 	// peermatch before permissions: a shared source's new row then finds its rules already there.
 	tables := []kamailioTable{
+		// The peer htable before the dispatcher list: a new destination's first probe result then finds its Peer's
+		// name for the gauge, and route[PEER_SET] a set that is loaded or about to be.
+		{name: peerTableKey, key: peerTableKey, content: peers, reload: func(ctx context.Context, n DispatcherNotifier) error {
+			return n.ReloadHTable(ctx, peerTableKey, wantPeers)
+		}},
 		{name: "dispatcher", key: dispatcherListKey, content: dispatcher, reload: func(ctx context.Context, n DispatcherNotifier) error { return n.Reload(ctx, want) }},
 		{name: peerMatchTableKey, key: peerMatchTableKey, content: matches, reload: func(ctx context.Context, n DispatcherNotifier) error {
 			return n.ReloadHTable(ctx, peerMatchTableKey, wantMatches)
@@ -713,7 +723,7 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	if notifier == nil || !pending {
 		return 0, nil
 	}
-	if status.Tables[0].ReloadedHash != status.Tables[0].Hash {
+	if d := status.Tables[slices.IndexFunc(status.Tables, func(t sipv1alpha1.KamailioTable) bool { return t.Name == "dispatcher" })]; d.ReloadedHash != d.Hash {
 		var uris []string
 		for _, id := range slices.Sorted(maps.Keys(want)) {
 			uris = append(uris, want[id]...)

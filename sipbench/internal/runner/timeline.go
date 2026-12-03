@@ -226,6 +226,13 @@ func (t *timeline) do(ctx context.Context, a *scenario.Action) (string, error) {
 	case a.MoveName != nil:
 		return t.peers.moveName(ctx, a.MoveName)
 
+	case a.DownDestination != "":
+		t.peers.eps[a.DownDestination].down.Store(true)
+		return "peer endpoint " + a.DownDestination + " stopped answering", nil
+
+	case a.WaitPeerAvailable != nil:
+		return t.r.waitPeerAvailable(ctx, a.WaitPeerAvailable)
+
 	case a.DrainNodeOf != "":
 		m, err := t.memberOf(ctx, a.DrainNodeOf)
 		if err != nil {

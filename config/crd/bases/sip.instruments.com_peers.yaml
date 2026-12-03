@@ -48,6 +48,37 @@ spec:
           spec:
             description: spec defines the desired state of Peer
             properties:
+              destinations:
+                description: |-
+                  destinations are where calls to the peer go, in failover order: the first that is up takes each call, and a
+                  call it answers with 503, or doesn't answer, goes on to the next. Each is the peer's dispatcher set in its
+                  parents' Kamailio, from set 100 up (status.parents[].setID), reloaded live. A request from one of the parents'
+                  FreeSWITCH nodes whose Request-URI host is the Peer's name goes there, with the destination as its host.
+                items:
+                  description: PeerDestination is one signaling address of a peer.
+                  properties:
+                    healthCheck:
+                      description: |-
+                        healthCheck: Kamailio probes the destination with OPTIONS (every 10 s; two misses take it out of rotation,
+                        and an answer brings it back). False: never probed, and always taken as up. Default true.
+                      type: boolean
+                    uri:
+                      description: |-
+                        uri of the destination: sip:<host>[:<port>][;transport=udp|tcp]. A host name is resolved by Kamailio when it
+                        loads the set.
+                      maxLength: 256
+                      minLength: 5
+                      pattern: ^sip:(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?)(:[0-9]{1,5})?(;transport=(udp|tcp))?$
+                      type: string
+                  required:
+                  - uri
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: each destination is listed once
+                  rule: self.all(d, self.exists_one(e, e.uri == d.uri))
               match:
                 description: |-
                   match tells this peer apart from other Peers whose sources it shares (a platform such as Twilio or Zoom
@@ -211,7 +242,8 @@ spec:
                     conditions:
                       description: |-
                         conditions: Accepted (False with reason Conflicted when an older Peer, or a spec.trustedPeers entry, claims an
-                        overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working).
+                        overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working),
+                        and Available, for a Peer with destinations ("1/2 destinations up").
                       items:
                         description: Condition contains details for one aspect of
                           the current state of this API Resource.
@@ -282,6 +314,12 @@ spec:
                       required:
                       - name
                       type: object
+                    setID:
+                      description: |-
+                        setID is the dispatcher set holding spec.destinations in this parent's Kamailio, from 100 up, kept for as long
+                        as the Peer has destinations and is Accepted there.
+                      format: int32
+                      type: integer
                   required:
                   - parentRef
                   type: object

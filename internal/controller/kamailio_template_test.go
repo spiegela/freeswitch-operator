@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	sipv1alpha1 "github.com/spiegela/freeswitch-operator/api/v1alpha1"
 )
@@ -25,9 +26,9 @@ var kamailioConfigCases = map[string]kamailioConfigData{
 // the permissions address table as it starts, so the configs are checked against the operator's own rendering.
 const cfgTablesDir = "/cfg/tables"
 
-// writeTables writes the tables a fleet with these claims and routes gets into dir: the version table, the address
-// table, the peermatch, route and dialplan tables, and an empty dispatcher list.
-func writeTables(t *testing.T, dir string, claims []sourceClaim, routes []sipv1alpha1.SIPRoute, sets []dispatchSet) {
+// writeTables writes the tables a fleet with these claims, routes and Peer sets gets into dir: the version table, the
+// address table, the peermatch, peer, route and dialplan tables, and a dispatcher list of the Peers' sets alone.
+func writeTables(t *testing.T, dir string, claims []sourceClaim, routes []sipv1alpha1.SIPRoute, sets []dispatchSet, peerSets ...peerSet) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -35,13 +36,16 @@ func writeTables(t *testing.T, dir string, claims []sourceClaim, routes []sipv1a
 	address, _ := addressTable(claims)
 	matches, _ := peerMatchTable(claims)
 	list, _ := combineDispatcherLists(nil)
+	peerList, _ := peerDispatcherList(peerSets)
+	list += peerList
+	peers, _ := peerTable(peerSets)
 	tags := make([]string, 0, len(claims))
 	for _, c := range claims {
 		tags = append(tags, c.tag)
 	}
 	rt, _ := renderRoutes(routes, sets, tags)
 	for name, body := range map[string]string{addressTableKey: address, peerMatchTableKey: matches, versionTableKey: versionTable(), dispatcherListKey: list,
-		routeTableKey: rt.route, dialplanTableKey: rt.dialplan} {
+		routeTableKey: rt.route, dialplanTableKey: rt.dialplan, peerTableKey: peers} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -79,6 +83,13 @@ func TestKamailioConfigRenders(t *testing.T) {
 		// tables-routes: check-kamailio-routes' SIPRoutes, the client network as the Peer bench.
 		bench, _ := peerClaims(nil, []sipv1alpha1.Peer{{ObjectMeta: metav1.ObjectMeta{Name: "bench"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.0/24"}}}}, nil)
 		writeTables(t, filepath.Join(out, "tables-routes"), bench, checkRoutes(), []dispatchSet{{cluster: "east", setID: 1}, {cluster: "west", setID: 2}})
+		// tables-destinations: check-kamailio-peers' Peer carrier-a, its sources on a documentation range, with four
+		// destinations on the check's network: two probed, then two not.
+		carrier := sipv1alpha1.Peer{ObjectMeta: metav1.ObjectMeta{Name: "carrier-a"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"203.0.113.0/28"},
+			Destinations: []sipv1alpha1.PeerDestination{{URI: "sip:172.30.0.41:5060"}, {URI: "sip:172.30.0.42:5060"},
+				{URI: "sip:172.30.0.43:5060", HealthCheck: ptr.To(false)}, {URI: "sip:172.30.0.44:5060", HealthCheck: ptr.To(false)}}}}
+		claims, _ = peerClaims(nil, []sipv1alpha1.Peer{carrier}, nil)
+		writeTables(t, filepath.Join(out, "tables-destinations"), claims, nil, nil, peerSet{peer: &carrier, setID: 100})
 	}
 	for name, d := range kamailioConfigCases {
 		cfg, err := renderKamailioConfig(d)
@@ -121,8 +132,10 @@ func TestKamailioConfigRouting(t *testing.T) {
 		}
 	}
 	// A node's request over TCP comes from an ephemeral port: our nodes are matched on the address alone.
-	if strings.Contains(cfg, "ds_is_from_list()") || !strings.Contains(cfg, `	if (ds_is_from_list("-1", "3")) {`) {
-		t.Error(`every "from our nodes" check must ignore the port`)
+	// Only the FreeSWITCH sets are our nodes: a Peer's destinations are sets too.
+	if strings.Contains(cfg, "ds_is_from_list()") || strings.Contains(cfg, `ds_is_from_list("-1"`) ||
+		!strings.Contains(cfg, `	if (ds_is_from_list("2", "3")) {`) || !strings.Contains(cfg, `	if (ds_is_from_list("1", "3")) {`) {
+		t.Error(`every "from our nodes" check must ignore the port, and look at the FreeSWITCH sets alone`)
 	}
 	// HTTP on the public SIP port gets no answer at all.
 	rpc := cfg[strings.Index(cfg, "if ($Rp != RPC_PORT) {"):]
@@ -149,7 +162,7 @@ func TestKamailioConfigPeers(t *testing.T) {
 		`modparam("db_text", "db_mode", 1)`, // or a reload reads db_text's cached copy
 		`modparam("permissions", "load_backends", 1)`,
 		`#!define TABLES_URL "text:///cfg/tables"`,
-		`if (!ds_is_from_list("-1", "3") && $sht(admitted=>$si) == $null) {`,
+		`if (!route(FROM_NODE) && $sht(admitted=>$si) == $null) {`,
 		`if (!allow_source_address("1")) {`,
 		`prom_counter_inc("rejected_requests_total", "1", "untrusted_source");`,
 		`remove_hf_re("^X-Edge-");`,
@@ -170,6 +183,35 @@ func TestKamailioConfigPeers(t *testing.T) {
 	}
 	if strings.Contains(cfg, "ipops") {
 		t.Error("sources come from the address table, not the config")
+	}
+}
+
+func TestKamailioConfigPeerDestinations(t *testing.T) {
+	cfg, err := renderKamailioConfig(kamailioConfigCases["one-set"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`modparam("htable", "htable", "peer=>size=8;dbtable=peer;")`,
+		`modparam("xhttp_prom", "prom_gauge", "name=peer_destination_up; label=peer:uri")`,
+		`listen=udp:BIND_ADDR:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT name "public"`,
+		`listen=udp:0.0.0.0:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT name "public"`,
+		`prom_gauge_set("peer_destination_up", "0", "$sht(peer=>dst::$ru)", "$ru");`,
+		`prom_gauge_set("peer_destination_up", "1", "$sht(peer=>dst::$ru)", "$ru");`,
+		`if (!ds_select_domain("$var(set)", "8")) {`,
+		`if (ds_next_domain()) {`,
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("rendered config lacks %q", want)
+		}
+	}
+	// Only a node's request goes to a Peer's set: a peer's requests take the inbound path.
+	node := cfg[strings.Index(cfg, "	if (route(FROM_NODE)) {"):]
+	if node = node[:strings.Index(node, "}")]; !strings.Contains(node, "route(PEER_SET);") {
+		t.Errorf("a node's request isn't offered to the Peers' sets:\n%s", node)
+	}
+	if strings.Count(cfg, "route(PEER_SET)") != 1 {
+		t.Error("route(PEER_SET) belongs on the node's path alone")
 	}
 }
 

@@ -2,10 +2,12 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/scenario"
@@ -21,6 +23,7 @@ type peerSet struct {
 	peers   []scenario.Peer
 	names   map[string][]string // each name's addresses, as served now
 	self    string              // the runner's address as the edge sees it, once learnt
+	eps     endpoints           // the Peers' destinations, served by the runner
 	removed bool
 }
 
@@ -69,6 +72,11 @@ func (r *Runner) applyPeers(ctx context.Context, names []scenario.Name, peers []
 		}
 		set.names[n.Name], fqdns[n.Name] = addrs, fqdn
 	}
+	eps, uris, err := r.startEndpoints(&scenario.Scenario{Peers: peers})
+	if err != nil {
+		return set, "", err
+	}
+	set.eps, r.endpoints = eps, eps
 	present := make([]string, 0, len(peers))
 	for _, p := range peers {
 		present = append(present, p.Name)
@@ -94,13 +102,28 @@ func (r *Runner) applyPeers(ctx context.Context, names []scenario.Name, peers []
 		if p.Match != nil {
 			match = p.Match
 		}
-		if err := f.ApplyPeer(ctx, p.Name, sources, match); err != nil {
+		var dests []map[string]any
+		for _, d := range p.Destinations {
+			dest := map[string]any{"uri": uris[d.Endpoint]}
+			if d.HealthCheck != nil {
+				dest["healthCheck"] = *d.HealthCheck
+			}
+			dests = append(dests, dest)
+		}
+		var destinations any
+		if dests != nil {
+			destinations = dests
+		}
+		if err := f.ApplyPeer(ctx, p.Name, sources, match, destinations); err != nil {
 			return set, "", fmt.Errorf("creating Peer %s: %w", p.Name, err)
 		}
 	}
 	took, err := r.waitPeers(ctx, before, present, nil)
 	if err != nil {
 		return set, "", err
+	}
+	if len(uris) > 0 {
+		present = append(present, fmt.Sprintf("destinations %v", uris))
 	}
 	return set, fmt.Sprintf("Peers %v loaded by every Kamailio in %s, with no restart or roll (runner seen as %s)", present, took.Round(time.Second), orNone([]string{set.self})), nil
 }
@@ -185,8 +208,13 @@ func (ps *peerSet) remove(ctx context.Context) (string, error) {
 		}
 	}
 	took, err := ps.r.waitPeers(ctx, before, nil, tags)
+	ps.eps.stop()
 	if err != nil {
 		return "", err
+	}
+	// Checked once the Peers are gone: Kamailio probes a destination until then.
+	if fails := ps.eps.probeFailures(); len(fails) > 0 {
+		return "", errors.New(strings.Join(fails, "; "))
 	}
 	return fmt.Sprintf("removed Peers %v; every Kamailio loaded the change in %s, with no restart or roll", tags, took.Round(time.Second)), nil
 }

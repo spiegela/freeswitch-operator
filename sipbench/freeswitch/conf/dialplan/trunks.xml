@@ -118,6 +118,19 @@
       </condition>
     </extension>
 
+    <!--
+      Bench only, until the edge routes calls out (#51): a called number peer+<peer>+<user> goes back out through the
+      Kamailio that sent the call (fs_path: where this INVITE came from), to <user> at the Peer named <peer>, which
+      Kamailio sends to the Peer's first destination up, in its order.
+    -->
+    <extension name="bench-to-peer">
+      <condition field="destination_number" expression="^peer\+([^+]+)\+(.+)$">
+        <action application="set" data="hangup_after_bridge=true"/>
+        <action application="set" data="call_timeout=$${ring_timeout}"/>
+        <action application="bridge" data="sofia/trunks/$2@$1;fs_path=&lt;sip:${sip_network_ip}:${sip_network_port};lr&gt;"/>
+      </condition>
+    </extension>
+
     <extension name="to-backend">
       <condition field="destination_number" expression="^(.+)$">
         <!-- Exported, so the backend leg and any transfer leg time out too. -->

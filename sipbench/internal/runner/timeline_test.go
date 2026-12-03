@@ -301,7 +301,11 @@ func (f *fakeFleet) Container(_ context.Context, pod, _ string) (fleet.Container
 
 func (f *fakeFleet) RecoversCalls(context.Context) (bool, error) { return true, nil }
 
-func (f *fakeFleet) ApplyPeer(_ context.Context, name string, sources []string, match any) error {
+func (f *fakeFleet) PeerAvailable(context.Context, string) (map[string]string, error) {
+	return nil, nil
+}
+
+func (f *fakeFleet) ApplyPeer(_ context.Context, name string, sources []string, match, _ any) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.peers == nil {

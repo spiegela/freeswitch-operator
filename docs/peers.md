@@ -1,7 +1,7 @@
 # Peers
 
-Built: [what a peer allow-lists](#what-a-peer-allow-lists) and [recognising a peer](#recognising-a-peer) by its
-source addresses. The rest is the design for the peer features on the [roadmap](../README.md#roadmap), each marked
+Built: [what a peer allow-lists](#what-a-peer-allow-lists), [recognising a peer](#recognising-a-peer) by its
+source addresses, and [its destinations](#a-peers-destinations) with their health checks. The rest is the design for the peer features on the [roadmap](../README.md#roadmap), each marked
 planned where it appears. The resources users write for this, and the loop behind them, are in
 [the edge's user API](edge-api.md).
 
@@ -61,6 +61,48 @@ names to read, each header value's Peer, each number prefix's Peer) and reloads 
 `htable.dump`. `route[SHARED_PEER]` reads it and sets the Peer's name as the tag. Keyed by the CIDR, a row never
 names another source's rules, even between the two tables' reloads; `peermatch` reloads first.
 
+## A peer's destinations
+
+Where the edge sends a peer's calls: its signaling addresses, in failover order.
+
+```yaml
+spec:
+  destinations:
+    - uri: sip:198.51.100.10:5060
+    - uri: sip:198.51.100.11:5060;transport=tcp
+    - uri: sip:sbc.carrier-a.example
+      healthCheck: false          # never probed: for a peer that won't answer OPTIONS
+```
+
+- **A dispatcher set per Peer, per fleet.** Each accepted Peer with destinations gets a set from 100 up on each
+  fleet it names, recorded in its `status.parents[].setID` and kept for as long as it has destinations (the older
+  Peer keeps a set two of them recorded). The destinations follow the fleets' own in the dispatcher list, with the
+  priority algorithm: the first one up takes every call, and a `503` or no answer in 5 s moves the call on to the
+  next. A conflicted Peer gets none.
+- **Health checks per destination.** Each is probed with OPTIONS every 10 s (flag `8`) unless it says
+  `healthCheck: false`. Two missed probes take it out of rotation, and an answer brings it back. One never probed is
+  never taken out; a call it doesn't answer still moves on to the next.
+- **Probes and calls leave from the address peers allow-list,** Kamailio's public listener (named `public`).
+- **`Available`,** in the Peer's `status.parents` entry, says how many destinations are up as Kamailio sees them:
+  `2/3 destinations up`, and `False` (`DestinationsDown`) at none. The reconciler reads `dispatcher.list` from each
+  active pod every 10 s while the fleet has Peer destinations, and a destination counts as up only if every pod has
+  it up. It writes the status only when the count changes, so a flapping destination costs no API writes. The
+  operator never probes anything itself.
+- **A gauge per destination.** Kamailio's `kamailio_peer_destination_up{peer,uri}` follows each probed destination,
+  set by the dispatcher's `dst-down` and `dst-up` event routes, and `PeerDestinationsAllDown` fires when all of a
+  Peer's destinations have been down on a pod for a minute ([metrics](metrics.md)); one with an unprobed destination
+  never does.
+- **Live.** Destinations are rows of the dispatcher list and of the `peer` htable (each Peer's set, each
+  destination's Peer), reloaded over JSON-RPC: no restart, no roll.
+- **How a call reaches them, until outbound routing (#51).** A request from a FreeSWITCH node whose Request-URI host
+  is a Peer's name goes to the Peer's set, the destination's address replacing the name: FreeSWITCH bridges to
+  `sip:<user>@carrier-a` through Kamailio. A SIPRoute can't name a Peer as a backend yet: an inbound call routed to a
+  peer goes through FreeSWITCH and then that outbound path, which #51 builds.
+
+`make check-kamailio-peers` runs the template against stand-in destinations in the pinned image: failover in order,
+the probes taking a dead destination out and the gauge following, an unprobed one never sent an OPTIONS. sipbench's
+`peer-destinations` does it on kind, with `Available` following.
+
 ## What a peer allow-lists
 
 A peer's firewall admits the edge by address, for signaling and media separately, because they leave from different
@@ -96,7 +138,7 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
 | Peer needs | Kamailio |
 | --- | --- |
 | Recognise the peer by its source address (built) | `permissions` address table: address to peer tag |
-| Several signaling addresses for one peer, each with its own health checks (some peers want none) | A dispatcher set per peer; the operator marks which destinations to probe (below) |
+| Several signaling addresses for one peer, each with its own health checks (some peers want none) (built) | A dispatcher set per peer; the operator marks which destinations to probe ([above](#a-peers-destinations)) |
 | Its own hosts (From, Request-URI, To) and number format each way; names passed as they are | Per-peer rewrite rules (`dialplan` module) |
 | Recognised among tenants of a shared platform (by a header or the called number: built; by its login: #79) | `permissions` plus the `peermatch` htable |
 | Logging in to us, or registering to us | `auth` with credentials from a Secret, `registrar` (#79) |
@@ -112,10 +154,10 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
   spike checked all of this against sipbench's peer mock, and found what the build has to get right
   ([below](#what-the-44-spike-settled)).
 - **Health checks are per destination.** Kamailio already runs `ds_probing_mode 3`, which probes only the
-  destinations that carry the probing flag (`8`). The operator sets that flag on every FreeSWITCH node, and would
-  set it on a peer's destinations unless that peer asked for no health checks.
+  destinations that carry the probing flag (`8`). The operator sets that flag on every FreeSWITCH node, and on a
+  peer's destinations unless that peer asked for no health checks (built).
 - **Dispatcher set IDs don't collide.** A fleet's `spec.dispatcher.setID` stays the user's choice, limited to 1–99.
-  Sets the operator creates (a peer's, or a fleet's inside set) take IDs from 100 up, recorded in the owning
+  Sets the operator creates (a peer's, built, or a fleet's inside set) take IDs from 100 up, recorded in the owning
   resource's status.
 - **What FreeSWITCH needs to know travels in headers.** Kamailio removes any `X-Edge-*` header a peer sent, so a
   peer can't forge one. It then adds the peer's tag (`X-Edge-Peer`, built) and the flags FreeSWITCH acts on, such as

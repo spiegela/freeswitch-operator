@@ -200,6 +200,10 @@ check-kamailio-routes: check-kamailio-cfg ## Run Kamailio with SIPRoute tables a
 check-kamailio-trust: check-kamailio-cfg ## Run Kamailio with a permissions address table and check who gets an answer (needs docker)
 	hack/check-kamailio-trust.sh "$(KAMAILIO_CFG_DIR)" "$(KAMAILIO_IMAGE)"
 
+.PHONY: check-kamailio-peers
+check-kamailio-peers: check-kamailio-cfg ## Run Kamailio with a Peer's destinations and check calls fail over and the probes' gauge follows (needs docker)
+	hack/check-kamailio-peers.sh "$(abspath $(KAMAILIO_CFG_DIR))" "$(KAMAILIO_IMAGE)"
+
 # The Prometheus image whose promtool checks the alert rules (and which deploy/kind/monitoring runs).
 PROMETHEUS_IMAGE ?= prom/prometheus:v3.7.3@sha256:49214755b6153f90a597adcbff0252cc61069f8ab69ce8411285cd4a560e8038
 
