@@ -22,6 +22,8 @@ type fakeFleet struct {
 	// peers are the Peers that exist, by name; proxyPods is what ProxyPods answers, and restartOnPeers, when set,
 	// changes it the moment a Peer is applied, as a Kamailio that restarted for it would.
 	peers          map[string][]string
+	matches        map[string]any
+	names          map[string][]string // served DNS names (SetName), by name
 	proxyPods      map[string]string
 	restartOnPeers bool
 	status         fleet.Status
@@ -296,13 +298,13 @@ func (f *fakeFleet) Container(_ context.Context, pod, _ string) (fleet.Container
 
 func (f *fakeFleet) RecoversCalls(context.Context) (bool, error) { return true, nil }
 
-func (f *fakeFleet) ApplyPeer(_ context.Context, name string, sources []string) error {
+func (f *fakeFleet) ApplyPeer(_ context.Context, name string, sources []string, match any) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.peers == nil {
-		f.peers = map[string][]string{}
+		f.peers, f.matches = map[string][]string{}, map[string]any{}
 	}
-	f.peers[name] = sources
+	f.peers[name], f.matches[name] = sources, match
 	if f.restartOnPeers {
 		f.proxyPods = map[string]string{"proxy-kamailio-0": "restarted"}
 	}
@@ -316,16 +318,49 @@ func (f *fakeFleet) DeletePeer(_ context.Context, name string) error {
 	return nil
 }
 
+func (f *fakeFleet) SetName(_ context.Context, name string, addrs []string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.names == nil {
+		f.names = map[string][]string{}
+	}
+	f.names[name] = addrs
+	return name + ".bench.svc.cluster.local", nil
+}
+
+func (f *fakeFleet) DeleteName(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.names, name)
+	return nil
+}
+
+// holds is whether the fake's tables name e: a Peer, or "<tag> <address>/<bits>", one of its sources or an address
+// of a name among them.
+func (f *fakeFleet) holds(e string) bool {
+	tag, src, row := strings.Cut(e, " ")
+	sources, ok := f.peers[tag]
+	if !ok || !row {
+		return ok
+	}
+	for _, s := range sources {
+		if s == src || slices.Contains(f.names[strings.TrimSuffix(s, ".bench.svc.cluster.local")], strings.TrimSuffix(src, "/32")) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *fakeFleet) PeersLoaded(_ context.Context, present, absent []string) (bool, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, p := range present {
-		if _, ok := f.peers[p]; !ok {
+		if !f.holds(p) {
 			return false, "no " + p, nil
 		}
 	}
 	for _, p := range absent {
-		if _, ok := f.peers[p]; ok {
+		if f.holds(p) {
 			return false, "still " + p, nil
 		}
 	}

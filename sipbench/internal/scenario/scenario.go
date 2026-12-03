@@ -65,6 +65,9 @@ type Scenario struct {
 	// out of quick runs: sipbench -short skips it. CI's pull requests run -short; main and release tags run it all.
 	Long bool `yaml:"long,omitempty"`
 
+	// Names are DNS names the runner serves for the scenario's Peers, before it creates them.
+	Names []Name `yaml:"names,omitempty"`
+
 	// File is where the scenario was loaded from.
 	File string `yaml:"-"`
 }
@@ -73,8 +76,32 @@ type Scenario struct {
 type Peer struct {
 	// Name is the Peer's, and so its tag: the X-Edge-Peer value FreeSWITCH sees on its calls.
 	Name string `yaml:"name"`
-	// Sources are CIDRs, or PeerSourceRunner for the runner's own address as the edge sees it.
+	// Sources are CIDRs, PeerSourceRunner for the runner's own address as the edge sees it, or a name from the
+	// scenario's names (the Peer gets its DNS name).
 	Sources []string `yaml:"sources"`
+	// Match is the Peer's spec.match, which tells it apart from Peers sharing its sources.
+	Match *PeerMatch `yaml:"match,omitempty"`
+}
+
+// PeerMatch is a Peer's spec.match: exactly one of a header and called number prefixes.
+type PeerMatch struct {
+	Header        *PeerHeader `yaml:"header,omitempty" json:"header,omitempty"`
+	CalledNumbers []string    `yaml:"calledNumbers,omitempty" json:"calledNumbers,omitempty"`
+}
+
+// PeerHeader is a header and its value.
+type PeerHeader struct {
+	Name  string `yaml:"name" json:"name"`
+	Value string `yaml:"value" json:"value"`
+}
+
+// Name is a DNS name the runner serves for the scenario, from a Service in its namespace with no selector and
+// endpoints the runner writes: the name's addresses are whatever the scenario says, and moveName changes them.
+type Name struct {
+	// Name is the Service's; the DNS name is <name>.<namespace>.svc.cluster.local.
+	Name string `yaml:"name"`
+	// Addresses are IPv4 addresses, or PeerSourceRunner for the runner's own.
+	Addresses []string `yaml:"addresses"`
 }
 
 // PeerSourceRunner in a Peer's sources is the runner's own address, as the edge sees it (the received parameter
@@ -485,6 +512,10 @@ type Action struct {
 	// RemovePeers deletes the scenario's Peers and waits until every Kamailio has loaded the change, with no restart
 	// and no roll.
 	RemovePeers *Empty `yaml:"removePeers,omitempty"`
+	// MoveName gives one of the scenario's names new addresses, then waits until every Kamailio has loaded a
+	// permissions table that follows it (each Peer naming it, with the new addresses and none of the old), with no
+	// restart and no roll.
+	MoveName *Name `yaml:"moveName,omitempty"`
 	// CrashFreeswitchOf crashes FreeSWITCH in the pod that carries the named call (fsctl crash), as a fault would:
 	// no drain, and its calls left in the shared recovery table. The action ends once the kubelet has restarted
 	// the container and it is ready again, on the same node with the same address.
@@ -695,6 +726,7 @@ func (a *Action) Kind() string {
 	add(a.MoveFreeswitchOf != "", "moveFreeswitchOf")
 	add(a.FailOverOf != "", "failOverOf")
 	add(a.RemovePeers != nil, "removePeers")
+	add(a.MoveName != nil, "moveName")
 	if len(kinds) != 1 {
 		return ""
 	}
@@ -1100,10 +1132,18 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 		if kind == "" {
 			return fmt.Errorf("%s: needs exactly one of drainNodeOf, uncordon, rollFleet, breakConfig, "+
 				"restoreConfig, waitMember, waitFleetCurrent, expectRollStuck, blackoutNodeOf, waitNode, hangup, "+
-				"crashFreeswitchOf, expectRecovered, moveFreeswitchOf, failOverOf, removePeers", label)
+				"crashFreeswitchOf, expectRecovered, moveFreeswitchOf, failOverOf, removePeers, moveName", label)
 		}
 		if kind == "removePeers" && len(s.Peers) == 0 {
 			return fmt.Errorf("%s: removePeers with no peers", label)
+		}
+		if kind == "moveName" && !slices.ContainsFunc(s.Names, func(n Name) bool { return n.Name == a.MoveName.Name }) {
+			return fmt.Errorf("%s: moveName names %q, which isn't in names", label, a.MoveName.Name)
+		}
+		if kind == "moveName" {
+			if err := validateNameAddresses(a.MoveName); err != nil {
+				return fmt.Errorf("%s: %w", label, err)
+			}
 		}
 		fleet = fleet || a.OnFleet()
 		for field, call := range map[string]string{
@@ -1200,8 +1240,19 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 	return s.validateAudioBack()
 }
 
-// validatePeers checks the scenario's Peers: each named once, with sources.
+// validatePeers checks the scenario's names and Peers: each named once, with addresses or sources.
 func (s *Scenario) validatePeers() error {
+	dns := map[string]bool{}
+	for i := range s.Names {
+		n := &s.Names[i]
+		if n.Name == "" || dns[n.Name] {
+			return fmt.Errorf("name %d: a name, and one no other has, is required", i+1)
+		}
+		dns[n.Name] = true
+		if err := validateNameAddresses(n); err != nil {
+			return err
+		}
+	}
 	names := map[string]bool{}
 	for i, p := range s.Peers {
 		if p.Name == "" || names[p.Name] {
@@ -1212,9 +1263,24 @@ func (s *Scenario) validatePeers() error {
 			return fmt.Errorf("peer %q: sources are required", p.Name)
 		}
 		for _, src := range p.Sources {
-			if _, err := netip.ParsePrefix(src); err != nil && src != PeerSourceRunner {
-				return fmt.Errorf("peer %q: source %q is neither a CIDR nor %q", p.Name, src, PeerSourceRunner)
+			if _, err := netip.ParsePrefix(src); err != nil && src != PeerSourceRunner && !dns[src] {
+				return fmt.Errorf("peer %q: source %q is neither a CIDR, %q nor one of names", p.Name, src, PeerSourceRunner)
 			}
+		}
+		if m := p.Match; m != nil && (m.Header != nil) == (len(m.CalledNumbers) > 0) {
+			return fmt.Errorf("peer %q: match needs exactly one of header and calledNumbers", p.Name)
+		}
+	}
+	return nil
+}
+
+func validateNameAddresses(n *Name) error {
+	if len(n.Addresses) == 0 {
+		return fmt.Errorf("name %q: addresses are required", n.Name)
+	}
+	for _, a := range n.Addresses {
+		if ip, err := netip.ParseAddr(a); (err != nil || !ip.Is4()) && a != PeerSourceRunner {
+			return fmt.Errorf("name %q: address %q is neither IPv4 nor %q", n.Name, a, PeerSourceRunner)
 		}
 	}
 	return nil
@@ -1228,7 +1294,7 @@ func (s *Scenario) NeedsFleet() bool {
 			return true
 		}
 	}
-	return s.addressesFromFleet() || len(s.Peers) > 0 || slices.ContainsFunc(s.Raw, func(x Raw) bool { return x.At == AtNode })
+	return s.addressesFromFleet() || len(s.Peers) > 0 || len(s.Names) > 0 || slices.ContainsFunc(s.Raw, func(x Raw) bool { return x.At == AtNode })
 }
 
 func (s *Scenario) addressesFromFleet() bool {

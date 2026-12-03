@@ -33,8 +33,9 @@ func writeTables(t *testing.T, dir string, claims []sourceClaim) {
 		t.Fatal(err)
 	}
 	address, _ := addressTable(claims)
+	matches, _ := peerMatchTable(claims)
 	list, _ := combineDispatcherLists(nil)
-	for name, body := range map[string]string{addressTableKey: address, versionTableKey: versionTable(), dispatcherListKey: list} {
+	for name, body := range map[string]string{addressTableKey: address, peerMatchTableKey: matches, versionTableKey: versionTable(), dispatcherListKey: list} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -55,11 +56,20 @@ func TestKamailioConfigRenders(t *testing.T) {
 		}
 	}
 	if out != "" {
-		// tables: two peers on documentation ranges (and IPv6); tables-open: no peers, every source taken.
+		// tables: two peers on documentation ranges (and IPv6); tables-open: no peers, every source taken;
+		// tables-shared: two Peers sharing check-kamailio-trust's client network, one told by a header and one by
+		// the called number.
 		claims, _ := peerClaims([]sipv1alpha1.TrustedPeer{{Name: "carrier", Addresses: []string{"198.51.100.0/30", "203.0.113.8/29"}}},
-			[]sipv1alpha1.Peer{{ObjectMeta: metav1.ObjectMeta{Name: "bench"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"192.0.2.1/32", "2001:db8::/32", "2001:db8:1::1/128"}}}})
+			[]sipv1alpha1.Peer{{ObjectMeta: metav1.ObjectMeta{Name: "bench"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"192.0.2.1/32", "2001:db8::/32", "2001:db8:1::1/128"}}}}, nil)
 		writeTables(t, filepath.Join(out, "tables"), claims)
 		writeTables(t, filepath.Join(out, "tables-open"), nil)
+		shared, _ := peerClaims(nil, []sipv1alpha1.Peer{
+			{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.0/24"},
+				Match: &sipv1alpha1.PeerMatch{Header: &sipv1alpha1.PeerHeaderMatch{Name: "X-Tenant", Value: "a"}}}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "tenant-n"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.0/24"},
+				Match: &sipv1alpha1.PeerMatch{CalledNumbers: []string{"+1555"}}}},
+		}, nil)
+		writeTables(t, filepath.Join(out, "tables-shared"), shared)
 	}
 	for name, d := range kamailioConfigCases {
 		cfg, err := renderKamailioConfig(d)

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -212,14 +213,22 @@ type Fleet interface {
 	// ProxyHolding returns the Kamailio pod in the fleet's namespace whose external address is addr (a ready one,
 	// if two claim it), and whether there is one.
 	ProxyHolding(ctx context.Context, addr string) (ProxyPod, bool, error)
-	// ApplyPeer creates a Peer naming every KamailioCluster that dispatches to the fleet, or replaces its spec.
-	ApplyPeer(ctx context.Context, name string, sources []string) error
+	// ApplyPeer creates a Peer naming every KamailioCluster that dispatches to the fleet, or replaces its spec. match,
+	// when not nil, is its spec.match (anything that marshals to it as JSON).
+	ApplyPeer(ctx context.Context, name string, sources []string, match any) error
 	// DeletePeer deletes a Peer; one already gone is no error.
 	DeletePeer(ctx context.Context, name string) error
 	// PeersLoaded reports whether every KamailioCluster that dispatches to the fleet has written, and every ready
-	// Kamailio pod loaded, a permissions table with rows for each tag in present and none for those in absent, and
-	// if not, what is still to come.
+	// Kamailio pod loaded, permissions and peermatch tables naming each of present and none of absent, and if not,
+	// what is still to come. Each is a tag (a Peer's name, in either table), or "<tag> <address>/<bits>": the Peer's
+	// row for that source.
 	PeersLoaded(ctx context.Context, present, absent []string) (bool, string, error)
+	// SetName serves a DNS name in the fleet's namespace with these IPv4 addresses (a Service with no selector,
+	// headless, and an EndpointSlice the runner writes), creating it or replacing its addresses, and returns the
+	// fully qualified name.
+	SetName(ctx context.Context, name string, addrs []string) (string, error)
+	// DeleteName removes what SetName made; a name already gone is no error.
+	DeleteName(ctx context.Context, name string) error
 	// ProxyPods describes each Kamailio pod of those clusters (UID, revision, container restarts), by name: a pod
 	// replaced, rolled or restarted reads differently.
 	ProxyPods(ctx context.Context) (map[string]string, error)
@@ -438,18 +447,19 @@ var peerResource = sipGV.WithResource("peers")
 type peerSpec struct {
 	ParentRefs []peerParentRef `json:"parentRefs"`
 	Sources    []string        `json:"sources"`
+	Match      any             `json:"match,omitempty"`
 }
 
 type peerParentRef struct {
 	Name string `json:"name"`
 }
 
-func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string) error {
+func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string, match any) error {
 	proxies, err := k.proxies(ctx)
 	if err != nil {
 		return err
 	}
-	ps := peerSpec{Sources: sources}
+	ps := peerSpec{Sources: sources, Match: match}
 	for _, p := range proxies {
 		ps.ParentRefs = append(ps.ParentRefs, peerParentRef{Name: p.Name})
 	}
@@ -487,9 +497,9 @@ func (k *kube) DeletePeer(ctx context.Context, name string) error {
 	return err
 }
 
-// PeersLoaded reports, for each KamailioCluster that dispatches to the fleet, whether the permissions table in its
-// ConfigMap names every tag in present and none in absent, its status shows that table (by hash), and every ready
-// pod has loaded it.
+// PeersLoaded reports, for each KamailioCluster that dispatches to the fleet, whether the permissions and peermatch
+// tables in its ConfigMap name every entry in present and none in absent, its status shows those tables (by hash),
+// and every ready pod has loaded them.
 func (k *kube) PeersLoaded(ctx context.Context, present, absent []string) (bool, string, error) {
 	l, err := k.dyn.Resource(kcResource).Namespace(k.ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -512,30 +522,34 @@ func (k *kube) PeersLoaded(ctx context.Context, present, absent []string) (bool,
 				tables = st.Tables
 			}
 		}
-		address, err := k.ConfigMapKey(ctx, p.Name+"-kamailio-dispatcher", "address")
-		if err != nil {
-			return false, "", err
-		}
-		perm := table{}
-		for _, t := range tables {
-			if t.Name == "permissions" {
-				perm = t
+		var written strings.Builder
+		for key, name := range map[string]string{"address": "permissions", "peermatch": "peermatch"} {
+			content, err := k.ConfigMapKey(ctx, p.Name+"-kamailio-dispatcher", key)
+			if err != nil {
+				return false, "", err
+			}
+			written.WriteString(content)
+			t := table{}
+			for _, st := range tables {
+				if st.Name == name {
+					t = st
+				}
+			}
+			switch {
+			case t.Hash != contentHash(content):
+				waiting = append(waiting, fmt.Sprintf("%s: status doesn't show the written %s table yet", p.Name, name))
+			case t.ReloadedHash != t.Hash:
+				waiting = append(waiting, fmt.Sprintf("%s: not every pod has loaded its %s table", p.Name, name))
 			}
 		}
-		switch {
-		case perm.Hash != contentHash(address):
-			waiting = append(waiting, p.Name+": status doesn't show the written table yet")
-		case perm.ReloadedHash != perm.Hash:
-			waiting = append(waiting, p.Name+": not every pod has loaded it")
-		}
-		for _, tag := range present {
-			if !strings.Contains(address, ":"+tag+"\n") {
-				waiting = append(waiting, fmt.Sprintf("%s: no rows for %s", p.Name, tag))
+		for _, e := range present {
+			if !names(written.String(), e) {
+				waiting = append(waiting, fmt.Sprintf("%s: no rows for %s", p.Name, e))
 			}
 		}
-		for _, tag := range absent {
-			if strings.Contains(address, ":"+tag+"\n") {
-				waiting = append(waiting, fmt.Sprintf("%s: still has rows for %s", p.Name, tag))
+		for _, e := range absent {
+			if names(written.String(), e) {
+				waiting = append(waiting, fmt.Sprintf("%s: still has rows for %s", p.Name, e))
 			}
 		}
 	}
@@ -545,10 +559,74 @@ func (k *kube) PeersLoaded(ctx context.Context, present, absent []string) (bool,
 	return len(waiting) == 0, strings.Join(waiting, "; "), nil
 }
 
+// names is whether the operator's db_text tables name e: a tag ends a permissions row (":<tag>" before the
+// newline) or is a peermatch value (":<tag>:0"); "<tag> <address>/<bits>" is that permissions row. (IPv4 only:
+// an IPv6 address is escaped in the table.)
+func names(tables, e string) bool {
+	if tag, src, ok := strings.Cut(e, " "); ok {
+		addr, bits, _ := strings.Cut(src, "/")
+		return strings.Contains(tables, ":"+addr+":"+bits+":0:"+tag+"\n")
+	}
+	return strings.Contains(tables, ":"+e+"\n") || strings.Contains(tables, ":"+e+":0\n")
+}
+
 // contentHash is the operator's hash of a table (its contentHash): the first 8 bytes of its SHA-256, in hex.
 func contentHash(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:8])
+}
+
+// partOfLabel marks what sipbench creates in the fleet's namespace.
+const (
+	partOfLabel  = "app.kubernetes.io/part-of"
+	sipbenchName = "sipbench"
+)
+
+func (k *kube) SetName(ctx context.Context, name string, addrs []string) (string, error) {
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: k.ns, Labels: map[string]string{partOfLabel: sipbenchName}},
+		Spec:       corev1.ServiceSpec{ClusterIP: corev1.ClusterIPNone},
+	}
+	if _, err := k.core.CoreV1().Services(k.ns).Create(ctx, svc, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return "", err
+	}
+	eps := make([]discoveryv1.Endpoint, 0, len(addrs))
+	for _, a := range addrs {
+		eps = append(eps, discoveryv1.Endpoint{Addresses: []string{a}})
+	}
+	slice := &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: k.ns, Labels: map[string]string{
+			discoveryv1.LabelServiceName: name, discoveryv1.LabelManagedBy: sipbenchName, partOfLabel: sipbenchName,
+		}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints:   eps,
+	}
+	sliceClient := k.core.DiscoveryV1().EndpointSlices(k.ns)
+	cur, err := sliceClient.Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		_, err = sliceClient.Create(ctx, slice, metav1.CreateOptions{})
+	case err == nil:
+		cur.Endpoints = eps
+		_, err = sliceClient.Update(ctx, cur, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		return "", err
+	}
+	// shortcut: assumes the cluster domain is cluster.local, as kind's is.
+	return fmt.Sprintf("%s.%s.svc.cluster.local", name, k.ns), nil
+}
+
+func (k *kube) DeleteName(ctx context.Context, name string) error {
+	err := k.core.DiscoveryV1().EndpointSlices(k.ns).Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	err = k.core.CoreV1().Services(k.ns).Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 func (k *kube) ProxyPods(ctx context.Context) (map[string]string, error) {
@@ -752,8 +830,8 @@ func (k *kube) StartBlackout(ctx context.Context, node string, d time.Duration, 
 			GenerateName: "sipbench-blackout-",
 			Namespace:    k.ns,
 			Labels: map[string]string{
-				"app.kubernetes.io/name":    "sipbench-blackout",
-				"app.kubernetes.io/part-of": "sipbench",
+				"app.kubernetes.io/name": "sipbench-blackout",
+				partOfLabel:              sipbenchName,
 			},
 		},
 		Spec: corev1.PodSpec{

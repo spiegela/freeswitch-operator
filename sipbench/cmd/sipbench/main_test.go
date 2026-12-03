@@ -66,6 +66,8 @@ func TestShareable(t *testing.T) {
 		"rolling-update-live-call": false,
 		"raw-malformed-requests":   false, // checks Kamailio's counters
 		"peer-by-source":           false, // its Peer closes the edge to every other source
+		"peer-shared-source":       false,
+		"peer-by-name":             false,
 	} {
 		if s := byName[name]; s == nil {
 			t.Errorf("no scenario %s", name)

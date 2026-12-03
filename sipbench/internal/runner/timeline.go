@@ -221,6 +221,9 @@ func (t *timeline) do(ctx context.Context, a *scenario.Action) (string, error) {
 	case a.RemovePeers != nil:
 		return t.peers.remove(ctx)
 
+	case a.MoveName != nil:
+		return t.peers.moveName(ctx, a.MoveName)
+
 	case a.DrainNodeOf != "":
 		m, err := t.memberOf(ctx, a.DrainNodeOf)
 		if err != nil {

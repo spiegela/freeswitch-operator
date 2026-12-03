@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/scenario"
@@ -14,10 +15,12 @@ import (
 // kubelet (reloadDelaySeconds) before it reloads, then reloads every 10 s until each pod holds the table.
 const peersWait = 3 * time.Minute
 
-// peerSet is a scenario's Peers while they exist.
+// peerSet is a scenario's Peers, and the DNS names it serves them, while they exist.
 type peerSet struct {
 	r       *Runner
 	peers   []scenario.Peer
+	names   map[string][]string // each name's addresses, as served now
+	self    string              // the runner's address as the edge sees it, once learnt
 	removed bool
 }
 
@@ -26,7 +29,10 @@ func (r *Runner) startPeers(ctx context.Context, s *scenario.Scenario, tl *timel
 	if len(s.Peers) == 0 {
 		return nil
 	}
-	ps, msg, err := r.applyPeers(ctx, s.Peers)
+	learnSelf := slices.ContainsFunc(s.Actions, func(a scenario.Action) bool {
+		return a.MoveName != nil && slices.Contains(a.MoveName.Addresses, scenario.PeerSourceRunner)
+	})
+	ps, msg, err := r.applyPeers(ctx, s.Names, s.Peers, learnSelf)
 	tl.peers = ps
 	if err != nil {
 		return err
@@ -35,46 +41,127 @@ func (r *Runner) startPeers(ctx context.Context, s *scenario.Scenario, tl *timel
 	return nil
 }
 
-// applyPeers creates the scenario's Peers and waits until every Kamailio has loaded them, failing if one restarted
-// or rolled meanwhile. "runner" in a Peer's sources is the runner's address as the edge sees it, which the runner
-// learns before the Peers exist, while the edge still answers it.
-func (r *Runner) applyPeers(ctx context.Context, peers []scenario.Peer) (*peerSet, string, error) {
+// applyPeers serves the scenario's names, creates its Peers and waits until every Kamailio has loaded them, failing if
+// one restarted or rolled meanwhile. "runner" in a Peer's sources or a name's addresses is the runner's address as
+// the edge sees it, which the runner learns before the Peers exist, while the edge still answers it; learnSelf
+// learns it then for a later action too (a moveName to the runner), when the edge may no longer answer.
+func (r *Runner) applyPeers(ctx context.Context, names []scenario.Name, peers []scenario.Peer, learnSelf bool) (*peerSet, string, error) {
 	f := r.cfg.Fleet
-	var self string
-	tags := make([]string, 0, len(peers))
-	for _, p := range peers {
-		tags = append(tags, p.Name)
-	}
 	before, err := f.ProxyPods(ctx)
 	if err != nil {
 		return nil, "", err
 	}
-	set := &peerSet{r: r, peers: peers}
+	set := &peerSet{r: r, peers: peers, names: map[string][]string{}}
+	if learnSelf {
+		if _, err := set.addresses(ctx, []string{scenario.PeerSourceRunner}); err != nil {
+			return set, "", err
+		}
+	}
+	fqdns := map[string]string{}
+	for _, n := range names {
+		addrs, err := set.addresses(ctx, n.Addresses)
+		if err != nil {
+			return set, "", err
+		}
+		fqdn, err := f.SetName(ctx, n.Name, addrs)
+		if err != nil {
+			return set, "", fmt.Errorf("serving name %s: %w", n.Name, err)
+		}
+		set.names[n.Name], fqdns[n.Name] = addrs, fqdn
+	}
+	present := make([]string, 0, len(peers))
 	for _, p := range peers {
+		present = append(present, p.Name)
 		sources := make([]string, 0, len(p.Sources))
 		for _, s := range p.Sources {
-			if s == scenario.PeerSourceRunner {
-				if self == "" {
-					if self, err = r.sourceSeen(ctx); err != nil {
-						return nil, "", fmt.Errorf("learning the runner's address as the edge sees it: %w", err)
-					}
+			switch {
+			case s == scenario.PeerSourceRunner:
+				self, err := set.addresses(ctx, []string{s})
+				if err != nil {
+					return set, "", err
 				}
-				s = self
+				a := netip.MustParseAddr(self[0])
+				s = netip.PrefixFrom(a, a.BitLen()).String()
+			case fqdns[s] != "":
+				for _, a := range set.names[s] {
+					present = append(present, p.Name+" "+a+"/32")
+				}
+				s = fqdns[s]
 			}
 			sources = append(sources, s)
 		}
-		if err := f.ApplyPeer(ctx, p.Name, sources); err != nil {
+		var match any
+		if p.Match != nil {
+			match = p.Match
+		}
+		if err := f.ApplyPeer(ctx, p.Name, sources, match); err != nil {
 			return set, "", fmt.Errorf("creating Peer %s: %w", p.Name, err)
 		}
 	}
-	took, err := r.waitPeers(ctx, before, tags, nil)
+	took, err := r.waitPeers(ctx, before, present, nil)
 	if err != nil {
 		return set, "", err
 	}
-	return set, fmt.Sprintf("Peers %v loaded by every Kamailio in %s, with no restart or roll (runner seen as %s)", tags, took.Round(time.Second), orNone([]string{self})), nil
+	return set, fmt.Sprintf("Peers %v loaded by every Kamailio in %s, with no restart or roll (runner seen as %s)", present, took.Round(time.Second), orNone([]string{set.self})), nil
 }
 
-// remove deletes the Peers, once, and waits until every Kamailio has loaded the change.
+// addresses replaces "runner" among addrs with the runner's address as the edge sees it.
+func (ps *peerSet) addresses(ctx context.Context, addrs []string) ([]string, error) {
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		if a == scenario.PeerSourceRunner {
+			if ps.self == "" {
+				self, err := ps.r.sourceSeen(ctx)
+				if err != nil {
+					return nil, fmt.Errorf("learning the runner's address as the edge sees it: %w", err)
+				}
+				ps.self = netip.MustParsePrefix(self).Addr().String()
+			}
+			a = ps.self
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// moveName gives a served name new addresses and waits until every Kamailio holds each Peer naming it at those, and
+// at none of the old ones.
+func (ps *peerSet) moveName(ctx context.Context, n *scenario.Name) (string, error) {
+	f := ps.r.cfg.Fleet
+	before, err := f.ProxyPods(ctx)
+	if err != nil {
+		return "", err
+	}
+	addrs, err := ps.addresses(ctx, n.Addresses)
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.SetName(ctx, n.Name, addrs); err != nil {
+		return "", fmt.Errorf("moving name %s: %w", n.Name, err)
+	}
+	var present, absent []string
+	for _, p := range ps.peers {
+		if !slices.Contains(p.Sources, n.Name) {
+			continue
+		}
+		for _, a := range addrs {
+			present = append(present, p.Name+" "+a+"/32")
+		}
+		for _, a := range ps.names[n.Name] {
+			if !slices.Contains(addrs, a) {
+				absent = append(absent, p.Name+" "+a+"/32")
+			}
+		}
+	}
+	ps.names[n.Name] = addrs
+	took, err := ps.r.waitPeers(ctx, before, present, absent)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("moved %s to %v; every Kamailio followed it in %s, with no restart or roll", n.Name, addrs, took.Round(time.Second)), nil
+}
+
+// remove deletes the Peers and the names it served, once, and waits until every Kamailio has loaded the change.
 func (ps *peerSet) remove(ctx context.Context) (string, error) {
 	if ps == nil || ps.removed {
 		return "", nil
@@ -90,6 +177,11 @@ func (ps *peerSet) remove(ctx context.Context) (string, error) {
 		tags = append(tags, p.Name)
 		if err := f.DeletePeer(ctx, p.Name); err != nil {
 			return "", fmt.Errorf("deleting Peer %s: %w", p.Name, err)
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(ps.names)) {
+		if err := f.DeleteName(ctx, n); err != nil {
+			return "", fmt.Errorf("removing name %s: %w", n, err)
 		}
 	}
 	took, err := ps.r.waitPeers(ctx, before, nil, tags)

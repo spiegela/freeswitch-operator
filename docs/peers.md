@@ -16,7 +16,7 @@ metadata:
   name: carrier-a                 # the tag: X-Edge-Peer, and the permissions table's tag
 spec:
   parentRefs: [{name: edge}]      # KamailioClusters in this namespace
-  sources: [203.0.113.0/28]       # CIDRs
+  sources: [203.0.113.0/28, sip.carrier-a.example]   # CIDRs or DNS names
 ```
 
 - **The name is the tag.** Kamailio removes any `X-Edge-*` header a peer sends, so a peer can't forge one, and adds
@@ -28,15 +28,38 @@ spec:
   reloads over JSON-RPC ([the table loop](kamailio.md#membership-and-peers-are-live)). Adding, changing or removing a
   Peer, the first included, never restarts or rolls the fleet; sipbench's `peer-by-source` and `peer-unknown-source`
   check both, on kind.
-- **Overlaps are refused.** Two Peers that claim overlapping sources can't be told apart yet, so the newer one is
-  left out: its `status.parents` entry for the fleet says `Accepted: False`, reason `Conflicted`, naming the source
-  and the older Peer, which keeps working. A `spec.trustedPeers` entry counts as older than any Peer.
+- **A source can be a DNS name** (fully qualified; no search domains). The operator resolves it (A and AAAA) and
+  resolves it again when its records' TTL runs out, held between 5 seconds and 5 minutes, then reloads only the
+  `permissions` table if the addresses changed. `status.resolved` shows each name's addresses, and a `Resolved`
+  condition says whether the last look worked. A name that stops resolving keeps its last addresses (retried every
+  30 s), so a DNS outage doesn't cut a peer off. sipbench's `peer-by-name` moves a name and checks the Peer follows.
+- **Peers can share sources** when each says how to tell its requests apart, in `spec.match`: a header's value
+  (Twilio's tenants, by `X-Twilio-AccountSid`), or prefixes of the called number, the Request-URI user (Zoom's and
+  ElevenLabs' numbers). Headers are checked first, then the longest number prefix. A request from a shared source
+  that matches no Peer's rule gets 403 (`rejected_requests_total{reason="unmatched_peer"}`), and keepalives
+  (OPTIONS with no user) are still answered. Peers that share must name the same CIDRs: Kamailio takes the first
+  subnet a source is in, so a source in two different ones would only ever meet one's rules. sipbench's
+  `peer-shared-source` runs three Peers on one address, two by header and one by number.
+
+  ```yaml
+  spec:
+    sources: [54.172.60.0/30, 54.244.51.0/30]
+    match: {header: {name: X-Twilio-AccountSid, value: AC0123...}}   # or: calledNumbers: ["+1555010"]
+  ```
+- **Overlaps that can't be told apart are refused,** the newer one left out: its `status.parents` entry for the
+  fleet says `Accepted: False`, reason `Conflicted`, naming the source and the older Peer, which keeps working. That
+  is a Peer with no `spec.match` overlapping anything, two Peers whose rules pick out the same requests (one header
+  and value, or one number prefix), or shared sources named as different CIDRs. A `spec.trustedPeers` entry counts
+  as older than any Peer, with no `match`. A name's addresses count once resolved.
 - **`spec.trustedPeers` is deprecated.** Each entry renders into the same table, its name as the tag, so a cluster
   that has it upgrades with no change in who it takes; the `KamailioCluster` gets a `Deprecated` condition. Move
   each entry to a Peer of the same name, then remove it: both steps are live.
 
-Next, in #46: a source by DNS name (the operator resolves it, re-resolves at its TTL, and shows the addresses in
-status), and Peers that share sources, told apart by a header or the called number.
+How Kamailio tells shared Peers apart: a shared source is one address-table row, tagged `~<cidr>`. That tag keys
+the source's rules in the `peermatch` htable, a db_text table the operator renders beside the others (the header
+names to read, each header value's Peer, each number prefix's Peer) and reloads with `htable.reload`, checked with
+`htable.dump`. `route[SHARED_PEER]` reads it and sets the Peer's name as the tag. Keyed by the CIDR, a row never
+names another source's rules, even between the two tables' reloads; `peermatch` reloads first.
 
 ## What a peer allow-lists
 
@@ -75,7 +98,7 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
 | Recognise the peer by its source address (built) | `permissions` address table: address to peer tag |
 | Several signaling addresses for one peer, each with its own health checks (some peers want none) | A dispatcher set per peer; the operator marks which destinations to probe (below) |
 | Its own hosts (From, Request-URI, To) and number format each way; names passed as they are | Per-peer rewrite rules (`dialplan` module) |
-| Recognised among tenants of a shared platform (by a header, the called number, or its login) | `permissions` plus a per-peer check |
+| Recognised among tenants of a shared platform (by a header or the called number: built; by its login: #79) | `permissions` plus the `peermatch` htable |
 | Logging in to us, or registering to us | `auth` with credentials from a Secret, `registrar` (#79) |
 | A digest challenge the edge answers itself, rather than passing it back to the caller | `uac_auth()` with the peer's credentials, from a Secret |
 | REFER handled at the edge, or passed on to the peer | Per-peer flag, sent to FreeSWITCH in a header (below) |

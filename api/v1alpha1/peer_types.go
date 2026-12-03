@@ -27,8 +27,17 @@ const (
 	PeerAccepted = "Accepted"
 	// PeerReasonAccepted: the Peer's sources are the parent's.
 	PeerReasonAccepted = "Accepted"
-	// PeerReasonConflicted: another Peer, or a spec.trustedPeers entry, claimed an overlapping source first.
+	// PeerReasonConflicted: another Peer, or a spec.trustedPeers entry, claimed an overlapping source first, and
+	// spec.match doesn't tell the two apart.
 	PeerReasonConflicted = "Conflicted"
+
+	// PeerResolved, in status.conditions, is True when every DNS name in spec.sources resolved at its last look.
+	// Only a Peer with a name in its sources has it.
+	PeerResolved = "Resolved"
+	// PeerReasonResolved: every name resolved.
+	PeerReasonResolved = "Resolved"
+	// PeerReasonResolveFailed: a name didn't resolve. Its last addresses (in status.resolved) stay in use.
+	PeerReasonResolveFailed = "ResolveFailed"
 )
 
 // PeerParentRef names a KamailioCluster in the Peer's namespace.
@@ -48,15 +57,69 @@ type PeerSpec struct {
 	// +listMapKey=name
 	ParentRefs []PeerParentRef `json:"parentRefs"`
 
-	// sources the peer's signaling comes from, as CIDRs (IPv4 or IPv6; a single address is a /32 or /128). A request
-	// from one of them is the peer's: Kamailio takes it, removes any X-Edge-* header it carries, and adds
-	// X-Edge-Peer with the Peer's name. Sources no Peer (or spec.trustedPeers entry) claims are dropped unanswered,
-	// once a parent has any.
+	// sources the peer's signaling comes from: CIDRs (IPv4 or IPv6; a single address is a /32 or /128) or DNS names.
+	// A name is resolved (A and AAAA) by the operator, again at its records' TTL (5 s to 5 min), and its addresses
+	// are shown in status.resolved. A request from a source is the peer's: Kamailio takes it, removes any X-Edge-*
+	// header it carries, and adds X-Edge-Peer with the Peer's name. Sources no Peer (or spec.trustedPeers entry)
+	// claims are dropped unanswered, once a parent has any.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
-	// +kubebuilder:validation:items:Format=cidr
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:XValidation:rule="self.all(s, isCIDR(s) || s.matches('^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?[.]?$'))",message="each source is a CIDR or a DNS name"
 	// +listType=set
 	Sources []string `json:"sources"`
+
+	// match tells this peer apart from other Peers whose sources it shares (a platform such as Twilio or Zoom
+	// signals for all its tenants from the same addresses). Peers that share sources must each have one, and name
+	// the same CIDRs. A request from a shared source that matches no Peer's rule is refused (403); header rules are
+	// checked before called-number rules.
+	// +optional
+	Match *PeerMatch `json:"match,omitempty"`
+}
+
+// PeerMatch is one rule that picks out a peer's requests among those from sources other Peers share. Exactly one
+// field is set.
+// +kubebuilder:validation:XValidation:rule="has(self.header) != has(self.calledNumbers)",message="set exactly one of header and calledNumbers"
+type PeerMatch struct {
+	// header: requests carrying this header with exactly this value are the peer's (Twilio's X-Twilio-AccountSid).
+	// +optional
+	Header *PeerHeaderMatch `json:"header,omitempty"`
+
+	// calledNumbers are prefixes of the called number (the Request-URI user): a request whose number starts with
+	// one is the peer's (Zoom, ElevenLabs). The longest prefix among the Peers sharing a source wins. A full number
+	// is a prefix too.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=32
+	// +kubebuilder:validation:items:Pattern=`^[-+0-9A-Za-z_.*#]+$`
+	// +listType=set
+	// +optional
+	CalledNumbers []string `json:"calledNumbers,omitempty"`
+}
+
+// PeerHeaderMatch is a header and the value that marks a peer's requests.
+type PeerHeaderMatch struct {
+	// name of the header, matched in any case. Not an X-Edge-* header: Kamailio removes those from every peer.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9!%'*+.^_|~-]+$`
+	// +kubebuilder:validation:XValidation:rule="!self.lowerAscii().startsWith('x-edge-')",message="X-Edge-* headers are the edge's own"
+	Name string `json:"name"`
+	// value the header has, exactly.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	Value string `json:"value"`
+}
+
+// PeerResolvedName is a DNS name in spec.sources and the addresses it resolved to.
+type PeerResolvedName struct {
+	// name as spec.sources gives it.
+	Name string `json:"name"`
+	// addresses it resolved to at the last look that answered, in use as the peer's sources.
+	// +listType=atomic
+	// +optional
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 // PeerParentStatus is how one KamailioCluster sees the Peer.
@@ -65,7 +128,7 @@ type PeerParentStatus struct {
 	ParentRef PeerParentRef `json:"parentRef"`
 
 	// conditions: Accepted (False with reason Conflicted when an older Peer, or a spec.trustedPeers entry, claims an
-	// overlapping source: this one is left out and the older keeps working).
+	// overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working).
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -78,6 +141,17 @@ type PeerStatus struct {
 	// +listType=atomic
 	// +optional
 	Parents []PeerParentStatus `json:"parents,omitempty"`
+
+	// resolved, one entry per DNS name in spec.sources.
+	// +listType=atomic
+	// +optional
+	Resolved []PeerResolvedName `json:"resolved,omitempty"`
+
+	// conditions: Resolved, for a Peer with DNS names in spec.sources.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // +kubebuilder:object:root=true

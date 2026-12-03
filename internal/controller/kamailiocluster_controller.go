@@ -77,6 +77,10 @@ type KamailioClusterReconciler struct {
 	// NodeLeases reads when each node's lease was last seen renewed; nil means a node is lost only by its Ready
 	// condition.
 	NodeLeases NodeLeaseResults
+	// Resolver looks up the DNS names in Peers' sources; nil means the cluster's DNS server.
+	Resolver NameResolver
+
+	names nameCache
 }
 
 // +kubebuilder:rbac:groups=sip.instruments.com,resources=kamailioclusters,verbs=get;list;watch;create;update;patch;delete
@@ -133,7 +137,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			return ctrl.Result{}, err
 		}
 	}
-	claims, err := r.syncPeers(ctx, &kc, status)
+	claims, resolveAgain, err := r.syncPeers(ctx, &kc, status)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -195,7 +199,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	requeue = minPositive(requeue, healthAgain)
+	requeue = minPositive(minPositive(requeue, healthAgain), resolveAgain)
 	status.Replicas = int32(len(pods))
 	status.ReadyReplicas = ready
 	status.UpdatedReplicas = updated
@@ -629,8 +633,13 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	log := logf.FromContext(ctx)
 	dispatcher, want := combineDispatcherLists(sets)
 	addresses, wantAddresses := addressTable(claims)
+	matches, wantMatches := peerMatchTable(claims)
+	// peermatch before permissions: a shared source's new row then finds its rules already there.
 	tables := []kamailioTable{
 		{name: "dispatcher", key: dispatcherListKey, content: dispatcher, reload: func(ctx context.Context, n DispatcherNotifier) error { return n.Reload(ctx, want) }},
+		{name: peerMatchTableKey, key: peerMatchTableKey, content: matches, reload: func(ctx context.Context, n DispatcherNotifier) error {
+			return n.ReloadHTable(ctx, peerMatchTableKey, wantMatches)
+		}},
 		{name: "permissions", key: addressTableKey, content: addresses, reload: func(ctx context.Context, n DispatcherNotifier) error { return n.ReloadAddresses(ctx, wantAddresses) }},
 	}
 	data := map[string]string{versionTableKey: versionTable()}

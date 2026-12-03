@@ -11,7 +11,13 @@ spec:
   # The KamailioClusters that take its calls. Adding, changing or removing a Peer reaches them live, with no roll.
   parentRefs:
     - name: edge
-  # Where its signaling comes from. A source another Peer already claims is refused (status.parents: Accepted
-  # False, Conflicted). Media doesn't pass through Kamailio: open the FreeSWITCH nodes' RTP range to the peer's
-  # media addresses separately.
+  # Where its signaling comes from: CIDRs, or fully qualified DNS names the operator resolves again at their TTL
+  # (status.resolved shows the addresses). A source another Peer already claims is refused (status.parents:
+  # Accepted False, Conflicted) unless both have a spec.match. Media doesn't pass through Kamailio: open the
+  # FreeSWITCH nodes' RTP range to the peer's media addresses separately.
   sources: ["198.51.100.0/30", "203.0.113.0/30"]
+  # With sources another Peer shares (a platform's tenants): how to tell this one's requests apart, by a header's
+  # value or by called number prefixes. A request matching no Peer's rule gets 403.
+  # match:
+  #   header: {name: X-Twilio-AccountSid, value: <your account SID>}
+  #   # or: calledNumbers: ["+1555010"]
