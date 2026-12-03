@@ -6,7 +6,7 @@
 #   support   +15550101234 (prefix +1555010) reaches west, rewritten to 15550101234, with X-Edge-Assistant and
 #             X-Edge-Route: older/support
 #   peer      +15559999 from bench (prefix +1555, fromPeer) reaches east
-#   by-name   SUPPORT (exact user) reaches east first
+#   by-name   SUPPORT (exact user) reaches east first, then west when east stays silent (failover in order)
 #   barred    +19005551234 gets 403
 #   ghost     +17775551234 (a backend not dispatched) gets 503
 #   default   2000 matches nothing: spec.dispatch's first set (west), with no X-Edge-Route
@@ -61,7 +61,7 @@ got() { # node case
 }
 rc=0
 fail() { echo "  FAIL: $*"; rc=1; }
-routed() { # case user node want-ruri-user [header...]
+routed() { # case user node want-ruri-user [header...]; FAILOVER=1: the other node may get it next
   local c=$1 u=$2 node=$3 ruri=$4 msg other
   shift 4
   invite "$c" "$u" >/dev/null
@@ -70,7 +70,7 @@ routed() { # case user node want-ruri-user [header...]
   other=$([[ $node == east ]] && echo west || echo east)
   echo "$c: $(head -1 <<<"$msg") at $node"
   [[ -n $msg ]] || { fail "$node got no INVITE"; return; }
-  [[ -z $(got "$other" "$c") ]] || fail "$other got it first or too"
+  [[ -n ${FAILOVER:-} || -z $(got "$other" "$c") ]] || fail "$other got it too"
   [[ $(head -1 <<<"$msg") == "INVITE sip:$ruri@"* ]] || fail "Request-URI user isn't $ruri"
   for h in "$@"; do
     if [[ $h == !* ]]; then
@@ -89,7 +89,12 @@ refused() { # case user want
 
 routed support +15550101234 west 15550101234 "X-Edge-Assistant: support" "X-Edge-Route: older/support" "X-Edge-Peer: bench"
 routed peer +15559999 east +15559999 "X-Edge-Route: newer/peer"
-routed by-name SUPPORT east SUPPORT "X-Edge-Route: older/by-name"
+FAILOVER=1 routed by-name SUPPORT east SUPPORT "X-Edge-Route: older/by-name"
+# east never answers, so once its timer runs out the same rule's next backend gets the call.
+for _ in $(seq 20); do [[ -n $(got west by-name) ]] && break; sleep 1; done
+msg=$(got west by-name)
+echo "by-name failover: $(head -1 <<<"$msg") at west"
+grep -qx "X-Edge-Route: older/by-name" <<<"$msg" || fail "west didn't get by-name after east stayed silent"
 refused barred +19005551234 403
 refused ghost +17775551234 503
 routed default 2000 west 2000 "!X-Edge-Route"
