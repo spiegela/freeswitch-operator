@@ -43,4 +43,12 @@ resources:
   kind: Peer
   path: github.com/spiegela/freeswitch-operator/api/v1alpha1
   version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: instruments.com
+  group: sip
+  kind: SIPRoute
+  path: github.com/spiegela/freeswitch-operator/api/v1alpha1
+  version: v1alpha1
 version: "3"

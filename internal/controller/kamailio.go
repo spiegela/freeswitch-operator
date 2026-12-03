@@ -199,6 +199,10 @@ func (f *fanoutNotifier) ReloadHTable(ctx context.Context, name string, want []s
 	return f.each(func(n DispatcherNotifier) error { return n.ReloadHTable(ctx, name, want) })
 }
 
+func (f *fanoutNotifier) ReloadDialplan(ctx context.Context, want []string) error {
+	return f.each(func(n DispatcherNotifier) error { return n.ReloadDialplan(ctx, want) })
+}
+
 func (f *fanoutNotifier) each(call func(DispatcherNotifier) error) error {
 	var errs []error
 	for i, n := range f.notifiers {

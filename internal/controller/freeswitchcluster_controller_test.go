@@ -55,12 +55,25 @@ type fakeNotifier struct {
 	admitted []string           // addresses admitted ahead of a reload, each once
 	sources  []string           // the address rows the last permissions reload asked for
 	matches  []string           // the peermatch entries the last htable reload asked for
+	routes   []string           // the route entries the last route htable reload asked for
+	dialplan []string           // the rules the last dialplan reload asked for
 }
 
-func (f *fakeNotifier) ReloadHTable(_ context.Context, _ string, want []string) error {
+func (f *fakeNotifier) ReloadHTable(_ context.Context, name string, want []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.matches = want
+	if name == routeTableKey {
+		f.routes = want
+	} else {
+		f.matches = want
+	}
+	return nil
+}
+
+func (f *fakeNotifier) ReloadDialplan(_ context.Context, want []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dialplan = want
 	return nil
 }
 

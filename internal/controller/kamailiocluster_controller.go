@@ -141,6 +141,10 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	routes, err := r.syncRoutes(ctx, &kc, sets, claims)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	setIDs := make([]int32, len(sets))
 	for i, s := range sets {
 		setIDs[i] = s.setID
@@ -195,7 +199,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// hold back the failover that moves its address.
 	healthAgain, healthErr := r.syncHealth(ctx, &kc, fleet, cfg, pods, nodes, status)
 
-	requeue, err := r.syncTables(ctx, &kc, fleet, cfg, token, sets, claims, pods, status)
+	requeue, err := r.syncTables(ctx, &kc, fleet, cfg, token, sets, claims, routes, pods, status)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -622,6 +626,7 @@ type kamailioTable struct {
 	name    string // in status.tables
 	key     string // its file in the ConfigMap
 	content string
+	after   string // a table that must be reloaded first
 	reload  func(context.Context, DispatcherNotifier) error
 }
 
@@ -629,7 +634,7 @@ type kamailioTable struct {
 // version table) to its ConfigMap when one changes, takes destinations that left the dispatcher list out of every
 // Kamailio pod at once, and, once the kubelet has had time to update the mounted files, has the pods reload each
 // table that changed, checking that each did. It returns how long to wait before a reload is due or retried, or zero.
-func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
+func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, routes routeTables, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
 	log := logf.FromContext(ctx)
 	dispatcher, want := combineDispatcherLists(sets)
 	addresses, wantAddresses := addressTable(claims)
@@ -641,6 +646,13 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 			return n.ReloadHTable(ctx, peerMatchTableKey, wantMatches)
 		}},
 		{name: "permissions", key: addressTableKey, content: addresses, reload: func(ctx context.Context, n DispatcherNotifier) error { return n.ReloadAddresses(ctx, wantAddresses) }},
+		// dialplan before route: a new key then finds its rule's rewrite already there.
+		{name: dialplanTableKey, key: dialplanTableKey, content: routes.dialplan, reload: func(ctx context.Context, n DispatcherNotifier) error {
+			return n.ReloadDialplan(ctx, routes.wantDialplan)
+		}},
+		{name: routeTableKey, key: routeTableKey, content: routes.route, after: dialplanTableKey, reload: func(ctx context.Context, n DispatcherNotifier) error {
+			return n.ReloadHTable(ctx, routeTableKey, routes.wantRoute)
+		}},
 	}
 	data := map[string]string{versionTableKey: versionTable()}
 	for _, t := range tables {
@@ -777,6 +789,10 @@ func reloadTables(ctx context.Context, fleet fleetRef, tables []kamailioTable, s
 	for i, t := range tables {
 		st := &status.Tables[i]
 		if st.ReloadedHash == st.Hash {
+			continue
+		}
+		if j := slices.IndexFunc(status.Tables, func(o sipv1alpha1.KamailioTable) bool { return o.Name == t.after }); j >= 0 && status.Tables[j].ReloadedHash != status.Tables[j].Hash {
+			again = minPositive(again, 10*time.Second)
 			continue
 		}
 		err := t.reload(ctx, notifier)
@@ -920,6 +936,7 @@ func (r *KamailioClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&policyv1.PodDisruptionBudget{}).
 		Watches(&sipv1alpha1.FreeswitchCluster{}, fleetToProxies).
 		Watches(&sipv1alpha1.Peer{}, handler.EnqueueRequestsFromMapFunc(peerToParents)).
+		Watches(&sipv1alpha1.SIPRoute{}, handler.EnqueueRequestsFromMapFunc(routeToParents)).
 		Watches(&corev1.ConfigMap{}, fleetListToProxies).
 		Watches(&corev1.Pod{}, podToProxy).
 		Watches(&corev1.Node{}, nodeToProxies).

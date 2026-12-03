@@ -2,7 +2,6 @@ package controller
 
 import (
 	"fmt"
-	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -47,7 +46,9 @@ var dbtextEscape = strings.NewReplacer(`\`, `\\`, `:`, `\:`).Replace
 
 // versionTable lists each table's version as its module expects it.
 func versionTable() string {
-	return dbtextTable("id(int,auto) table_name(string) table_version(int)", [][]string{{"1", addressTableKey, "6"}, {"2", peerMatchTableKey, "2"}})
+	return dbtextTable("id(int,auto) table_name(string) table_version(int)", [][]string{
+		{"1", addressTableKey, "6"}, {"2", peerMatchTableKey, "2"}, {"3", routeTableKey, "2"}, {"4", dialplanTableKey, "2"},
+	})
 }
 
 // sourceClaim is one tag's sources: a Peer's, or a spec.trustedPeers entry's. A claim with a match shares its sources
@@ -215,13 +216,7 @@ func peerMatchTable(claims []sourceClaim) (content string, want []string) {
 			entries[pool+"::h::"+strconv.Itoa(i)] = n
 		}
 	}
-	rows := make([][]string, 0, len(entries))
-	want = make([]string, 0, len(entries))
-	for _, k := range slices.Sorted(maps.Keys(entries)) {
-		rows = append(rows, []string{strconv.Itoa(len(rows) + 1), k, "0", "0", entries[k], "0"})
-		want = append(want, k+"="+entries[k])
-	}
-	return dbtextTable("id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int)", rows), want
+	return htableContent(entries)
 }
 
 // addressRow is one source as the operator compares what Kamailio holds: "<address>/<bits> <tag>".
