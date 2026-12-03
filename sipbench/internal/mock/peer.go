@@ -3,6 +3,7 @@ package mock
 import (
 	"context"
 	"fmt"
+	"net"
 	"regexp"
 	"slices"
 	"strconv"
@@ -21,12 +22,19 @@ import (
 // sent, challenge every request for credentials, and keep registrations and send calls to them. The peer features
 // at the edge are tested against these.
 
-// Require is what a peer insists on in a call's Request-URI.
+// Require is what a peer insists on in a call's Request-URI, To and From, and in a REFER's Refer-To.
 type Require struct {
 	// Host the Request-URI must name (its termination hostname); 404 otherwise.
 	Host string `yaml:"host,omitempty" json:"host,omitempty"`
 	// E164: the Request-URI user must be a number in E.164 (+ then up to 15 digits); 484 otherwise.
 	E164 bool `yaml:"e164,omitempty" json:"e164,omitempty"`
+	// ToHost: the To URI must name Host too, as Zoom insists; 404 otherwise.
+	ToHost bool `yaml:"toHost,omitempty" json:"toHost,omitempty"`
+	// FromName: the From host must be a name, not an IP address, as TeamUp insists; 403 otherwise.
+	FromName bool `yaml:"fromName,omitempty" json:"fromName,omitempty"`
+	// ReferTo is the prefix a REFER's Refer-To user must start with ("+1" for Zoom); 403 otherwise. A REFER
+	// that passes is carried out: the mock calls the Refer-To and reports it in NOTIFYs.
+	ReferTo string `yaml:"referTo,omitempty" json:"referTo,omitempty"`
 }
 
 var e164 = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)
@@ -43,6 +51,28 @@ func (r *Require) check(uri sip.Uri) (int, string) {
 		return int(sip.StatusAddressIncomplete), "Address Incomplete: not an E.164 number"
 	}
 	return 0, ""
+}
+
+// refuse returns the code and reason to refuse the INVITE req with, or 0.
+func (r *Require) refuse(req *sip.Request) (int, string) {
+	if code, reason := r.check(req.Recipient); code != 0 || r == nil {
+		return code, reason
+	}
+	if r.ToHost && !strings.EqualFold(req.To().Address.Host, r.Host) {
+		return int(sip.StatusNotFound), "Not Found: To is not a domain served here"
+	}
+	if r.FromName && net.ParseIP(strings.Trim(req.From().Address.Host, "[]")) != nil {
+		return int(sip.StatusForbidden), "Forbidden: From host must be a name"
+	}
+	return 0, ""
+}
+
+// refuseRefer returns the code and reason to refuse a REFER to referTo with, or 0.
+func (r *Require) refuseRefer(referTo sip.Uri) (int, string) {
+	if r == nil || r.ReferTo == "" || strings.HasPrefix(referTo.User, r.ReferTo) {
+		return 0, ""
+	}
+	return int(sip.StatusForbidden), "Forbidden: Refer-To must start with " + r.ReferTo
 }
 
 // Challenge makes a route ask for digest credentials on every request (INVITE or REGISTER) that doesn't carry

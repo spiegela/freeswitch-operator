@@ -22,11 +22,9 @@
 #   docker build --build-arg BASE=freeswitch-base:dev -t freeswitch:dev images/freeswitch
 
 ARG BASE=ghcr.io/spiegela/freeswitch-base:1.11.4
-# The Debian release the base is built on.
-ARG RUNTIME=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 # Downloads, on the build machine's own platform: ONNX Runtime for both targets, and Silero's model.
-FROM --platform=${BUILDPLATFORM} ${RUNTIME} AS fetch
+FROM --platform=${BUILDPLATFORM} debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS fetch
 ARG ONNXRUNTIME_VERSION=1.32.0
 ARG ONNXRUNTIME_SHA256=a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db
 ARG SILERO_VAD_VERSION=v6.3
@@ -67,7 +65,8 @@ RUN export PKG_CONFIG_PATH=/usr/local/freeswitch/lib/pkgconfig \
       -Wl,--no-undefined -Wl,-rpath,/usr/local/freeswitch/lib $(pkg-config --libs freeswitch) \
       -L/opt/onnxruntime/lib -lonnxruntime
 
-FROM ${RUNTIME} AS runtime
+# The Debian release the base is built on: the same image as images/freeswitch-base, moved together (Dependabot).
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 
 # Gathers what the final image keeps under /out, stripped.
 FROM ${BASE} AS pick

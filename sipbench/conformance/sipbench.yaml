@@ -428,3 +428,24 @@ cases:
       Peer is removed (live, no restart), a call from the same source connects, untagged.
     status: covered
     scenarios: [peer-unknown-source]
+  - id: sb-teamup-registrar-mock
+    ref: teamup-registrar-mock
+    title: The TeamUp-shaped registrar mock challenges every INVITE and refuses a From host that is an IP
+    area: security
+    component: bench
+    expect: >
+      Called straight, the mock challenges every INVITE with 407 and every registration with 401. Once answered, it
+      refuses an INVITE whose From host is an IP address (403) and takes one whose From names a host.
+    status: covered
+    scenarios: [teamup-registrar-mock]
+
+  - id: sb-zoom-peer-mock
+    ref: zoom-peer-mock
+    title: The Zoom-shaped peer mock wants its host in the Request-URI and To, and +1 in a Refer-To
+    area: transfer
+    component: bench
+    expect: >
+      Called straight, the mock answers only when both the Request-URI and To name zoom.test (404 otherwise), and
+      accepts a REFER only to a +1 number (403 otherwise). A REFER it accepts, it carries out to the target.
+    status: covered
+    scenarios: [zoom-peer-mock]

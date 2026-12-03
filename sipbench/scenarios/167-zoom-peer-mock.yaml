@@ -1,0 +1,123 @@
+name: zoom-peer-mock
+area: peers
+description: >
+  The Zoom-shaped peer mock, called straight (no edge): it takes a call only when both the Request-URI and the To
+  name its host, zoom.test (404 otherwise), and takes a transfer (REFER) only to a +1 number (403 otherwise). A
+  REFER it takes, it carries out: it calls the runner's transfer target. The edge's per-peer rewrites (#48) and
+  REFER passed on to the peer (#80) are tested against it.
+requires: [mock]
+backend:
+  routes:
+    "*":
+      require: {host: zoom.test, toHost: true, referTo: "+1"}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 3000}
+raw:
+  - id: both-name-its-host
+    at: mock
+    message: |
+      INVITE sip:+15555550100@zoom.test SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:+15555550100@zoom.test>
+      Call-ID: {{callId}}
+      CSeq: 1 INVITE
+      Contact: <sip:sipbench@{{local}}>
+      X-Sipbench-Call: {{bench}}
+      Content-Type: application/sdp
+      Content-Length: {{len}}
+
+      v=0
+      o=sipbench 1 1 IN IP4 {{localHost}}
+      s=-
+      c=IN IP4 {{localHost}}
+      t=0 0
+      m=audio 40000 RTP/AVP 0 101
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+    expect:
+      status: 200
+      backend: {answered: true}
+  - id: to-without-its-host
+    at: mock
+    message: |
+      INVITE sip:+15555550100@zoom.test SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:+15555550100@{{edge}}>
+      Call-ID: {{callId}}
+      CSeq: 1 INVITE
+      Contact: <sip:sipbench@{{local}}>
+      X-Sipbench-Call: {{bench}}
+      Content-Type: application/sdp
+      Content-Length: {{len}}
+
+      v=0
+      o=sipbench 1 1 IN IP4 {{localHost}}
+      s=-
+      c=IN IP4 {{localHost}}
+      t=0 0
+      m=audio 40000 RTP/AVP 0 101
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+    expect:
+      status: 404
+      backend: {answered: false}
+  - id: request-uri-without-its-host
+    at: mock
+    message: |
+      INVITE sip:+15555550100@{{edge}} SIP/2.0
+      Via: SIP/2.0/{{transport}} {{local}};branch={{branch}}
+      Max-Forwards: 70
+      From: <sip:sipbench@{{localHost}}>;tag={{tag}}
+      To: <sip:+15555550100@zoom.test>
+      Call-ID: {{callId}}
+      CSeq: 1 INVITE
+      Contact: <sip:sipbench@{{local}}>
+      X-Sipbench-Call: {{bench}}
+      Content-Type: application/sdp
+      Content-Length: {{len}}
+
+      v=0
+      o=sipbench 1 1 IN IP4 {{localHost}}
+      s=-
+      c=IN IP4 {{localHost}}
+      t=0 0
+      m=audio 40000 RTP/AVP 0 101
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+    expect:
+      status: 404
+      backend: {answered: false}
+calls:
+  - id: refer-to-plus-1
+    at: mock
+    to: "+15555550100"
+    domain: zoom.test
+    steps:
+      - wait: {ms: 500}
+      - refer: {to: "+15555550199"}
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      referStatus: 202
+      tonesHeard: [1000]
+      target: {answered: true}
+  - id: refer-without-plus-1
+    at: mock
+    to: "+15555550100"
+    domain: zoom.test
+    steps:
+      - wait: {ms: 500}
+      - refer: {to: "5555550199"}
+      - wait: {ms: 1000}
+      - hangup: {}
+    expect:
+      status: 200
+      referStatus: 403
+      tonesHeard: [1000]
+      target: {calls: 0}

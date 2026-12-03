@@ -15,9 +15,8 @@
 #
 #   docker build -t freeswitch-base:dev images/freeswitch-base
 
-ARG DEBIAN=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-
-FROM ${DEBIAN}
+# images/freeswitch runs on the same image; Dependabot moves the two together.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG FREESWITCH_VERSION=v1.11.4
 ARG FREESWITCH_COMMIT=795228ad43ecc8ebd679d15fc189e66de94c252a
 ARG SOFIA_SIP_VERSION=v1.13.19
@@ -84,6 +83,20 @@ RUN fetch https://github.com/signalwire/freeswitch.git "$FREESWITCH_VERSION" "$F
       [ -f "/usr/local/freeswitch/mod/${m#*/}.so" ] || { echo "${m#*/} was not built" >&2; exit 1; }; \
     done \
  && cd / && rm -rf /src && ldconfig
+
+# FreeSWITCH and sofia-sip are built from source, so no package database names them and an image scan would not
+# see them. This SBOM does, with the CPEs NVD files their CVEs under; images/freeswitch carries it along with the
+# rest of /usr/local/freeswitch. The scans (publish.yml, cve-rescan.yml) read it with syft's sbom-cataloger.
+RUN fs=${FREESWITCH_VERSION#v} sip=${SOFIA_SIP_VERSION#v} \
+ && printf '%s\n' \
+      '{"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": [' \
+      "  {\"type\": \"application\", \"name\": \"freeswitch\", \"version\": \"$fs\"," \
+      "   \"cpe\": \"cpe:2.3:a:freeswitch:freeswitch:$fs:*:*:*:*:*:*:*\"," \
+      "   \"purl\": \"pkg:github/signalwire/freeswitch@v$fs\"}," \
+      "  {\"type\": \"library\", \"name\": \"sofia-sip\", \"version\": \"$sip\"," \
+      "   \"cpe\": \"cpe:2.3:a:signalwire:sofia-sip:$sip:*:*:*:*:*:*:*\"," \
+      "   \"purl\": \"pkg:github/freeswitch/sofia-sip@v$sip\"}]}" \
+    > /usr/local/freeswitch/freeswitch.cdx.json
 
 ENV PATH=/usr/local/freeswitch/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CMD ["freeswitch", "-nonat", "-nf", "-nc"]
