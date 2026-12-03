@@ -91,6 +91,8 @@ type timeline struct {
 
 	// peers are the scenario's Peers while they exist.
 	peers *peerSet
+	// routes are the scenario's SIPRoutes while they exist.
+	routes *routeSet
 
 	mu       sync.Mutex
 	log      []string
@@ -1090,7 +1092,17 @@ func (t *timeline) restore(ctx context.Context) ([]string, error) {
 // cleanup undoes what the actions left behind, however the scenario ended. A node taken dark comes back on its own;
 // cleanup waits for that first, so the next scenario finds the fleet whole.
 func (t *timeline) cleanup() {
-	// The Peers go first: until they do, the edge refuses every other source, the next scenario's included.
+	// The routes go first (they may name the Peers), then the Peers: until they go, the edge refuses every other
+	// source, the next scenario's included.
+	if t.routes != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), peersWait+30*time.Second)
+		if msg, err := t.routes.remove(ctx); err != nil {
+			t.fail("cleanup: %v", err)
+		} else if msg != "" {
+			t.note("cleanup: %s", msg)
+		}
+		cancel()
+	}
 	if t.peers != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), peersWait+30*time.Second)
 		if msg, err := t.peers.remove(ctx); err != nil {

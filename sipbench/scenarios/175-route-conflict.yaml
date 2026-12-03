@@ -1,0 +1,34 @@
+name: route-conflict
+area: routes
+description: >
+  Two routes claim the same prefix. The older keeps it: a call to +15550101234 takes its rule. The newer's match
+  is left out and the route says so (Conflicted True), while its other rule (+1666) still routes calls.
+requires: [proxy, fleet, mock]
+routes:
+  - name: older
+    rules:
+      - matches: [{number: {prefix: "+155501"}}]
+        backendRefs: [{name: fleet}]
+    expect: {Accepted: "True", Conflicted: "False"}
+  - name: newer
+    rules:
+      - name: same
+        matches: [{number: {prefix: "+155501"}}]
+        backendRefs: [{name: fleet}]
+      - name: own
+        matches: [{number: {prefix: "+1666"}}]
+        backendRefs: [{name: fleet}]
+    expect: {Accepted: "True", Conflicted: "True"}
+calls:
+  - id: held
+    to: "+15550101234"
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Route: older/0}}
+  - id: own
+    to: "+16665550000"
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Route: newer/own}}

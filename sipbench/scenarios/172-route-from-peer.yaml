@@ -1,0 +1,33 @@
+name: route-from-peer
+area: routes
+description: >
+  At equal prefix length a match with fromPeer beats one without: the runner is the Peer bench-peer, and of two
+  +1555 rules, one from bench-peer and one from anyone, its call to +15551234 takes bench-peer's. A longer prefix
+  from anyone still beats fromPeer: its call to +15550101234 takes the +155501 rule.
+requires: [proxy, fleet, mock]
+peers:
+  - name: bench-peer
+    sources: [runner]
+routes:
+  - name: by-peer
+    rules:
+      - name: anyone
+        matches: [{number: {prefix: "+1555"}}, {number: {prefix: "+155501"}}]
+        backendRefs: [{name: fleet}]
+      - name: bench
+        matches: [{number: {prefix: "+1555"}, fromPeer: bench-peer}]
+        backendRefs: [{name: fleet}]
+    expect: {Accepted: "True", ResolvedRefs: "True", Conflicted: "False"}
+calls:
+  - id: peer
+    to: "+15551234"
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Route: by-peer/bench, X-Edge-Peer: bench-peer}}
+  - id: longer
+    to: "+15550101234"
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Route: by-peer/anyone}}

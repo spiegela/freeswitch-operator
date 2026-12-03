@@ -1,0 +1,30 @@
+name: route-unresolved-backend
+area: routes
+description: >
+  A backend that isn't one of the KamailioCluster's dispatched fleets is left out of a rule's failover list, never
+  replaced: with a missing fleet first and the run's fleet second, a call reaches the run's fleet; a rule whose only
+  backend is missing answers 503 rather than falling through to spec.dispatch. Both routes say ResolvedRefs False.
+requires: [proxy, fleet, mock]
+routes:
+  - name: partly
+    rules:
+      - matches: [{number: {prefix: "+1777"}}]
+        backendRefs: [{name: no-such-fleet}, {name: fleet}]
+    expect: {Accepted: "True", ResolvedRefs: "False"}
+  - name: missing
+    rules:
+      - matches: [{number: {prefix: "+1888"}}]
+        backendRefs: [{name: no-such-fleet}]
+    expect: {Accepted: "True", ResolvedRefs: "False"}
+calls:
+  - id: next
+    to: "+17775550000"
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Route: partly/0}}
+  - id: none
+    to: "+18885550000"
+    expect:
+      status: 503
+      backend: {calls: 0}

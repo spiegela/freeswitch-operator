@@ -1,0 +1,35 @@
+name: route-exact-user
+area: routes
+description: >
+  An exact user match beats any prefix: with a +1555 prefix rule and an exact +15550199 rule, a call to +15550199
+  takes the exact rule and one to +15550198 the prefix. A name a customer trunk dials (SUPPORT) routes by an exact
+  match too.
+requires: [proxy, fleet, mock]
+routes:
+  - name: users
+    rules:
+      - name: prefix
+        matches: [{number: {prefix: "+1555"}}]
+        backendRefs: [{name: fleet}]
+      - name: exact
+        matches: [{user: {exact: "+15550199"}}, {user: {exact: SUPPORT}}]
+        backendRefs: [{name: fleet}]
+calls:
+  - id: exact
+    to: "+15550199"
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Route: users/exact}}
+  - id: prefix
+    to: "+15550198"
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Route: users/prefix}}
+  - id: name
+    to: SUPPORT
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {headers: {X-Edge-Route: users/exact}}

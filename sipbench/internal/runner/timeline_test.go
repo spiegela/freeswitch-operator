@@ -23,6 +23,9 @@ type fakeFleet struct {
 	// changes it the moment a Peer is applied, as a Kamailio that restarted for it would.
 	peers          map[string][]string
 	matches        map[string]any
+	// routes are the SIPRoutes that exist, by name, with their rules; routeConditions is what RouteConditions answers.
+	routes          map[string][]map[string]any
+	routeConditions map[string]map[string]map[string]string
 	names          map[string][]string // served DNS names (SetName), by name
 	proxyPods      map[string]string
 	restartOnPeers bool
@@ -309,6 +312,40 @@ func (f *fakeFleet) ApplyPeer(_ context.Context, name string, sources []string, 
 		f.proxyPods = map[string]string{"proxy-kamailio-0": "restarted"}
 	}
 	return nil
+}
+
+func (f *fakeFleet) ApplyRoute(_ context.Context, name string, rules []map[string]any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.routes == nil {
+		f.routes = map[string][]map[string]any{}
+	}
+	f.routes[name] = rules
+	return nil
+}
+
+func (f *fakeFleet) DeleteRoute(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.routes, name)
+	return nil
+}
+
+func (f *fakeFleet) RoutesLoaded(_ context.Context, present []string) (bool, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range present {
+		if _, ok := f.routes[r]; !ok {
+			return false, "no route " + r, nil
+		}
+	}
+	return true, "", nil
+}
+
+func (f *fakeFleet) RouteConditions(_ context.Context, name string) (map[string]map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.routeConditions[name], nil
 }
 
 func (f *fakeFleet) DeletePeer(_ context.Context, name string) error {

@@ -1,0 +1,26 @@
+name: route-rewrite
+area: routes
+description: >
+  A RewriteNumber filter (^\+1(\d{10})$ to 1\1) turns +12125550199 into 12125550199 before FreeSWITCH sees it. The
+  backend refuses only the rewritten number (486), so the edge's fallback (X-Fallback-Reason USER_BUSY) shows the
+  rewrite happened: the number as dialled would have reached the answering default route.
+requires: [proxy, fleet, mock]
+routes:
+  - name: rewrite
+    rules:
+      - matches: [{number: {prefix: "+1212"}}]
+        filters: [{type: RewriteNumber, rewriteNumber: {regex: '^\+1(\d{10})$', replacement: '1\1'}}]
+        backendRefs: [{name: fleet}]
+calls:
+  - id: a
+    to: "+12125550199"
+    maxDurationMs: 10000
+    expect:
+      status: 200
+      responseHeaders: {X-Fallback-Reason: USER_BUSY}
+      backend: {answered: false, headers: {X-Edge-Route: rewrite/0}}
+backend:
+  routes:
+    "12125550199":
+      steps:
+        - reject: {code: 486}
