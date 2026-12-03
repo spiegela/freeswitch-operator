@@ -54,7 +54,7 @@ calls:
   - id: from-an-ip
     at: mock
     to: "+15555550100"
-    from: "+15555550123"
+    from: "+15555550123@192.0.2.10"
     auth: {username: edge, password: s3cret}
     expect:
       status: 403
