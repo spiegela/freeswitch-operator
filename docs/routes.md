@@ -3,8 +3,8 @@
 Design for `SIPRoute` (#31): where a call goes, by the number dialled, as a resource. It fills in the SIPRoute
 sketch in [the edge's user API](edge-api.md#siproute) and follows the pattern the [Peer](peers.md) resource built:
 typed resources rendered into Kamailio as `db_text` tables, reloaded over JSON-RPC by the table loop, with no route
-block written per route and no FreeSWITCH XML. Nothing here is built yet; [open questions](#open-questions) need an
-answer before it is.
+block written per route and no FreeSWITCH XML. Nothing here is built yet; the [review's decisions](#decided-in-review)
+settle what was open.
 
 ## Decisions
 
@@ -21,7 +21,7 @@ answer before it is.
    reloads two tables and never restarts or rolls the fleet.
 7. **Same namespace only.** Cross-namespace attachment waits for a second team.
 8. **Left out of #31:** schedules, weights across backends, `drouting`, least-cost routing (see
-   [open questions](#open-questions)).
+   [decided in review](#decided-in-review)).
 
 ## The resource
 
@@ -210,24 +210,22 @@ An AI assistant is chosen by the number called (`PHONE_NAMES` is empty today) an
 are edits to Kamailio script or FreeSWITCH dialplan now. A SIP address per CBM+ queue (PLAT-41.08) becomes a route
 here too.
 
-## Open questions
+## Decided in review
 
-1. **An inbound route to a Peer: relay directly, or through FreeSWITCH?** Kamailio doesn't carry media, so a call
-   relayed from TeamUp straight to a voice AI platform sends audio between the two peers, from addresses neither has
-   allow-listed (#81), and outside call tracking. Through FreeSWITCH, the rule sends to a fleet with the Peer named
+Approved as recommended (#95):
+
+1. **An inbound route to a Peer goes through FreeSWITCH,** not relayed directly. Kamailio doesn't carry media, so a
+   call relayed from TeamUp straight to a voice AI platform would send audio between the two peers, from addresses
+   neither has allow-listed (#81), and outside call tracking. Instead the rule sends to a fleet with the Peer named
    in a header, and the fixed extension bridges out through the edge (#51's path): media stays on our pool
-   addresses. Recommended: through FreeSWITCH, which makes "four numbers to a voice AI peer" depend on #51's
-   outbound path.
-2. **Schedules.** The [edge API review](edge-api.md#siproute) deferred them (#56's screening hook covers after-hours
-   decisions); the issue and story list them. Adding them later means several rules per key, tried in order with
-   `tmrec` against a recurrence in the table, so the conflict rule above becomes "same key and overlapping
-   schedule". Recommended: leave out of #31.
-3. **Weights across backends.** The dispatcher weights destinations within a set, not across sets, so a weighted
-   split across fleets needs a combined set per rule. Recommended: leave out until someone asks for a split.
-4. **`SetHeader` or only `X-Edge-Route`?** The edge API review deferred `SetHeader`. `X-Edge-Route` alone would
-   leave FreeSWITCH to map route names to assistants; `SetHeader` lets the route say it. Recommended: keep it, as
-   above.
-5. **`RewriteNumber` vs `RewriteRequestURI`.** The issue says the latter, the edge API the former; this uses the
-   edge API's names throughout (`number`, `user`, `fromPeer`).
-6. **The query as a `kubectl` plugin** (above), rather than a status field (a number space can't be listed) or a
-   sipbench subcommand (not everyone has sipbench). Confirm.
+   addresses. "Four numbers to a voice AI peer" therefore depends on #51's outbound path.
+2. **No schedules in #31.** The [edge API review](edge-api.md#siproute) deferred them (#56's screening hook covers
+   after-hours decisions). Adding them later means several rules per key, tried in order with `tmrec` against a
+   recurrence in the table, so the conflict rule above becomes "same key and overlapping schedule".
+3. **No weights across backends.** The dispatcher weights destinations within a set, not across sets, so a weighted
+   split across fleets needs a combined set per rule. Left out until someone asks for a split.
+4. **`SetHeader` stays.** `X-Edge-Route` alone would leave FreeSWITCH to map route names to assistants; `SetHeader`
+   lets the route say it.
+5. **The edge API's names** (`RewriteNumber`, `number`, `user`, `fromPeer`), not the issue's `RewriteRequestURI`.
+6. **The query is a `kubectl` plugin** (above), rather than a status field (a number space can't be listed) or a
+   sipbench subcommand (not everyone has sipbench).
