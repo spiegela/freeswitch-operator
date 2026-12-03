@@ -22,6 +22,24 @@ type routeSet struct {
 // a conflict.
 const routeAgeGap = 1100 * time.Millisecond
 
+// startRoutes creates the scenario's routes, if it has any, for the timeline to remove when it ends; a route whose
+// conditions aren't as expected fails the scenario.
+func (r *Runner) startRoutes(ctx context.Context, s *scenario.Scenario, tl *timeline) error {
+	if len(s.Routes) == 0 {
+		return nil
+	}
+	rs, msg, wrong, err := r.applyRoutes(ctx, s.Routes)
+	tl.routes = rs
+	if err != nil {
+		return err
+	}
+	tl.note("%s", msg)
+	for _, w := range wrong {
+		tl.fail("%s", w)
+	}
+	return nil
+}
+
 // applyRoutes creates the scenario's routes in order, waits until every Kamailio has loaded them (failing if one
 // restarted or rolled meanwhile), and checks each route's expected conditions. It returns what it did, and any
 // condition that isn't as expected.
