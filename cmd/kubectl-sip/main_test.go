@@ -20,12 +20,14 @@ const routeTable = "id(int,auto) key_name(string) key_type(int) value_type(int) 
 	"8:r\\:\\:older/barred\\:\\:reject:0:0:403:0\n" +
 	"9:r\\:\\:older/barred\\:\\:reason:0:0:Rejected:0\n"
 
-const dialplanTable = "id(int,auto) dpid(int) pr(int) match_op(int) match_exp(string) match_len(int) subst_exp(string) repl_exp(string) attrs(string)\n" +
+const dialplanTable = "id(int,auto) dpid(int) pr(int) match_op(int) match_exp(string) match_len(int) " +
+	"subst_exp(string) repl_exp(string) attrs(string)\n" +
 	"1:1234:0:1:^\\\\+1(\\\\d{10})$:0:^\\\\+1(\\\\d{10})$:1\\\\1:older/support\n"
 
 func TestExplain(t *testing.T) {
 	kc := &sipv1alpha1.KamailioCluster{Status: sipv1alpha1.KamailioClusterStatus{
-		Sets:          []sipv1alpha1.DispatchSet{{FreeswitchCluster: "west", SetID: 2}, {FreeswitchCluster: "east", SetID: 1}},
+		Sets: []sipv1alpha1.DispatchSet{
+			{FreeswitchCluster: "west", SetID: 2}, {FreeswitchCluster: "east", SetID: 1}},
 		Tables:        []sipv1alpha1.KamailioTable{{Name: "route", Hash: "a", ReloadedHash: "a"}},
 		Replicas:      2,
 		ReadyReplicas: 2,
@@ -35,7 +37,8 @@ func TestExplain(t *testing.T) {
 		number, peer string
 		want         []string
 	}{
-		{"+15550101234", "bench", []string{"older/support (number prefix +1555010)", "number: 15550101234", "X-Edge-Assistant: support", "failover order: west, east", "2/2 ready"}},
+		{"+15550101234", "bench", []string{"older/support (number prefix +1555010)", "number: 15550101234",
+			"X-Edge-Assistant: support", "failover order: west, east", "2/2 ready"}},
 		{"+15559999", "bench", []string{"newer/peer (number prefix +1555 from bench)", "failover order: east"}},
 		{"+15559999", "", []string{"no route matches; spec.dispatch: west, east"}},
 		{"+19005550000", "", []string{"refused: 403 Rejected"}},
