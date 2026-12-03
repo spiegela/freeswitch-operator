@@ -32,7 +32,8 @@ import (
 
 func main() {
 	if len(os.Args) < 3 || os.Args[1] != "route" {
-		fmt.Fprintln(os.Stderr, "usage: kubectl sip route <kamailiocluster> --number <user> [--from <peer>] [-n <namespace>] [--context <name>] [--kubeconfig <file>]")
+		fmt.Fprintln(os.Stderr, "usage: kubectl sip route <kamailiocluster> --number <user> [--from <peer>]"+
+			" [-n <namespace>] [--context <name>] [--kubeconfig <file>]")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("route", flag.ExitOnError)
@@ -47,7 +48,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "kubectl sip route: --number is required")
 		os.Exit(2)
 	}
-	if err := run(context.Background(), os.Stdout, os.Args[2], *number, *from, *ns, *kubeconfig, *kubecontext); err != nil {
+	err := run(context.Background(), os.Stdout, os.Args[2], *number, *from, *ns, *kubeconfig, *kubecontext)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "kubectl sip route:", err)
 		os.Exit(1)
 	}
@@ -56,7 +58,8 @@ func main() {
 func run(ctx context.Context, w io.Writer, name, number, from, ns, kubeconfig, kubecontext string) error {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	rules.ExplicitPath = kubeconfig
-	cc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: kubecontext})
+	overrides := &clientcmd.ConfigOverrides{CurrentContext: kubecontext}
+	cc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides)
 	if ns == "" {
 		var err error
 		if ns, _, err = cc.Namespace(); err != nil {
@@ -119,7 +122,8 @@ func explain(kc *sipv1alpha1.KamailioCluster, tables map[string]string, number, 
 	return b.String(), nil
 }
 
-func explainRule(b *strings.Builder, table map[string]string, dialplan string, fleet map[string]string, id, number string) {
+func explainRule(b *strings.Builder, table map[string]string, dialplan string, fleet map[string]string,
+	id, number string) {
 	if code := table[siproute.RuleKey(id, "reject")]; code != "" {
 		fmt.Fprintf(b, "  refused: %s %s\n", code, table[siproute.RuleKey(id, "reason")])
 		return
@@ -175,7 +179,8 @@ func syncState(kc *sipv1alpha1.KamailioCluster) string {
 			return "  tables: written, not yet reloaded on every pod (the answer is what they will do)\n"
 		}
 	}
-	return fmt.Sprintf("  tables: reloaded on every ready pod (%d/%d ready)\n", kc.Status.ReadyReplicas, kc.Status.Replicas)
+	return fmt.Sprintf("  tables: reloaded on every ready pod (%d/%d ready)\n",
+		kc.Status.ReadyReplicas, kc.Status.Replicas)
 }
 
 func orNone(s []string) string {

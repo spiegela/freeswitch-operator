@@ -128,8 +128,8 @@ func renderRoutes(routes []sipv1alpha1.SIPRoute, sets []dispatchSet, peers []str
 			}
 		}
 	}
-	var dialplanRows [][]string
-	var wantDialplan []string
+	dialplanRows := make([][]string, 0, len(rewrites))
+	wantDialplan := make([]string, 0, len(rewrites))
 	used := map[int]bool{}
 	for _, rw := range rewrites {
 		dpid := routeDPID(rw.id, used)
@@ -270,13 +270,12 @@ func htableContent(entries map[string]string) (content string, want []string) {
 func (r *KamailioClusterReconciler) writeRouteStatus(ctx context.Context, rt *sipv1alpha1.SIPRoute, kc string, out *routeOutcome) error {
 	want := rt.Status.DeepCopy()
 	i := slices.IndexFunc(want.Parents, func(s sipv1alpha1.SIPRouteParentStatus) bool { return s.ParentRef.Name == kc })
-	switch {
-	case out == nil:
+	if out == nil {
 		if i < 0 {
 			return nil
 		}
 		want.Parents = slices.Delete(want.Parents, i, i+1)
-	default:
+	} else {
 		if i < 0 {
 			want.Parents = append(want.Parents, sipv1alpha1.SIPRouteParentStatus{ParentRef: sipv1alpha1.PeerParentRef{Name: kc}})
 			i = len(want.Parents) - 1
