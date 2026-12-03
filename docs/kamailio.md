@@ -18,6 +18,11 @@ into an immutable ConfigMap named by its hash. It routes:
   `481` (a stray ACK is dropped).
 - **OPTIONS keepalives from peers** (no user part), answered by Kamailio itself: `200` with an `Allow` header while
   any set has an active node, `503` while none has or while the pod drains, so peers route elsewhere.
+- **Methods a call doesn't use** (MESSAGE, SUBSCRIBE, PUBLISH, REGISTER, PRACK, ...), in a dialog or out of one,
+  get `405` with the same `Allow` list (INVITE, ACK, BYE, CANCEL, OPTIONS, INFO, UPDATE, REFER, NOTIFY), and no node
+  sees them. A MESSAGE to `api+<command>` once ran an API command (CVE-2026-116779), and the edge has no use for
+  chat; FreeSWITCH's profiles turn it off too (`enable-chat`). There's no PRACK because the profiles don't offer
+  100rel, and no REGISTER until the edge has a registrar (#79).
 
 **Timers.** Requests it relays wait RFC 3261's 32 s. A new call fails over after 5 s without any answer, and the
 dispatcher's probes use the same 5 s. A `503` takes a node out of rotation at once. Silence alone doesn't, since a

@@ -211,6 +211,15 @@ request_route {
 		prom_counter_inc("rejected_requests_total", "1", "sanity");
 		exit;
 	}
+	# Only the methods a call through the edge uses, in a dialog or out of one: MESSAGE, SUBSCRIBE, PUBLISH, REGISTER
+	# and the rest get 405 with the list, and no node sees them (a MESSAGE to api+<command> ran an API command,
+	# CVE-2026-116779). No PRACK: FreeSWITCH's profiles don't offer 100rel. The keepalive's Allow is the same list.
+	if (!is_method("INVITE|ACK|BYE|CANCEL|OPTIONS|INFO|UPDATE|REFER|NOTIFY")) {
+		prom_counter_inc("rejected_requests_total", "1", "method");
+		append_to_reply("Allow: INVITE, ACK, BYE, CANCEL, OPTIONS, INFO, UPDATE, REFER, NOTIFY\r\n");
+		sl_send_reply("405", "Method Not Allowed");
+		exit;
+	}
 
 	# Requests inside a dialog follow its route set, draining or not.
 	if (has_totag()) {
