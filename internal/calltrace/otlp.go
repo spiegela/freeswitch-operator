@@ -230,14 +230,19 @@ func (e *Exporter) send(spans []Span) {
 }
 
 func (e *Exporter) post(body []byte) error {
+	return post(e.Client, e.URL, body, http.Header{"Content-Type": {"application/x-protobuf"}})
+}
+
+// post sends body to url with these headers, and fails on anything but a 2xx.
+func post(client *http.Client, url string, body []byte, hdr http.Header) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/x-protobuf")
-	resp, err := e.Client.Do(req)
+	req.Header = hdr
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

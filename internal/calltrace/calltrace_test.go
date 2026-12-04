@@ -117,10 +117,13 @@ var (
 	lk      = netip.MustParseAddrPort("10.96.4.4:5060")
 )
 
-func newBench(t *testing.T) *bench {
+func newBench(t *testing.T) *bench { return newBenchWith(t, Config{}) }
+
+// newBenchWith is newBench with more configuration.
+func newBenchWith(t *testing.T, cfg Config) *bench {
 	b := &bench{t: t, now: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
-	b.tr = NewTracker(Config{CaptureNames: map[uint32]string{1: "kamailio", 2: "freeswitch"}}, nil,
-		func() time.Time { return b.now })
+	cfg.CaptureNames = map[uint32]string{1: "kamailio", 2: "freeswitch"}
+	b.tr = NewTracker(cfg, nil, func() time.Time { return b.now })
 	return b
 }
 
@@ -211,10 +214,11 @@ const a, leg = "carrier-call-1", "fs-leg-1"
 // LiveKit, an agent joining the room, and the caller hanging up a minute later.
 func playCall(t *testing.T, b *bench) {
 	// Kamailio takes the carrier's INVITE, tries a FreeSWITCH node that never answers, fails over to another.
-	b.send(0, carrier, kam, invite(a, "1", ""), 1)
+	// The carrier's forged peer tag is not the one Kamailio stamps on the INVITEs it sends on.
+	b.send(0, carrier, kam, invite(a, "1", "\nX-Edge-Peer: forged"), 1)
 	b.send(1, kam, carrier, reply("100 Trying", a, "1 INVITE"), 1)
-	b.send(2, kam, fs0In, invite(a, "1", ""), 1)
-	b.send(5002, kam, fsIn, invite(a, "1", ""), 1, 2)
+	b.send(2, kam, fs0In, invite(a, "1", "\nX-Edge-Peer: carrier-a"), 1)
+	b.send(5002, kam, fsIn, invite(a, "1", "\nX-Edge-Peer: carrier-a"), 1, 2)
 	b.send(5004, fsIn, kam, reply("100 Trying", a, "1 INVITE"), 2, 1)
 	// FreeSWITCH bridges to LiveKit with the carrier's Call-ID in X-CID.
 	b.send(5010, fsOut, lk, invite(leg, "101", "\nX-CID: "+a), 2)
@@ -227,7 +231,7 @@ func playCall(t *testing.T, b *bench) {
 		"participant":{"sid":"PA_agent","identity":"agent-1","kind":"AGENT"}}`)
 	b.webhook(5600, `{"event":"track_published","room":{"sid":"RM_1","name":"call-room"},
 		"participant":{"sid":"PA_agent","identity":"agent-1","kind":"AGENT"},"track":{"sid":"TR_1","type":"AUDIO","source":"MICROPHONE"}}`)
-	b.send(6000, lk, fsOut, reply("200 OK", leg, "101 INVITE"), 2)
+	b.send(6000, lk, fsOut, reply("200 OK", leg, "101 INVITE")+"\nX-Conversation-ID: conv-1", 2)
 	b.send(6005, fsIn, kam, reply("200 OK", a, "1 INVITE"), 2, 1)
 	b.send(6008, kam, carrier, reply("200 OK", a, "1 INVITE"), 1)
 	b.send(6020, carrier, kam, ack(a, "1"), 1)

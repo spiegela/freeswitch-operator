@@ -15,6 +15,10 @@ type Metrics struct {
 	SpansExported prometheus.Counter
 	SpansDropped  prometheus.Counter
 	ExportErrors  prometheus.Counter
+	CDRRecords    prometheus.Counter
+	CDRIncomplete prometheus.Counter
+	CDRWritten    *prometheus.CounterVec
+	CDRFailures   *prometheus.CounterVec
 }
 
 // NewMetrics creates the metrics; register them with Collectors.
@@ -56,11 +60,27 @@ func NewMetrics() *Metrics {
 			Name: "call_tracer_export_errors_total",
 			Help: "Batches the OTLP endpoint refused or didn't answer, after a retry.",
 		}),
+		CDRRecords: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "call_tracer_cdr_records_total",
+			Help: "Call detail records made, one per call closed, when a CDR sink is set.",
+		}),
+		CDRIncomplete: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "call_tracer_cdr_incomplete_total",
+			Help: "Call detail records made with complete false: the call closed on a timeout, eviction or shutdown, or its final response was never seen.",
+		}),
+		CDRWritten: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "call_tracer_cdr_written_total",
+			Help: "Call detail records a sink took, by sink: postgres, webhook, otlp.",
+		}, []string{"sink"}),
+		CDRFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "call_tracer_cdr_sink_failures_total",
+			Help: "Call detail records a sink failed to take after retries, by sink; queue: dropped because the write queue was full.",
+		}, []string{"sink"}),
 	}
 }
 
 // Collectors returns the metrics to register.
 func (m *Metrics) Collectors() []prometheus.Collector {
 	return []prometheus.Collector{m.HEPPackets, m.SIPMessages, m.Webhooks, m.Calls, m.ActiveCalls, m.AckMissing,
-		m.SpansExported, m.SpansDropped, m.ExportErrors}
+		m.SpansExported, m.SpansDropped, m.ExportErrors, m.CDRRecords, m.CDRIncomplete, m.CDRWritten, m.CDRFailures}
 }
