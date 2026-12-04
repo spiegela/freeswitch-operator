@@ -29,6 +29,9 @@
 # SIPBENCH_CALL_TRACER skips those scenarios. It also writes each call's detail record to the cdr database of the
 # edge's PostgreSQL (CDR_POSTGRES_DSN; hack/kind.sh bench creates the database), where the runner looks the cdr
 # scenarios' records up by their conversation id (SIPBENCH_CDR_DSN). Empty SIPBENCH_CDR_DSN skips those scenarios.
+# The records of calls through the edge come from the edge's own call tracer instead (deploy/kind/call-tracer.yaml,
+# which Kamailio and FreeSWITCH capture to), writing to the same database: SIPBENCH_EDGE_CAPTURE=true says it is
+# there. Empty, the cdr scenarios through the edge skip.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -73,6 +76,7 @@ spec:
             - {name: SIPBENCH_PROMETHEUS, value: "http://prometheus.monitoring.svc:9090"}  # metric checks; empty skips them
             - {name: SIPBENCH_CALL_TRACER, value: "127.0.0.1:9060"}  # the call-tracer sidecar's HEP address
             - {name: SIPBENCH_CDR_DSN, value: "postgres://freeswitch@postgres:5432/cdr?sslmode=disable"}  # where the sidecar writes its records
+            - {name: SIPBENCH_EDGE_CAPTURE, value: "true"}  # the edge's call tracer (deploy/kind/call-tracer.yaml) writes there too; empty skips cdr checks through the edge
             - name: PGPASSWORD
               valueFrom: {secretKeyRef: {name: postgres, key: password, optional: true}}
             - {name: SIPBENCH_LKAGENT, value: ""}         # the stand-in LiveKit agent's API; hack/kind.sh bench sets it when deploy/kind/livekit is up

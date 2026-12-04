@@ -216,6 +216,7 @@ deploy() {
   # second time (deploy/postgres/freeswitch-core-db.sql says why).
   "${KUBECTL[@]}" -n "$NS" exec -i postgres-0 -- psql -U freeswitch -d freeswitch -v ON_ERROR_STOP=1 -q \
     <"$ROOT/deploy/postgres/freeswitch-core-db.sql"
+  cdr_db
 
   say "applying the edge"
   "$KUSTOMIZE" build "$ROOT/deploy/kind" | "${KUBECTL[@]}" apply --server-side --force-conflicts -f -
@@ -470,6 +471,14 @@ livekit() {
   done
 }
 
+# cdr_db creates the call tracers' database beside FreeSWITCH's core db (docs/cdr.md), unless it is there: the edge's
+# call tracer (deploy/kind/call-tracer.yaml) and the runner's sidecar each make their table there.
+cdr_db() {
+  "${KUBECTL[@]}" -n "$NS" exec postgres-0 -- sh -c \
+    'psql -U freeswitch -d freeswitch -tAc "SELECT 1 FROM pg_database WHERE datname = '"'cdr'"'" | grep -q 1 \
+      || createdb -U freeswitch cdr'
+}
+
 bench() {
   local job filter="${1:-}" report="${SIPBENCH_REPORT:-}" since
   local -a envs=()
@@ -490,11 +499,7 @@ bench() {
   if "${KUBECTL[@]}" -n livekit get deployment/lkagent >/dev/null 2>&1; then
     envs+=("SIPBENCH_LKAGENT=http://lkagent.livekit.svc.cluster.local:8080")
   fi
-  # The call tracer's records get a database of their own beside FreeSWITCH's core db (docs/cdr.md); the runner's
-  # tracer sidecar makes its table there.
-  "${KUBECTL[@]}" -n "$NS" exec postgres-0 -- sh -c \
-    'psql -U freeswitch -d freeswitch -tAc "SELECT 1 FROM pg_database WHERE datname = '"'cdr'"'" | grep -q 1 \
-      || createdb -U freeswitch cdr'
+  cdr_db
   # The runner on the control-plane node, which no scenario takes dark.
   job=$("${KUBECTL[@]}" set env --local -o yaml -f "$ROOT/sipbench/k8s/runner-job.yaml" "${envs[@]}" \
     | "${KUBECTL[@]}" patch --local -f - -o yaml --type merge -p '{"spec":{"template":{"spec":{

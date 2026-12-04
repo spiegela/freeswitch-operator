@@ -141,6 +141,11 @@ against the carrier's own records. Those are follow-ups, not here.
   With `CALL_TRACER_TEST_POSTGRES` set to a PostgreSQL, it migrates, upserts and looks a record up by conversation
   id there.
 - `go test ./cmd/call-tracer` plays a call into a running tracer and takes its record from the signed webhook.
-- sipbench's `cdr-records` and `cdr-refused-by-kamailio` (on kind: the runner's tracer sidecar writes to the edge's
-  PostgreSQL) look each call's record up by its conversation id: answered and hung up by either side, busy, rung out,
-  cancelled, challenged then answered, refused by Kamailio.
+- sipbench looks each call's record up by its conversation id, on kind, in the edge's PostgreSQL:
+  - `cdr-records` calls the mock straight, and the runner's call-tracer sidecar makes the records from the runner's
+    own SIP: answered and hung up by either side, busy, rung out, cancelled, challenged then answered.
+  - `cdr-refused-by-kamailio` and `cdr-failover` go through the edge, and the records come from the edge's own
+    capture: kind runs a call tracer (`deploy/kind/call-tracer.yaml`) that Kamailio (`spec.capture`) and the
+    FreeSWITCH fleet (`SIP_CAPTURE`) send their copies to, FreeSWITCH's legs to the backend included. A call
+    Kamailio refuses has a record with the caller's leg alone; one sent to a dark node and failed over to the
+    other after 5 s has one failover, a setup time past those 5 s, and the backend's leg answered.

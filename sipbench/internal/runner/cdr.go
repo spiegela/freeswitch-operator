@@ -31,7 +31,9 @@ type CDR struct {
 		CallID    string `json:"call_id"`
 		SIPStatus int    `json:"sip_status,omitempty"`
 	} `json:"legs"`
-	Complete bool `json:"complete"`
+	Complete  bool   `json:"complete"`
+	Failovers int    `json:"failovers"`
+	Node      string `json:"node,omitempty"`
 }
 
 // startCDR connects to the call tracer's CDR database, with Config.CDRDSN.
@@ -99,6 +101,9 @@ func cdrCheck(got *CDR, x scenario.CDRExpect) []string {
 	}
 	if (got.TalkMs != nil) != x.Talked {
 		add("has a talk time %v, want %v", got.TalkMs != nil, x.Talked)
+	}
+	if x.Failovers != nil && got.Failovers != *x.Failovers {
+		add("failovers %d (last node %s), want %d", got.Failovers, got.Node, *x.Failovers)
 	}
 	switch {
 	case x.MinSetupMs == 0:
