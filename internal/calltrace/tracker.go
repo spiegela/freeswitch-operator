@@ -30,6 +30,14 @@ type Config struct {
 	MaxCalls int
 	// LiveKitService is the service name of LiveKit's spans. Default livekit.
 	LiveKitService string
+	// Clusters names the KamailioCluster or FreeswitchCluster each capture ID belongs to, for the records.
+	Clusters map[uint32]Cluster
+	// ConversationHeader names the header carrying the backend's own id for a call (X-Conversation-ID, say), which
+	// the call's record keeps. Empty: none.
+	ConversationHeader string
+	// OnRecord, if set, gets each call's record as the tracer closes the call. It is called with the tracker
+	// locked, so it must not block.
+	OnRecord func(Record)
 }
 
 func (c Config) withDefaults() Config {
@@ -129,6 +137,10 @@ type call struct {
 	agentAt  time.Time
 	hangup   string
 	room     *room
+	// conversation is the last value of Config.ConversationHeader the call carried; peer the X-Edge-Peer Kamailio
+	// stamped on an INVITE it sent on.
+	conversation string
+	peer         string
 }
 
 type txn struct {
@@ -240,6 +252,11 @@ func (t *Tracker) HandleSIP(p Packet, msg *Message) []Span {
 		t.byCallID[id] = c
 	}
 	t.metrics.SIPMessages.WithLabelValues("traced").Inc()
+	if h := t.cfg.ConversationHeader; h != "" {
+		if v := msg.Header(h); v != "" && v != c.conversation {
+			c.conversation = strings.Clone(v)
+		}
+	}
 	// A component listening on a wildcard address (Kamailio on 0.0.0.0) captures its own side as that: it is
 	// the one address in the copy known to be the capturing component's.
 	for _, a := range []netip.AddrPort{p.Src, p.Dst} {
@@ -298,6 +315,10 @@ func (t *Tracker) request(c *call, p Packet, msg *Message) {
 	case c.retries(tx):
 		// The caller answering a challenge: the call goes on with this INVITE, and didn't end at the challenge.
 		c.first, c.endAt = tx, time.Time{}
+	}
+	// The tag on an INVITE the edge sent on: the one the call arrived with could carry a forged one.
+	if v := msg.Header(edgePeerHeader); v != "" && tx.initial && tx != c.first && tx.key.callID == c.first.key.callID {
+		c.peer = strings.Clone(v)
 	}
 }
 
@@ -642,6 +663,9 @@ func (t *Tracker) close(c *call, how string, now time.Time) []Span {
 		delete(t.byRoom, rm.name)
 	}
 	out = append(out, t.rootSpan(c, how, end))
+	if t.cfg.OnRecord != nil {
+		t.cfg.OnRecord(t.record(c, how))
+	}
 	for _, id := range c.callIDs {
 		delete(t.byCallID, id)
 	}
