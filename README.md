@@ -141,6 +141,7 @@ flowchart LR
 | [Call tracing](docs/call-tracing.md) | One trace per call from HEP captures and LiveKit webhooks: setup, nesting, running the tracer |
 | [Peers](docs/peers.md) | Recognising a peer by source, DNS name or shared-source rule; the design for the rest of per-peer behaviour, outbound registrations and inside-network peers |
 | [Routes](docs/routes.md) | The `SIPRoute` resource: matches, filters, backends, precedence and conflicts, status, `kubectl sip route` |
+| [Outbound calls](docs/outbound.md) | Design (#51): routes to peers, caller ID policy, default deny, admission, PBX peers, the backend ACL |
 | [Development](docs/development.md) | Building, testing, the edge on kind, the report card |
 | [sipbench](sipbench/README.md) | The test bench: scenarios, mocks, impairments, the conformance record |
 | [Deploying with Flux](deploy/flux/README.md) | An example fleet repository layout |
