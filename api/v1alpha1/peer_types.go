@@ -48,6 +48,15 @@ const (
 	// PeerReasonDestinationsDown: no destination is up.
 	PeerReasonDestinationsDown = "DestinationsDown"
 
+	// PeerResolvedRefs, in a status.parents entry, is False when spec.authSecretRef names a Secret that doesn't
+	// exist or lacks username or password: the peer's challenges are then passed back to the caller. Only a Peer
+	// with an authSecretRef has it.
+	PeerResolvedRefs = "ResolvedRefs"
+	// PeerReasonResolvedRefs: the Secret holds the credentials.
+	PeerReasonResolvedRefs = "ResolvedRefs"
+	// PeerReasonRefNotResolved: the Secret is missing, or lacks a key.
+	PeerReasonRefNotResolved = "RefNotResolved"
+
 	// PeerSetIDMin is the first dispatcher set ID a Peer's destinations take; fleets keep 1-99.
 	PeerSetIDMin = 100
 )
@@ -97,7 +106,108 @@ type PeerSpec struct {
 	// +listType=atomic
 	// +optional
 	Destinations []PeerDestination `json:"destinations,omitempty"`
+
+	// numbers is how the peer writes numbers, each way. Numbers from the peer are made E.164 (the Request-URI, From
+	// and To users of a new call, and Refer-To and Referred-By in a REFER), so routes match them in one form, and
+	// numbers to it are written in its format. A user that isn't a number in the format (a name, a SIP user name, a
+	// short code of 3 digits or fewer) passes as it is. Unset: E.164 both ways.
+	// +optional
+	Numbers *PeerNumbers `json:"numbers,omitempty"`
+
+	// hosts the edge writes in requests to the peer, in place of its own addresses and the peer's name.
+	// +optional
+	Hosts *PeerHosts `json:"hosts,omitempty"`
+
+	// authSecretRef names a Secret, in the Peer's namespace, with the credentials (keys username and password, and
+	// realm if the peer's challenges must match one) Kamailio answers the peer's 401 and 407 challenges with, so the
+	// caller never sees them. Without it, a challenge is passed back to the caller.
+	// +optional
+	AuthSecretRef *PeerSecretRef `json:"authSecretRef,omitempty"`
+
+	// refer is who carries out a transfer (a REFER) in the peer's calls: Edge, FreeSWITCH places the new call itself;
+	// Pass, FreeSWITCH passes the REFER on to the peer. Kamailio tells FreeSWITCH in X-Edge-Refer (edge or pass), on
+	// each new call from the peer and on the answers to each call to it.
+	// +kubebuilder:default=Edge
+	// +optional
+	Refer PeerRefer `json:"refer,omitempty"`
 }
+
+// NumberFormat is how a peer or a fleet writes a telephone number.
+//   - E164: +, the country code and the national number (+15555550100).
+//   - E164NoPlus: the same digits without the + (15555550100).
+//   - National: the national number alone (5555550100), in the country of countryCode.
+//
+// +kubebuilder:validation:Enum=E164;E164NoPlus;National
+type NumberFormat string
+
+const (
+	NumberFormatE164       NumberFormat = "E164"
+	NumberFormatE164NoPlus NumberFormat = "E164NoPlus"
+	NumberFormatNational   NumberFormat = "National"
+)
+
+// PeerNumbers is a peer's number format, each way.
+// +kubebuilder:validation:XValidation:rule="(self.inbound != 'National' && self.outbound != 'National') || has(self.countryCode)",message="National needs countryCode"
+type PeerNumbers struct {
+	// inbound is how the peer writes numbers in what it sends the edge.
+	// +kubebuilder:default=E164
+	// +optional
+	Inbound NumberFormat `json:"inbound,omitempty"`
+	// outbound is how the peer takes numbers in what the edge sends it.
+	// +kubebuilder:default=E164
+	// +optional
+	Outbound NumberFormat `json:"outbound,omitempty"`
+	// countryCode for National: a national number is in this country.
+	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{0,2}$`
+	// +optional
+	CountryCode string `json:"countryCode,omitempty"`
+}
+
+// FleetNumbers is a FreeSWITCH fleet's number format.
+// +kubebuilder:validation:XValidation:rule="self.format != 'National' || has(self.countryCode)",message="National needs countryCode"
+type FleetNumbers struct {
+	// format the fleet writes and takes numbers in.
+	Format NumberFormat `json:"format"`
+	// countryCode for National: a national number is in this country.
+	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{0,2}$`
+	// +optional
+	CountryCode string `json:"countryCode,omitempty"`
+}
+
+// PeerHosts are the hosts the edge writes in requests to a peer.
+type PeerHosts struct {
+	// from is the From host (TeamUp's sbc.instruments.com): a domain the peer knows the edge by, in place of its
+	// address. Unset: as FreeSWITCH wrote it.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?$`
+	// +optional
+	From string `json:"from,omitempty"`
+	// requestURI is the Request-URI and To host (Zoom's own name), while the request still goes to the destination
+	// the dispatcher picked. Unset: the destination's host in the Request-URI, and To as FreeSWITCH wrote it.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?$`
+	// +optional
+	RequestURI string `json:"requestURI,omitempty"`
+}
+
+// PeerSecretRef names a Secret in the Peer's namespace.
+type PeerSecretRef struct {
+	// name of the Secret.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+}
+
+// PeerRefer is who carries out a transfer in a peer's calls.
+// +kubebuilder:validation:Enum=Edge;Pass
+type PeerRefer string
+
+const (
+	// PeerReferEdge: FreeSWITCH places the transfer's new call itself (X-Edge-Refer: edge).
+	PeerReferEdge PeerRefer = "Edge"
+	// PeerReferPass: FreeSWITCH passes the REFER on to the peer (X-Edge-Refer: pass).
+	PeerReferPass PeerRefer = "Pass"
+)
 
 // PeerDestination is one signaling address of a peer.
 type PeerDestination struct {
@@ -171,7 +281,8 @@ type PeerParentStatus struct {
 
 	// conditions: Accepted (False with reason Conflicted when an older Peer, or a spec.trustedPeers entry, claims an
 	// overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working),
-	// and Available, for a Peer with destinations ("1/2 destinations up").
+	// Available, for a Peer with destinations ("1/2 destinations up"), and ResolvedRefs, for a Peer with an
+	// authSecretRef.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

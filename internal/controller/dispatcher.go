@@ -345,7 +345,11 @@ func (n *jsonrpcNotifier) ReloadHTable(ctx context.Context, name string, want []
 	var have []string
 	for _, s := range slots {
 		for _, e := range s.Slot {
-			have = append(have, fmt.Sprintf("%s=%v", e.Name, e.Value))
+			v := fmt.Sprint(e.Value)
+			if name == credTableKey {
+				v = secretDigest(v)
+			}
+			have = append(have, e.Name+"="+v)
 		}
 	}
 	if !sameURIs(have, want) {

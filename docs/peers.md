@@ -139,11 +139,11 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
 | --- | --- |
 | Recognise the peer by its source address (built) | `permissions` address table: address to peer tag |
 | Several signaling addresses for one peer, each with its own health checks (some peers want none) (built) | A dispatcher set per peer; the operator marks which destinations to probe ([above](#a-peers-destinations)) |
-| Its own hosts (From, Request-URI, To) and number format each way; names passed as they are | Per-peer rewrite rules (`dialplan` module) |
+| Its own hosts (From, Request-URI, To) and number format each way; names passed as they are (built) | Per-peer rewrite rules (`dialplan` module) |
 | Recognised among tenants of a shared platform (by a header or the called number: built; by its login: #79) | `permissions` plus the `peermatch` htable |
 | Logging in to us, or registering to us | `auth` with credentials from a Secret, `registrar` (#79) |
-| A digest challenge the edge answers itself, rather than passing it back to the caller | `uac_auth()` with the peer's credentials, from a Secret |
-| REFER handled at the edge, or passed on to the peer | Per-peer flag, sent to FreeSWITCH in a header (below) |
+| A digest challenge the edge answers itself, rather than passing it back to the caller (built) | `uac_auth()` with the peer's credentials, from a Secret |
+| REFER handled at the edge, or passed on to the peer (the flag: built) | Per-peer flag, sent to FreeSWITCH in a header (below) |
 | Reached on the inside network (a VPN), with no NAT | [Inside network](#peers-on-the-inside-network) |
 | Inbound calls only after registering | [Outbound registrations](#outbound-registrations) |
 
@@ -161,8 +161,36 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
   resource's status.
 - **What FreeSWITCH needs to know travels in headers.** Kamailio removes any `X-Edge-*` header a peer sent, so a
   peer can't forge one. It then adds the peer's tag (`X-Edge-Peer`, built) and the flags FreeSWITCH acts on, such as
-  `X-Edge-Refer: edge|pass`. FreeSWITCH's dialplan reads them. With `edge`, it sets `force_transfer_context` and
-  places the transfer itself, as sipbench does today. With `pass`, it passes the REFER on to the peer.
+  `X-Edge-Refer: edge|pass` (built: on a call from the peer, and on the peer's answer to a call to it).
+  FreeSWITCH's dialplan reads them. With `edge`, it sets `force_transfer_context` and places the transfer itself,
+  as sipbench does today. With `pass`, it passes the REFER on to the peer (#80; sipbench's bench dialplan does it
+  for a call to a Peer). Toward a peer, Kamailio removes them again.
+
+### What #48 built
+
+- **`spec.numbers`** (`inbound`, `outbound`: `E164`, the default, `E164NoPlus` or `National` with `countryCode`)
+  and the fleet's own, `FreeswitchCluster` `spec.dispatcher.numbers`, become `dialplan` rules with IDs below 1000
+  (routes keep 1000 and up), one per format and direction, shared by every Peer and fleet that uses it. Inside the
+  edge numbers are E.164: a call from a peer is normalised on the way in and written in the fleet's format on the
+  way to a node; a call to a peer the other way round. The Request-URI, From, To, and a REFER's Refer-To and
+  Referred-By all get it. A rule matches 4 to 15 digits only, so names (up to 20 characters), SIP user names and
+  short codes pass untouched.
+- **`spec.hosts`**: `from` replaces the From host toward the peer (restored on the way back), `requestURI` the
+  Request-URI and To host, while the call still goes to the peer's destination.
+- **`spec.authSecretRef`**: the operator copies the Secret's `username`, `password` and optional `realm` into the
+  `cred` htable, in the fleet's own Secret (`<kc>-kamailio-credentials`), never its ConfigMap; status and the
+  reload check carry only keyed digests. Kamailio answers the peer's first 401 or 407 to a call, or to a request
+  inside one, with `uac_auth()`; FreeSWITCH never sees it. A missing Secret or key sets `ResolvedRefs` False on
+  the Peer's parent, and the challenge is passed back as before. The operator reads the Secret straight from the
+  API server (its cache holds only the Secrets it labels), and again every minute while a Peer names one: a changed
+  password reaches Kamailio within a minute.
+- **`spec.refer`** (`Edge`, the default, or `Pass`) is the `X-Edge-Refer` value above.
+- **Toward every peer** Kamailio sets `User-Agent: edge` and `Server: edge`, removes Organization, Warning and
+  `X-Edge-*`, and replaces the SDP session name (`s=edge`).
+
+All of it is table data: adding or changing a Peer, its Secret or a fleet's format reloads the `peer`, `cred` and
+`dialplan` tables with no Kamailio restart. `kubectl sip` doesn't apply a Peer's number format yet: it shows what
+the routes see after it.
 - **FreeSWITCH keeps only its own config:** its profiles and the ACL of who may reach it, reloaded with `reloadxml`
   and `reloadacl` rather than a roll.
 

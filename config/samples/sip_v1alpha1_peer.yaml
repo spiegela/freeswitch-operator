@@ -28,3 +28,14 @@ spec:
   #   - uri: sip:198.51.100.1:5060
   #   - uri: sip:203.0.113.1:5060;transport=tcp
   #     healthCheck: false
+  # How it writes numbers, each way: E164 (the default), E164NoPlus, or National with countryCode. Inside the edge
+  # numbers are E.164; names and SIP user names pass untouched.
+  # numbers: {inbound: National, countryCode: "1", outbound: E164NoPlus}
+  # The From host it insists on, and the host to name in the Request-URI and To of calls to it.
+  # hosts: {from: sbc.example.com, requestURI: termination.carrier.example}
+  # A Secret (username, password, optional realm) to answer its 401/407 with at the edge. status.parents shows a
+  # ResolvedRefs condition.
+  # authSecretRef: {name: carrier-sip}
+  # Who carries out a REFER in its calls: Edge (FreeSWITCH places the transfer, the default) or Pass (passed on to
+  # the peer). FreeSWITCH reads it as X-Edge-Refer.
+  # refer: Edge

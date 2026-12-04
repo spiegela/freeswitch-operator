@@ -45,6 +45,15 @@ func (r *Runner) startEndpoints(s *scenario.Scenario) (endpoints, map[string]str
 	var host string
 	for _, p := range s.Peers {
 		for _, d := range p.Destinations {
+			if d.Endpoint == scenario.PeerEndpointMock {
+				uri, err := mockURI(r.cfg.MockSIP)
+				if err != nil {
+					eps.stop()
+					return nil, nil, err
+				}
+				uris[d.Endpoint] = uri
+				continue
+			}
 			if host == "" {
 				h, err := localHostToward(r.cfg.Edge)
 				if err != nil {
@@ -66,6 +75,20 @@ func (r *Runner) startEndpoints(s *scenario.Scenario) (endpoints, map[string]str
 		}
 	}
 	return eps, uris, nil
+}
+
+// mockURI is the mock backend's SIP address (host:port) as a destination's URI, with the host resolved here:
+// Kamailio would resolve a short name in its own namespace, not the runner's.
+func mockURI(mockSIP string) (string, error) {
+	host, port, err := net.SplitHostPort(mockSIP)
+	if err != nil {
+		return "", fmt.Errorf("mock backend SIP address %q: %w", mockSIP, err)
+	}
+	addrs, err := net.LookupHost(host)
+	if err != nil || len(addrs) == 0 {
+		return "", fmt.Errorf("resolving the mock backend %s: %w", host, err)
+	}
+	return "sip:" + net.JoinHostPort(addrs[0], port), nil
 }
 
 // localHostToward is the runner's own address on the way to addr (host:port): where the edge reaches it.

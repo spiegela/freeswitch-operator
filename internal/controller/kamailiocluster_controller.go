@@ -137,7 +137,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			return ctrl.Result{}, err
 		}
 	}
-	claims, peerSets, resolveAgain, err := r.syncPeers(ctx, &kc, status)
+	claims, peerSets, behaviour, resolveAgain, err := r.syncPeers(ctx, &kc, sets, status)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -199,7 +199,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// hold back the failover that moves its address.
 	healthAgain, healthErr := r.syncHealth(ctx, &kc, fleet, cfg, pods, nodes, status)
 
-	requeue, err := r.syncTables(ctx, &kc, fleet, cfg, token, sets, claims, peerSets, routes, pods, status)
+	requeue, err := r.syncTables(ctx, &kc, fleet, cfg, token, sets, claims, peerSets, routes, behaviour, pods, status)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -532,6 +532,7 @@ type dispatchSet struct {
 	list     string   // the fleet's own dispatcher.list
 	starting []string // its pods starting with spec.recovery (StartingAddressesAnnotation), to admit
 	pool     string   // the fleet's SIPAddressPool, if it draws from one
+	numbers  *sipv1alpha1.FleetNumbers
 }
 
 // loadSets reads each fleet in spec.dispatch, in order. A fleet that can't be used is left out and described in
@@ -558,7 +559,7 @@ func (r *KamailioClusterReconciler) loadSets(ctx context.Context, kc *sipv1alpha
 			continue
 		}
 		byID[id] = d.FreeswitchCluster
-		s := dispatchSet{cluster: d.FreeswitchCluster, setID: id, pool: addressPoolName(fsc.Spec.ExternalAddress)}
+		s := dispatchSet{cluster: d.FreeswitchCluster, setID: id, pool: addressPoolName(fsc.Spec.ExternalAddress), numbers: fsc.Spec.Dispatcher.Numbers}
 		var cm corev1.ConfigMap
 		if err := r.Get(ctx, types.NamespacedName{Namespace: kc.Namespace, Name: fsc.Spec.Dispatcher.ConfigMapName}, &cm); err == nil {
 			// Only the FreeswitchCluster's own list: a ConfigMap of that name it doesn't control isn't its.
@@ -627,6 +628,8 @@ type kamailioTable struct {
 	name    string // in status.tables
 	key     string // its file in the ConfigMap
 	content string
+	secret  bool   // in the fleet's Secret (credentials), not its ConfigMap
+	hashKey string // mixed into a secret table's hash
 	after   string // a table that must be reloaded first
 	reload  func(context.Context, DispatcherNotifier) error
 }
@@ -635,17 +638,29 @@ type kamailioTable struct {
 // version table) to its ConfigMap when one changes, takes destinations that left the dispatcher list out of every
 // Kamailio pod at once, and, once the kubelet has had time to update the mounted files, has the pods reload each
 // table that changed, checking that each did. It returns how long to wait before a reload is due or retried, or zero.
-func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, peerSets []peerSet, routes routeTables, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
+func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, peerSets []peerSet, routes routeTables, behaviour peerBehaviour, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
 	log := logf.FromContext(ctx)
 	dispatcher, want := combineDispatcherLists(sets)
 	peerList, peerWant := peerDispatcherList(peerSets)
 	dispatcher += peerList
 	maps.Copy(want, peerWant)
-	peers, wantPeers := peerTable(peerSets)
+	peers, wantPeers := peerTable(peerSets, behaviour.entries)
+	dialplan, wantDialplan := dialplanTable(behaviour, routes)
+	cred, wantCred := behaviour.credTable()
 	addresses, wantAddresses := addressTable(claims)
 	matches, wantMatches := peerMatchTable(claims)
 	// peermatch before permissions: a shared source's new row then finds its rules already there.
 	tables := []kamailioTable{
+		// The dialplan and the cred htable before the peer htable, and the dialplan before the route htable: a Peer's
+		// or a route's new key then finds its number rule, rewrite or credentials already there.
+		{name: dialplanTableKey, key: dialplanTableKey, content: dialplan, reload: func(ctx context.Context, n DispatcherNotifier) error {
+			return n.ReloadDialplan(ctx, wantDialplan)
+		}},
+		// In the fleet's Secret, not its ConfigMap. Its hash (in status and on the ConfigMap) is keyed with the
+		// fleet's token, so it says nothing about a password.
+		{name: credTableKey, key: credTableKey, content: cred, secret: true, hashKey: token, reload: func(ctx context.Context, n DispatcherNotifier) error {
+			return n.ReloadHTable(ctx, credTableKey, wantCred)
+		}},
 		// The peer htable before the dispatcher list: a new destination's first probe result then finds its Peer's
 		// name for the gauge, and route[PEER_SET] a set that is loaded or about to be.
 		{name: peerTableKey, key: peerTableKey, content: peers, reload: func(ctx context.Context, n DispatcherNotifier) error {
@@ -656,16 +671,17 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 			return n.ReloadHTable(ctx, peerMatchTableKey, wantMatches)
 		}},
 		{name: "permissions", key: addressTableKey, content: addresses, reload: func(ctx context.Context, n DispatcherNotifier) error { return n.ReloadAddresses(ctx, wantAddresses) }},
-		// dialplan before route: a new key then finds its rule's rewrite already there.
-		{name: dialplanTableKey, key: dialplanTableKey, content: routes.dialplan, reload: func(ctx context.Context, n DispatcherNotifier) error {
-			return n.ReloadDialplan(ctx, routes.wantDialplan)
-		}},
 		{name: routeTableKey, key: routeTableKey, content: routes.route, after: dialplanTableKey, reload: func(ctx context.Context, n DispatcherNotifier) error {
 			return n.ReloadHTable(ctx, routeTableKey, routes.wantRoute)
 		}},
 	}
 	data := map[string]string{versionTableKey: versionTable()}
+	secretData := map[string]string{}
 	for _, t := range tables {
+		if t.secret {
+			secretData[t.key] = t.content
+			continue
+		}
 		data[t.key] = t.content
 	}
 
@@ -678,7 +694,11 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	recordDestinations(fleet, bySet)
 
 	notifier := r.podNotifier(kc, cfg, token, pods)
-	cm, err := r.writeTables(ctx, kc, fleet, sets, want, data, notifier)
+	if err := r.writeCredentials(ctx, kc, secretData); err != nil {
+		return 0, err
+	}
+	credHash := tableHash(tables[slices.IndexFunc(tables, func(t kamailioTable) bool { return t.secret })])
+	cm, err := r.writeTables(ctx, kc, fleet, sets, want, data, credHash, notifier)
 	if err != nil {
 		return 0, err
 	}
@@ -713,7 +733,7 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	status.Tables = make([]sipv1alpha1.KamailioTable, len(tables))
 	pending := false
 	for i, t := range tables {
-		status.Tables[i] = sipv1alpha1.KamailioTable{Name: t.name, Hash: contentHash(t.content)}
+		status.Tables[i] = sipv1alpha1.KamailioTable{Name: t.name, Hash: tableHash(t)}
 		if !reset {
 			status.Tables[i].ReloadedHash = byName[t.name].ReloadedHash
 		}
@@ -744,9 +764,40 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	return reloadTables(ctx, fleet, tables, status, notifier), nil
 }
 
-// writeTables writes the fleet's tables to its ConfigMap when one changed, and takes destinations that left the
-// dispatcher list out of every Kamailio pod at once. It returns the ConfigMap as it now is.
-func (r *KamailioClusterReconciler) writeTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, sets []dispatchSet, want map[int32][]string, data map[string]string, notifier DispatcherNotifier) (*corev1.ConfigMap, error) {
+// tableHash is a table's hash in status.tables: its content's, keyed for a secret table.
+func tableHash(t kamailioTable) string {
+	if t.secret {
+		return contentHash(t.hashKey + "\n" + t.content)
+	}
+	return contentHash(t.content)
+}
+
+// credentialsHashAnnotation, on the fleet's ConfigMap, is the credentials' keyed hash: a change to them alone dates
+// the tables too.
+const credentialsHashAnnotation = "sip.instruments.com/credentials-hash"
+
+// writeCredentials writes the fleet's credential tables to its Secret, which the pods mount beside the ConfigMap.
+// It always exists once the fleet has a ConfigMap: Kamailio loads the cred htable as it starts.
+func (r *KamailioClusterReconciler) writeCredentials(ctx context.Context, kc *sipv1alpha1.KamailioCluster, data map[string]string) error {
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: kamailioCredentialsName(kc), Namespace: kc.Namespace}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, s, func() error {
+		if s.Labels == nil {
+			s.Labels = map[string]string{}
+		}
+		maps.Copy(s.Labels, kamailioLabels(kc))
+		s.Data = map[string][]byte{}
+		for k, v := range data {
+			s.Data[k] = []byte(v)
+		}
+		return controllerutil.SetControllerReference(kc, s, r.Scheme)
+	})
+	return err
+}
+
+// writeTables writes the fleet's tables to its ConfigMap when one changed (or the credentials, whose keyed hash it
+// carries, so the reload waits for the kubelet either way), and takes destinations that left the dispatcher list out
+// of every Kamailio pod at once. It returns the ConfigMap as it now is.
+func (r *KamailioClusterReconciler) writeTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, sets []dispatchSet, want map[int32][]string, data map[string]string, credHash string, notifier DispatcherNotifier) (*corev1.ConfigMap, error) {
 	log := logf.FromContext(ctx)
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kamailioDispatcherName(kc), Namespace: kc.Namespace}}
 	if err := r.Get(ctx, client.ObjectKeyFromObject(cm), cm); err != nil && !apierrors.IsNotFound(err) {
@@ -755,7 +806,7 @@ func (r *KamailioClusterReconciler) writeTables(ctx context.Context, kc *sipv1al
 	previous := cm.Data[dispatcherListKey]
 
 	// As for a FreeswitchCluster, the ConfigMap records what changed when; the status only mirrors it.
-	if !maps.Equal(cm.Data, data) || cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation] == "" {
+	if !maps.Equal(cm.Data, data) || cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation] == "" || cm.Annotations[credentialsHashAnnotation] != credHash {
 		changedAt := r.now().UTC().Format(time.RFC3339Nano)
 		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
 			if cm.Labels == nil {
@@ -767,6 +818,7 @@ func (r *KamailioClusterReconciler) writeTables(ctx context.Context, kc *sipv1al
 			}
 			cm.Annotations[sipv1alpha1.DispatcherHashAnnotation] = contentHash(data[dispatcherListKey])
 			cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation] = changedAt
+			cm.Annotations[credentialsHashAnnotation] = credHash
 			cm.Data = data
 			return controllerutil.SetControllerReference(kc, cm, r.Scheme)
 		})

@@ -26,7 +26,7 @@ const (
 	routeTableKey = "route"
 	// dialplanTableKey is the dialplan module's table: one rule per RewriteNumber.
 	dialplanTableKey = "dialplan"
-	// firstRouteDPID is the lowest dialplan ID a route's rewrite takes; Peers' number formats (#48) take those below.
+	// firstRouteDPID is the lowest dialplan ID a route's rewrite takes; Peers' number formats take those below.
 	firstRouteDPID = 1000
 )
 
@@ -34,9 +34,24 @@ const (
 // +kubebuilder:rbac:groups=sip.instruments.com,resources=siproutes/status,verbs=get;update;patch
 
 // routeTables are the fleet's route and dialplan tables, and what Kamailio should hold once it has reloaded them.
+// dialplan has the routes' rules alone; dialplanTable adds the Peers' number formats.
 type routeTables struct {
 	route, dialplan         string
+	dialplanRows            [][]string
 	wantRoute, wantDialplan []string
+}
+
+// dialplanHeader is the dialplan table's db_text header.
+const dialplanHeader = "id(int,auto) dpid(int) pr(int) match_op(int) match_exp(string) match_len(int) subst_exp(string) repl_exp(string) attrs(string)"
+
+// dialplanTable is the fleet's dialplan table: the number formats' rules, then the routes', and what Kamailio should
+// then hold.
+func dialplanTable(b peerBehaviour, rt routeTables) (string, []string) {
+	rows, want := b.dialplanRows(1)
+	for _, r := range rt.dialplanRows {
+		rows = append(rows, append([]string{strconv.Itoa(len(rows) + 1)}, r[1:]...))
+	}
+	return dbtextTable(dialplanHeader, rows), append(want, rt.wantDialplan...)
 }
 
 // routeOutcome is what rendering made of one route for the fleet.
@@ -141,8 +156,8 @@ func renderRoutes(routes []sipv1alpha1.SIPRoute, sets []dispatchSet, peers []str
 	content, want := htableContent(entries)
 	return routeTables{
 		route: content, wantRoute: want,
-		dialplan:     dbtextTable("id(int,auto) dpid(int) pr(int) match_op(int) match_exp(string) match_len(int) subst_exp(string) repl_exp(string) attrs(string)", dialplanRows),
-		wantDialplan: wantDialplan,
+		dialplan:     dbtextTable(dialplanHeader, dialplanRows),
+		dialplanRows: dialplanRows, wantDialplan: wantDialplan,
 	}, outcomes
 }
 

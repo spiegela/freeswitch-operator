@@ -17,4 +17,28 @@
       </condition>
     </extension>
   </context>
+
+  <!--
+    Bench only, until FreeSWITCH carries out a Peer's X-Edge-Refer itself (#80): a REFER from the caller of a call
+    to a Peer (bench-to-peer) transfers the Peer's leg here. With X-Edge-Refer: pass on the Peer's answer (the edge
+    stamps it, #48), the REFER goes on to the Peer (deflect), which carries it out; otherwise FreeSWITCH places
+    the transfer, as for the backend's.
+  -->
+  <context name="peer-transfers">
+    <extension name="refer-passed-to-peer">
+      <condition field="${sip_rh_X-Edge-Refer}" expression="^pass$"/>
+      <condition field="${sip_refer_to}" expression="^&lt;?(sip:[^&gt;]+)&gt;?">
+        <action application="deflect" data="$1"/>
+        <action application="sleep" data="2000"/>
+        <action application="hangup" data="NORMAL_CLEARING"/>
+      </condition>
+    </extension>
+    <extension name="refer-at-edge">
+      <condition field="destination_number" expression="^(.+)$">
+        <action application="set" data="hangup_after_bridge=true"/>
+        <action application="set" data="call_timeout=$${ring_timeout}"/>
+        <action application="bridge" data="sofia/trunks/$1@$${transfer_host}"/>
+      </condition>
+    </extension>
+  </context>
 </include>

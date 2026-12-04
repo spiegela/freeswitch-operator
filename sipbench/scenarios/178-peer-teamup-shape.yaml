@@ -1,0 +1,84 @@
+name: peer-teamup-shape
+area: peers
+description: >
+  A Peer shaped like TeamUp: it sends national numbers (10 digits) and takes 1 plus 10 with no +, from a name
+  (sbc.instruments.com), not an address, and challenges every call (407). Its 10-digit called and calling numbers
+  reach the backend in E.164, stamped X-Edge-Refer: edge, with its Diversion unchanged; a calling
+  number already in E.164 is kept, and a 20-character name passes unchanged. A call to it (FreeSWITCH back out
+  through Kamailio to the mock, playing TeamUp) reaches it as 1 plus 10 from sbc.instruments.com, with the
+  challenge answered at the edge from the Peer's Secret, our User-Agent, and none of the edge's own headers. No
+  Kamailio restart or roll.
+requires: [proxy, fleet, mock]
+peers:
+  - name: teamup
+    sources: [runner]
+    numbers: {inbound: National, countryCode: "1", outbound: E164NoPlus}
+    hosts: {from: sbc.instruments.com}
+    auth: {username: edge, password: s3cret}
+    destinations:
+      - endpoint: mock
+        healthCheck: false
+backend:
+  routes:
+    "+15555550100":
+      require: {e164: true}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+    SUPPORT0123456789ABC:
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+    # TeamUp itself: reached only through the edge, as 1 plus 10.
+    "15555550101":
+      challenge: {code: 407, realm: teamup.test, username: edge, password: s3cret}
+      require: {fromName: true, fromHost: sbc.instruments.com}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+calls:
+  # The called and calling numbers made E.164; a carrier's redirection signalling passed on unchanged.
+  - id: ten-digits-in
+    to: "5555550100"
+    from: "5555550123"
+    headers:
+      Diversion: <sip:5555550111@teamup.test>;reason=unconditional
+    steps: [{wait: {ms: 1500}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1000]
+      backend:
+        answered: true
+        from: "+15555550123"
+        headers:
+          X-Edge-Peer: teamup
+          X-Edge-Refer: edge
+          Diversion: <sip:5555550111@teamup.test>;reason=unconditional
+  # A calling number already in E.164 is kept as it came.
+  - id: e164-calling-number-kept
+    to: "5555550100"
+    from: "+447700900123"
+    steps: [{wait: {ms: 1500}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {answered: true, from: "+447700900123"}
+  - id: twenty-character-name-in
+    to: SUPPORT0123456789ABC
+    steps: [{wait: {ms: 1500}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1000]
+      backend: {answered: true}
+  - id: one-plus-ten-out
+    to: peer+teamup++15555550101
+    from: "5555550123"
+    steps: [{wait: {ms: 1500}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1000]
+      backend:
+        answered: true
+        challenged: 1
+        from: "15555550123"
+        headers: {User-Agent: edge}
+        noHeaders: [Organization, Warning, X-Edge-Peer, X-Edge-Refer]

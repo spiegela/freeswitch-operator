@@ -444,6 +444,12 @@ type DispatcherSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	ConfigMapName string `json:"configMapName"`
 
+	// numbers is how this fleet writes numbers, when it isn't E.164: a KamailioCluster writes the Request-URI, From
+	// and To users of each call it sends here in this format, and reads the fleet's own requests in it. Names (a
+	// user that isn't a number) pass as they are. Unset: E.164, as the edge keeps numbers between peers and routes.
+	// +optional
+	Numbers *FleetNumbers `json:"numbers,omitempty"`
+
 	// transport Kamailio uses to reach FreeSWITCH.
 	// +kubebuilder:default=udp
 	// +optional

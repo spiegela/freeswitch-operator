@@ -584,3 +584,27 @@ cases:
       the third, which has healthCheck false and is never probed. No restart, no roll.
     status: covered
     scenarios: [peer-destinations]
+
+  - id: sb-peer-teamup-shape
+    ref: peer-teamup-shape
+    title: A TeamUp-shaped Peer's numbers, From host and digest challenge, handled at the edge
+    area: identity
+    component: proxy
+    expect: >
+      A Peer sending national numbers has its called and calling numbers made E.164 for the backend (one already in
+      E.164 is kept; a 20-character name passes unchanged). A call to it reaches it as 1 plus 10 with no +, from
+      sbc.instruments.com, with our User-Agent and no Organization, Warning or X-Edge-* header; Kamailio answers its
+      407 from the Peer's Secret. No restart, no roll.
+    status: covered
+    scenarios: [peer-teamup-shape]
+
+  - id: sb-peer-zoom-shape
+    ref: peer-zoom-shape
+    title: A Zoom-shaped Peer gets its host in the Request-URI and To, and a REFER passed on with +1
+    area: call-setup
+    component: proxy
+    expect: >
+      A call to the Peer names its host in both the Request-URI and the To. Its answer carries X-Edge-Refer: pass,
+      and a caller's REFER to a national number reaches it as E.164 (+1), which it carries out. No restart, no roll.
+    status: covered
+    scenarios: [peer-zoom-shape]
