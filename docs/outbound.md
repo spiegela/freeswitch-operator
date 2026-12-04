@@ -3,7 +3,8 @@
 Design for #51: calls our backends place (voice agents' callbacks, IVR notifications, eONE's dialers) going out to
 peers through the edge, and inbound calls a route sends on to a Peer. It extends [routes](routes.md) to the other
 direction and builds on [Peers](peers.md): their destinations (#49), number formats, hosts and credentials (#48).
-Nothing here is built yet. The [open questions](#open-questions) come first in review.
+The [review decisions](#decided-in-review) settled the open questions on 2026-12-04; one of them (dial codes) stays an
+assumption until the eONE team confirms it.
 
 Today FreeSWITCH's `backend` context answers every call a backend places with `403 Outbound not configured`, and
 a FreeSWITCH node can reach a peer only through sipbench's `peer+<peer>+<user>` stand-in.
@@ -155,7 +156,7 @@ originating carrier does, and it gives full (A) attestation only when it knows t
 - **An outbound rule must have `SetCallerID`.** CEL enforces this, so no call leaves with a number nobody chose.
 - **Where the peer takes it:** the From user, in the Peer's number format, with the Peer's From host (`hosts.from`).
   This is TeamUp's shape (#50: no `P-Asserted-Identity`), and every peer known today takes it there. A Peer field for
-  PAI comes with the first peer that needs it ([question 2](#open-questions)).
+  PAI comes with the first peer that needs it ([decision 2](#decided-in-review)).
 - **What the backend can't send:** Kamailio removes `P-Asserted-Identity`, `P-Preferred-Identity`, `Remote-Party-ID`,
   `Privacy`, `Identity` and `Diversion` from a backend's call. These could otherwise carry another number past the
   check.
@@ -206,9 +207,9 @@ admitted call, with the call counted in three profiles.
   dialog's `start` and `end` event routes. Calls refused by a limit are counted as above. An alert fires when a
   fleet sits at its limit for 5 minutes (`OutboundLimitReached`).
 - **The count lives in the active proxy.** When the standby takes over, it starts from zero. For as long as the
-  calls that were already up last, a fleet can briefly hold up to twice its limit ([question 4](#open-questions)).
+  calls that were already up last, a fleet can briefly hold up to twice its limit ([decision 4](#decided-in-review)).
   A dialog whose BYE never passes (a node lost and not recovered) is ended by the dialog's own timeout, 4 hours
-  ([question 4](#open-questions)).
+  ([decision 4](#decided-in-review)).
 
 ## PBX peers
 
@@ -320,50 +321,44 @@ deploy). The runner plays the backend: it places calls into a node's 5080 from a
 The conformance record's outbound cases move to covered or partial with them: `i3f-1-directions` (outbound calls
 run edge to carrier), and the caller ID case for calls out.
 
-## Open questions
+## Decided in review
 
-1. **Caller ID: replace or refuse?** When the backend's number isn't in the list:
-   (a) replace it with `default`, and refuse only when there is none (as above);
-   (b) always refuse, with no `default`;
-   (c) always replace.
-   *Recommended: (a).* A voice agent that sends its own number (the comment's case: no PAI, its own number in
-   From) still gets a deliberate number out. A route that must never substitute leaves `default` out. Related: is
-   1000 exact numbers per rule enough, or do we need number blocks (prefixes) in the list now? *Recommended:
-   exact numbers now. Blocks, or a list resource of its own, when a list repeats or outgrows that.*
-2. **PAI now, or only From?** (a) From only, with a Peer field for PAI when a peer needs it;
-   (b) a `callerID.header: From | FromAndPAI` field on Peer now.
-   *Recommended: (a).* #50's correction removed the one PAI case. Every known peer takes From.
-3. **Kill switch response: 403 or 503?** (a) `403 Route Suspended`: a backend shouldn't retry;
-   (b) `503` with `Retry-After`: retry later.
-   *Recommended: (a).* A kill switch is for stopping a campaign, and a 503 invites a dialer to retry in a loop.
-4. **Admission state across a proxy failover.** The counts are in the active Kamailio's memory.
-   (a) Accept that a standby starts from zero. A fleet can then briefly hold up to twice its limit until the old
-   calls end. Dialogs time out after 4 hours.
-   (b) Replicate dialogs to the standby with DMQ now.
-   (c) Count in FreeSWITCH instead, per node, with the operator splitting the limit across ready nodes.
-   *Recommended: (a), with DMQ as a follow-up if limits prove tight.* Failovers are rare. The overshoot is bounded
-   and short. (b) adds a peer protocol between proxies. (c) puts policy in FreeSWITCH XML and goes wrong whenever
-   nodes come and go.
-5. **Where does FreeSWITCH send a backend's call?** (a) The `KamailioCluster`'s signaling address, written on each
-   pod, which follows the active proxy without the operator acting on a failover;
-   (b) the active proxy's private address, rewritten on each failover (the kubelet's update lag means up to a
-   minute of failed calls);
-   (c) the `kamailio-sip` Service.
-   *Recommended: (a).* The pool address is the one stable address of the active proxy. (c) can pick a standby,
-   which has no address to send from. If the address agent's translation gets in the way on AWS, the build falls
-   back to (b) and says so.
-6. **Dial codes: what exactly does eONE send?** The design assumes the code is leading digits, with nothing between
-   it and a 10-digit number, and that a fleet's calls carry a code (or don't) consistently. If eONE uses a separator
-   (`*`, `#`) or codes of varying length that overlap numbers, the match changes. *Recommended: confirm with the eONE
-   team before the build. The design takes digits 1–8 and the longest known code.*
-7. **The backend ACL's source of truth.** (a) Both `serviceRefs` (in-cluster agents) and `sources` (eONE's media
-   servers, outside); (b) `sources` only, with people keeping in-cluster addresses up to date by hand.
-   *Recommended: (a).* Pod addresses change on every roll. Listing endpoints' node addresses, too, is the cost of
+Aaron approved the recommended answer to each question on 2026-12-04. The reasons stay here.
+
+1. **Caller ID: replace, refuse only without a default.** A number not in the rule's list is replaced with
+   `default`; a rule without `default` refuses the call (`403 Caller ID Not Allowed`). A voice agent that sends its
+   own number (no PAI, its own number in From) still gets a deliberate number out, and a route that must never
+   substitute leaves `default` out. The list takes exact numbers, up to 1000 per rule. Number blocks, or a list
+   resource of its own, come when a list repeats or outgrows that.
+   *Rejected:* always refuse (no `default`); always replace.
+2. **From only.** The caller ID goes in the From user. A Peer field for PAI comes when a peer needs it: #50's
+   correction removed the one PAI case, and every known peer takes From.
+   *Rejected:* a `callerID.header: From | FromAndPAI` field on Peer now.
+3. **The kill switch answers `403 Route Suspended`.** A kill switch is for stopping a campaign, and a 503 invites a
+   dialer to retry in a loop.
+   *Rejected:* `503` with `Retry-After`.
+4. **Admission counts start from zero after a proxy failover.** A fleet can briefly hold up to twice its limit until
+   the old calls end; dialogs time out after 4 hours. Failovers are rare and the overshoot is bounded and short. DMQ
+   replication is a follow-up if limits prove tight.
+   *Rejected:* DMQ now (a peer protocol between proxies); counting in FreeSWITCH per node (policy in FreeSWITCH XML
+   that goes wrong whenever nodes come and go).
+5. **FreeSWITCH sends a backend's call to the `KamailioCluster`'s signaling address,** written on each pod. The pool
+   address is the one stable address of the active proxy and follows it without the operator acting on a failover.
+   If the address agent's translation gets in the way on AWS, the fallback is the active proxy's private address,
+   rewritten on each failover.
+   *Rejected:* the `kamailio-sip` Service, which can pick a standby that has no address to send from.
+6. **Dial codes: digits 1–8, the longest known code, with nothing between the code and the number. Unconfirmed
+   assumption.** This is what's built, and it stays an assumption until the eONE team confirms what eONE sends. If
+   eONE uses a separator (`*`, `#`), or codes of varying length that overlap numbers, or a fleet sends a code on
+   some calls and not others, the match changes.
+7. **The backend ACL comes from both `serviceRefs` and `sources`:** in-cluster agents by Service, eONE's media
+   servers by address. Pod addresses change on every roll. Listing endpoints' node addresses too is the cost of
    working on kind and other masquerading networks.
-8. **PBX destination limits as prefix lists, or categories?** (a) `allowedDestinations` prefixes and exceptions on
-   the Peer, with a recommended NANP list in the docs; (b) built-in categories (`international`, `premiumRate`) that
-   the operator maps to prefixes.
-   *Recommended: (a).* (b) means maintaining a numbering plan per country inside the operator.
-9. **Should the display name survive?** (a) Removed toward peers (above); (b) passed through.
-   *Recommended: (a).* Carriers use CNAM, not our name. A voice AI peer reached by SIP user name sees the number,
-   which is enough to identify the caller.
+   *Rejected:* `sources` only, kept up to date by hand.
+8. **PBX destination limits are prefix lists:** `allowedDestinations` prefixes and exceptions on the Peer, with a
+   recommended NANP list in these docs.
+   *Rejected:* built-in categories (`international`, `premiumRate`), which mean a numbering plan per country inside
+   the operator.
+9. **The display name is removed toward peers.** Carriers use CNAM, not our name. A voice AI peer reached by SIP user
+   name sees the number, which is enough to identify the caller.
+   *Rejected:* passing it through.
