@@ -113,21 +113,20 @@ func (w *CDRWriter) write(batch []Record) {
 var migrations embed.FS
 
 // PostgresSink writes records to the cdr table (migrations/0001_cdr.sql), one row per trace_id.
-type PostgresSink struct{ pool *pgxpool.Pool }
+type PostgresSink struct {
+	pool *pgxpool.Pool
+	// migrate: bring the table up to date before the next write. Write is only called from one goroutine.
+	migrate bool
+}
 
-// NewPostgresSink connects to dsn and, with migrate, brings the cdr table up to date.
+// NewPostgresSink returns a sink writing to dsn's database; with migrate, it brings the cdr table up to date before
+// its first write. It doesn't connect yet: a database that is down fails writes, not the tracer.
 func NewPostgresSink(ctx context.Context, dsn string, migrate bool) (*PostgresSink, error) {
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return nil, err
 	}
-	if migrate {
-		if err := MigrateCDR(ctx, pool); err != nil {
-			pool.Close()
-			return nil, fmt.Errorf("migrating the cdr table: %w", err)
-		}
-	}
-	return &PostgresSink{pool: pool}, nil
+	return &PostgresSink{pool: pool, migrate: migrate}, nil
 }
 
 // MigrateCDR applies the migrations not yet in cdr_migrations, under a lock, so tracers starting together apply
@@ -192,6 +191,12 @@ func (p *PostgresSink) Name() string { return "postgres" }
 
 // Write upserts the records in one round trip.
 func (p *PostgresSink) Write(ctx context.Context, recs []Record) error {
+	if p.migrate {
+		if err := MigrateCDR(ctx, p.pool); err != nil {
+			return fmt.Errorf("migrating the cdr table: %w", err)
+		}
+		p.migrate = false
+	}
 	var b pgx.Batch
 	for _, r := range recs {
 		js, err := json.Marshal(r)

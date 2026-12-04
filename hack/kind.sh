@@ -490,6 +490,11 @@ bench() {
   if "${KUBECTL[@]}" -n livekit get deployment/lkagent >/dev/null 2>&1; then
     envs+=("SIPBENCH_LKAGENT=http://lkagent.livekit.svc.cluster.local:8080")
   fi
+  # The call tracer's records get a database of their own beside FreeSWITCH's core db (docs/cdr.md); the runner's
+  # tracer sidecar makes its table there.
+  "${KUBECTL[@]}" -n "$NS" exec postgres-0 -- sh -c \
+    'psql -U freeswitch -d freeswitch -tAc "SELECT 1 FROM pg_database WHERE datname = '"'cdr'"'" | grep -q 1 \
+      || createdb -U freeswitch cdr'
   # The runner on the control-plane node, which no scenario takes dark.
   job=$("${KUBECTL[@]}" set env --local -o yaml -f "$ROOT/sipbench/k8s/runner-job.yaml" "${envs[@]}" \
     | "${KUBECTL[@]}" patch --local -f - -o yaml --type merge -p '{"spec":{"template":{"spec":{

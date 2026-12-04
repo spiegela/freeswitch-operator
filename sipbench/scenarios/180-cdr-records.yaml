@@ -1,0 +1,69 @@
+name: cdr-records
+area: tracing
+description: >
+  The call detail record of each way a call ends. The runner calls the mock backend straight, sends HEP copies of its
+  own SIP to the call tracer beside it, and looks each call's record up in the tracer's cdr table by the
+  conversation id it put on the INVITE (X-Conversation-ID), as a backend would. Answered and hung up by the caller,
+  answered and hung up by the callee, busy, rung out (480), cancelled by the caller, and a call challenged for digest
+  credentials and then answered: one record each, with the right outcome, hang-up side and final status.
+requires: [mock, sip-trace, call-trace, cdr]
+backend:
+  routes:
+    ringout:
+      steps:
+        - ring: {ms: 1500}
+        - reject: {code: 480}
+    ua-auth:
+      challenge: {code: 401, realm: carrier.test, username: edge, password: s3cret}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+calls:
+  - id: caller-hangs-up
+    at: mock
+    to: agent
+    steps:
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      endedBy: local
+      cdr: {outcome: answered, hangup: caller, sipStatus: 200, legs: [200], talked: true}
+  - id: callee-hangs-up
+    at: mock
+    to: hangup
+    maxDurationMs: 10000
+    expect:
+      status: 200
+      endedBy: remote
+      cdr: {outcome: answered, hangup: callee, sipStatus: 200, legs: [200], talked: true}
+  - id: busy
+    at: mock
+    to: busy
+    expect:
+      status: 486
+      cdr: {outcome: busy, sipStatus: 486, legs: [486]}
+  - id: no-answer
+    at: mock
+    to: ringout
+    expect:
+      status: 480
+      cdr: {outcome: no_answer, sipStatus: 480, legs: [480], minSetupMs: 1500}
+  - id: caller-cancels
+    at: mock
+    to: noanswer
+    cancelAfterMs: 2000
+    expect:
+      status: 487
+      cdr: {outcome: cancelled, hangup: caller, sipStatus: 487, legs: [487], minSetupMs: 2000}
+  - id: challenged
+    at: mock
+    to: ua-auth
+    auth: {username: edge, password: s3cret}
+    steps:
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      backend: {answered: true, challenged: 1}
+      cdr: {outcome: answered, hangup: caller, sipStatus: 200, legs: [200], talked: true}

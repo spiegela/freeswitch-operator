@@ -130,6 +130,9 @@ func run(args []string) (int, error) {
 	callTracer := fs.String("call-tracer", env("SIPBENCH_CALL_TRACER", ""),
 		"a call tracer's HEP address (host:port) to copy each call's SIP to, which exports its spans to the runner "+
 			"at http://127.0.0.1:4318/v1/traces; adds the call-trace capability. Empty: call-trace scenarios skip")
+	cdrDSN := fs.String("cdr-dsn", env("SIPBENCH_CDR_DSN", ""),
+		"the PostgreSQL the call tracer (-call-tracer) writes its call detail records to, as a pgx connection string; "+
+			"adds the cdr capability. Empty: cdr scenarios skip")
 	eslAddr := fs.String("esl", env("SIPBENCH_ESL", "freeswitch:8021"),
 		"FreeSWITCH event socket; empty disables setup/teardown")
 	eslPass := fs.String("esl-password", env("SIPBENCH_ESL_PASSWORD", "ClueCon"), "event socket password")
@@ -220,13 +223,17 @@ func run(args []string) (int, error) {
 		capSet[scenario.CallTraceCapability] = true
 		capList = append(capList, scenario.CallTraceCapability)
 	}
+	if *callTracer != "" && *cdrDSN != "" && !capSet[scenario.CDRCapability] {
+		capSet[scenario.CDRCapability] = true
+		capList = append(capList, scenario.CDRCapability)
+	}
 	slices.Sort(capList)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	r := runner.New(runner.Config{
-		Edge: *edge, MockURL: *mockURL, MockSIP: *mockSIP, LKAgentURL: *lkAgent, CallTracer: *callTracer,
+		Edge: *edge, MockURL: *mockURL, MockSIP: *mockSIP, LKAgentURL: *lkAgent, CallTracer: *callTracer, CDRDSN: *cdrDSN,
 		ESL: *eslAddr, ESLPassword: *eslPass, TargetListen: *target, Caps: capSet, Fleet: fl, BlackoutImage: *blackoutImage,
 		PrometheusURL: strings.TrimRight(*prom, "/"), Log: log,
 	})

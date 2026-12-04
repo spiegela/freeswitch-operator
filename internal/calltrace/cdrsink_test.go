@@ -147,7 +147,7 @@ func TestPostgresSink(t *testing.T) {
 	if err := MigrateCDR(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewPostgresSink(ctx, dsn, true) // the second migration finds nothing to do
+	s, err := NewPostgresSink(ctx, dsn, true) // its migration, at the first write, finds nothing to do
 	if err != nil {
 		t.Fatal(err)
 	}

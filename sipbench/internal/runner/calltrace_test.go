@@ -53,3 +53,24 @@ func TestCallTraces(t *testing.T) {
 		t.Errorf("failures: %v", fs)
 	}
 }
+
+func TestCDRCheck(t *testing.T) {
+	ms := func(n int64) *int64 { return &n }
+	got := &CDR{Outcome: "answered", Hangup: "callee", SIPStatus: 200, SetupMs: ms(5200), TalkMs: ms(1000),
+		Complete: true, Legs: []struct {
+			CallID    string `json:"call_id"`
+			SIPStatus int    `json:"sip_status,omitempty"`
+		}{{"a", 200}}}
+	ok := scenario.CDRExpect{Outcome: "answered", Hangup: "callee", SIPStatus: 200, Legs: []int{200}, Talked: true,
+		MinSetupMs: 5000}
+	if fs := cdrCheck(got, ok); len(fs) != 0 {
+		t.Errorf("a matching record fails: %v", fs)
+	}
+	bad := scenario.CDRExpect{Outcome: "busy", SIPStatus: 486, Legs: []int{486}, Incomplete: true, MinSetupMs: 6000}
+	if fs := cdrCheck(got, bad); len(fs) != 7 {
+		t.Errorf("findings %v, want one per field", fs)
+	}
+	if fs := cdrCheck(nil, ok); len(fs) != 1 {
+		t.Errorf("no record: %v", fs)
+	}
+}
