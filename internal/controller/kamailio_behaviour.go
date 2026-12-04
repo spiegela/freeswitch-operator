@@ -83,7 +83,11 @@ type peerCredentials struct{ username, password, realm string }
 //	p::<peer>::from     the From host toward the peer
 //	p::<peer>::ruri     the Request-URI and To host toward the peer
 //	p::<peer>::refer    edge or pass: X-Edge-Refer
+//	p::<peer>::max      spec.maxCalls
+//	p::<peer>::ad       1 when spec.allowedDestinations is set, with p::<peer>::ad::<prefix> 1 (allowed) or 0 (except)
 //	f::<set>::dpfrom, f::<set>::dpto   the same for a fleet's numbers, by its dispatcher set
+//	f::<set>::name      the fleet's name, for the outbound gauge
+//	f::<set>::maxout    spec.dispatcher.maxOutboundCalls
 //	cred <peer>::user, ::pass, ::realm
 func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds map[string]peerCredentials) peerBehaviour {
 	b := peerBehaviour{entries: map[string]string{}, cred: map[string]string{}}
@@ -107,6 +111,18 @@ func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds 
 		if h := p.Spec.Hosts; h != nil && h.RequestURI != "" {
 			b.entries[k+"ruri"] = h.RequestURI
 		}
+		if p.Spec.MaxCalls != nil {
+			b.entries[k+"max"] = strconv.Itoa(int(*p.Spec.MaxCalls))
+		}
+		if ad := p.Spec.AllowedDestinations; ad != nil {
+			b.entries[k+"ad"] = "1"
+			for _, pre := range ad.Prefixes {
+				b.entries[k+"ad::"+pre] = "1"
+			}
+			for _, pre := range ad.Except {
+				b.entries[k+"ad::"+pre] = "0"
+			}
+		}
 		b.entries[k+"refer"] = "edge"
 		if p.Spec.Refer == sipv1alpha1.PeerReferPass {
 			b.entries[k+"refer"] = "pass"
@@ -119,8 +135,12 @@ func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds 
 		}
 	}
 	for _, s := range fleets {
+		k := "f::" + strconv.Itoa(int(s.setID)) + "::"
+		b.entries[k+"name"] = s.cluster
+		if s.maxOut != nil {
+			b.entries[k+"maxout"] = strconv.Itoa(int(*s.maxOut))
+		}
 		if s.numbers != nil {
-			k := "f::" + strconv.Itoa(int(s.setID)) + "::"
 			use(k+"dpfrom", "from", s.numbers.Format, s.numbers.CountryCode)
 			use(k+"dpto", "to", s.numbers.Format, s.numbers.CountryCode)
 		}

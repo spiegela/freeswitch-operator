@@ -15,6 +15,7 @@ import (
 type routeSet struct {
 	r       *Runner
 	names   []string
+	secrets []string
 	removed bool
 }
 
@@ -65,6 +66,17 @@ func (r *Runner) applyRoutes(ctx context.Context, routes []scenario.SIPRoute) (*
 	for i, rt := range routes {
 		if i > 0 {
 			time.Sleep(routeAgeGap)
+		}
+		for _, name := range slices.Sorted(maps.Keys(rt.Secrets)) {
+			a := rt.Secrets[name]
+			data := map[string]string{"username": a.Username, "password": a.Password}
+			if a.Realm != "" {
+				data["realm"] = a.Realm
+			}
+			if err := f.ApplySecret(ctx, name, data); err != nil {
+				return set, "", nil, fmt.Errorf("creating Secret %s for SIPRoute %s: %w", name, rt.Name, err)
+			}
+			set.secrets = append(set.secrets, name)
 		}
 		if err := f.ApplyRoute(ctx, rt.Name, rulesForFleet(rt.Rules, fleetName)); err != nil {
 			return set, "", nil, fmt.Errorf("creating SIPRoute %s: %w", rt.Name, err)
@@ -142,6 +154,11 @@ func (rs *routeSet) remove(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	for _, n := range rs.secrets {
+		if err := f.DeleteSecret(ctx, n); err != nil {
+			return "", fmt.Errorf("deleting Secret %s: %w", n, err)
+		}
+	}
 	return fmt.Sprintf("removed SIPRoutes %v; every Kamailio loaded the change in %s, with no restart or roll", rs.names, took.Round(time.Second)), nil
 }
 
@@ -178,4 +195,29 @@ func (r *Runner) waitRoutes(ctx context.Context, before map[string]string, prese
 		return took, fmt.Errorf("a Kamailio pod restarted, rolled or was replaced: before %v, after %v", before, after)
 	}
 	return took, nil
+}
+
+// suspendRule sets a rule's kill switch by updating its route, which must be one of the scenario's.
+func (r *Runner) suspendRule(ctx context.Context, routes []scenario.SIPRoute, sr *scenario.SuspendRule) (string, error) {
+	i := slices.IndexFunc(routes, func(rt scenario.SIPRoute) bool { return rt.Name == sr.Route })
+	if i < 0 {
+		return "", fmt.Errorf("no route %s in the scenario", sr.Route)
+	}
+	rules := make([]map[string]any, len(routes[i].Rules))
+	found := false
+	for j, rule := range routes[i].Rules {
+		rules[j] = maps.Clone(rule)
+		if rule["name"] == sr.Rule {
+			rules[j]["suspended"] = sr.Suspended
+			found = true
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("no rule %s in route %s", sr.Rule, sr.Route)
+	}
+	_, fleetName, _ := strings.Cut(r.cfg.Fleet.Name(), "/")
+	if err := r.cfg.Fleet.ApplyRoute(ctx, sr.Route, rulesForFleet(rules, fleetName)); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("set suspended: %t on %s/%s", sr.Suspended, sr.Route, sr.Rule), nil
 }
