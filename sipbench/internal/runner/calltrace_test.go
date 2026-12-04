@@ -66,8 +66,10 @@ func TestCDRCheck(t *testing.T) {
 	if fs := cdrCheck(got, ok); len(fs) != 0 {
 		t.Errorf("a matching record fails: %v", fs)
 	}
-	bad := scenario.CDRExpect{Outcome: "busy", SIPStatus: 486, Legs: []int{486}, Incomplete: true, MinSetupMs: 6000}
-	if fs := cdrCheck(got, bad); len(fs) != 7 {
+	one := 1
+	bad := scenario.CDRExpect{Outcome: "busy", SIPStatus: 486, Legs: []int{486}, Incomplete: true, MinSetupMs: 6000,
+		Failovers: &one}
+	if fs := cdrCheck(got, bad); len(fs) != 8 {
 		t.Errorf("findings %v, want one per field", fs)
 	}
 	if fs := cdrCheck(nil, ok); len(fs) != 1 {

@@ -34,6 +34,10 @@ spec:
     - name: PGPASSWORD
       valueFrom: {secretKeyRef: {name: postgres, key: password}}
     - {name: TRACK_CALLS, value: "true"}
+    # A HEPv3 copy of every SIP message, on both profiles (the legs to the backend too), to the edge's call tracer
+    # (call-tracer.yaml), capture ID 2. Sofia resolves the name once, when the profiles start.
+    - {name: SIP_CAPTURE, value: "yes"}
+    - {name: CAPTURE_SERVER, value: "udp:call-tracer.telephony.svc.cluster.local:9060;hep=3;capture_id=2"}
   nodeSelector:
     node-role.example.com/sip-edge: "true"
   tolerations:

@@ -9,6 +9,7 @@ resources:
   - postgres
   - ../../sipbench/k8s
   - kamailio-sip.yaml
+  - call-tracer.yaml
   - freeswitchcluster.yaml
   - kamailiocluster.yaml
 # The mock backend on the control-plane node, which no scenario takes dark (postgres/ pins the database there too).

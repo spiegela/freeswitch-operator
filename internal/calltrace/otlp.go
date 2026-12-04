@@ -164,9 +164,10 @@ func NewExporter(url string, log *slog.Logger, m *Metrics) *Exporter {
 		queue: make(chan []Span, 1024)}
 }
 
-// Export queues spans. It never blocks: when the queue is full the spans are dropped and counted.
+// Export queues spans. It never blocks: when the queue is full the spans are dropped and counted. A nil exporter
+// (traces off) drops them.
 func (e *Exporter) Export(spans []Span) {
-	if len(spans) == 0 {
+	if e == nil || len(spans) == 0 {
 		return
 	}
 	select {

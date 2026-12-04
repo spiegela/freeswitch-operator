@@ -435,10 +435,22 @@ cases:
     area: call-setup
     component: call-tracer
     expect: >
-      A call a Reject route bars gets 403 from Kamailio, and its record says refused, 403; a call through the edge
-      that is answered has a record saying so.
+      A call a Reject route bars gets 403 from Kamailio, and its record (from the edge's capture) says refused,
+      403, with only the caller's leg; a call through the edge that is answered has both legs answered.
     status: covered
     scenarios: [cdr-refused-by-kamailio]
+
+  - id: sb-cdr-failover
+    ref: cdr-failover
+    title: A call failed over to a second node has one record, with the failover
+    area: resilience
+    component: call-tracer
+    expect: >
+      From Kamailio's and FreeSWITCH's capture, a call Kamailio sends to a dark node and fails over to another after
+      5 s gives one record: answered, one failover, a setup time past the 5 s, the caller's and the backend's legs
+      both answered.
+    status: covered
+    scenarios: [cdr-failover]
 
   - id: sb-registrar-mocks
     ref: registrar-mock-all

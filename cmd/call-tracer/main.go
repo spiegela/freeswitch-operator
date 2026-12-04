@@ -47,7 +47,8 @@ func main() {
 	flag.StringVar(&o.hepListen, "hep-listen", ":9060", "UDP address to take HEPv3 on")
 	flag.StringVar(&o.httpListen, "http-listen", ":8080", "address to serve /livekit, /metrics and /healthz on")
 	flag.StringVar(&o.otlp, "otlp-endpoint", os.Getenv("OTLP_TRACES_ENDPOINT"),
-		"OTLP/HTTP traces URL, such as http://collector:4318/v1/traces (default $OTLP_TRACES_ENDPOINT)")
+		"OTLP/HTTP traces URL, such as http://collector:4318/v1/traces (default $OTLP_TRACES_ENDPOINT); "+
+			"without it, only call detail records")
 	flag.StringVar(&o.names, "capture-names", "",
 		"service name for each HEP capture ID, as id=name pairs: 1=kamailio,2=freeswitch")
 	flag.StringVar(&o.header, "correlation-header", "X-CID",
@@ -75,9 +76,6 @@ func main() {
 }
 
 func run(log *slog.Logger, o options) error {
-	if o.otlp == "" {
-		return errors.New("-otlp-endpoint (or $OTLP_TRACES_ENDPOINT) is required")
-	}
 	captureNames, err := parseNames(o.names)
 	if err != nil {
 		return fmt.Errorf("-capture-names: %w", err)
@@ -113,12 +111,22 @@ func run(log *slog.Logger, o options) error {
 		cfg.OnRecord = cdr.Add
 	}
 	tracker := calltrace.NewTracker(cfg, m, nil)
-	exporter := calltrace.NewExporter(o.otlp, log, m)
+	var exporter *calltrace.Exporter // nil: traces off, records only
+	switch {
+	case o.otlp != "":
+		exporter = calltrace.NewExporter(o.otlp, log, m)
+	case cdr == nil:
+		return errors.New("-otlp-endpoint (or $OTLP_TRACES_ENDPOINT) is required without a CDR sink")
+	}
 
 	exported := make(chan struct{})
 	expCtx, expStop := context.WithCancel(context.Background())
 	defer expStop()
-	go func() { exporter.Run(expCtx); close(exported) }()
+	if exporter != nil {
+		go func() { exporter.Run(expCtx); close(exported) }()
+	} else {
+		close(exported)
+	}
 	written := make(chan struct{})
 	if cdr != nil {
 		go func() { cdr.Run(expCtx); close(written) }()

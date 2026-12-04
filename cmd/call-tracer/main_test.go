@@ -196,3 +196,11 @@ func waitFor(t *testing.T, f func() bool) {
 	}
 	t.Fatal("timed out")
 }
+
+func TestRunNeedsTracesOrRecords(t *testing.T) {
+	t.Setenv("CDR_POSTGRES_DSN", "")
+	err := run(slog.New(slog.DiscardHandler), options{})
+	if err == nil || !strings.Contains(err.Error(), "-otlp-endpoint") {
+		t.Errorf("no traces endpoint and no CDR sink: %v", err)
+	}
+}

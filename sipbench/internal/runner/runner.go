@@ -590,7 +590,8 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	if s.NeedsTrace() {
 		trace = netem.NewTrace()
 		defer func() { cr.SIP = trace.Entries() }()
-		if c.Expect.CallTrace != nil || c.Expect.CDR != nil {
+		// Through the edge, the edge's own capture makes the record (scenario.EdgeCaptureCapability).
+		if c.Expect.CallTrace != nil || (c.Expect.CDR != nil && c.At == scenario.AtMock) {
 			trace.Mirror(r.hep)
 		}
 	}

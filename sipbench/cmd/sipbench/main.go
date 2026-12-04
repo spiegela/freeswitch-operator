@@ -133,6 +133,9 @@ func run(args []string) (int, error) {
 	cdrDSN := fs.String("cdr-dsn", env("SIPBENCH_CDR_DSN", ""),
 		"the PostgreSQL the call tracer (-call-tracer) writes its call detail records to, as a pgx connection string; "+
 			"adds the cdr capability. Empty: cdr scenarios skip")
+	edgeCapture := fs.Bool("edge-capture", env("SIPBENCH_EDGE_CAPTURE", "") == envTrue,
+		"the edge sends HEP copies of its SIP to a call tracer writing to -cdr-dsn too; adds the edge-capture "+
+			"capability, for cdr checks on calls through the edge")
 	eslAddr := fs.String("esl", env("SIPBENCH_ESL", "freeswitch:8021"),
 		"FreeSWITCH event socket; empty disables setup/teardown")
 	eslPass := fs.String("esl-password", env("SIPBENCH_ESL_PASSWORD", "ClueCon"), "event socket password")
@@ -147,7 +150,7 @@ func run(args []string) (int, error) {
 	prom := fs.String("prometheus", env("SIPBENCH_PROMETHEUS", ""),
 		"Prometheus HTTP API the scenarios' metric checks query, e.g. http://prometheus:9090; empty skips them")
 	only := fs.String("run", env("SIPBENCH_RUN", ""), "only run scenarios whose name matches this regexp")
-	short := fs.Bool("short", env("SIPBENCH_SHORT", "") == "true", "skip the scenarios marked long")
+	short := fs.Bool("short", env("SIPBENCH_SHORT", "") == envTrue, "skip the scenarios marked long")
 	parallel := fs.Int("parallel", 1, "run up to this many scenarios at once that leave the edge and the network "+
 		"alone (no setup, actions, impairments or metric checks; SIPBENCH_PARALLEL); the rest run one at a time after them")
 	jsonOut := fs.String("json", env("SIPBENCH_JSON", ""),
@@ -171,7 +174,7 @@ func run(args []string) (int, error) {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv}))
 	slog.SetDefault(log) // the SIP and media libraries log through the default logger
 	// SIPBENCH_SIP_DEBUG=true logs every SIP message sent and received (at debug level, so with -log-level debug).
-	sip.SIPDebug = os.Getenv("SIPBENCH_SIP_DEBUG") == "true"
+	sip.SIPDebug = os.Getenv("SIPBENCH_SIP_DEBUG") == envTrue
 
 	ss, err := load(fs.Args())
 	if err != nil {
@@ -217,6 +220,9 @@ func run(args []string) (int, error) {
 		offer(capSet, &capList, scenario.CallTraceCapability)
 		if *cdrDSN != "" {
 			offer(capSet, &capList, scenario.CDRCapability)
+			if *edgeCapture {
+				offer(capSet, &capList, scenario.EdgeCaptureCapability)
+			}
 		}
 	}
 	slices.Sort(capList)
@@ -371,3 +377,6 @@ func offer(capSet map[string]bool, capList *[]string, c string) {
 		*capList = append(*capList, c)
 	}
 }
+
+// envTrue is the value that turns on a boolean set from the environment.
+const envTrue = "true"

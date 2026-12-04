@@ -657,6 +657,13 @@ type CallTraceExpect struct {
 // runner puts a conversation id on each such call's INVITE and looks the record up by it, as a backend would.
 const CDRCapability = "cdr"
 
+// EdgeCaptureCapability is what a run must provide for expect.cdr on a call through the edge: Kamailio and the
+// FreeSWITCH fleet send HEP copies of their SIP, the backend legs included, to a call tracer writing to the same
+// PostgreSQL as CDRCapability's (on kind, deploy/kind/call-tracer.yaml). That record has every hop, so it shows
+// failovers, the node and the backend leg; the runner sends no copies of such a call itself. A call at the mock
+// still gets its record from the runner's copies.
+const EdgeCaptureCapability = "edge-capture"
+
 // CDRExpect is what a call's detail record (docs/cdr.md) must say.
 type CDRExpect struct {
 	// Outcome: answered, busy, no_answer, cancelled, refused or failed.
@@ -673,6 +680,8 @@ type CDRExpect struct {
 	Talked bool `yaml:"talked,omitempty"`
 	// MinSetupMs bounds the record's setup time from below (a failover's wait, say).
 	MinSetupMs int `yaml:"minSetupMs,omitempty"`
+	// Failovers is how many nodes the edge tried before the last one (unset: unchecked).
+	Failovers *int `yaml:"failovers,omitempty"`
 }
 
 // LiveKitExpect checks what the stand-in LiveKit agent saw of a call: the participant LiveKit SIP brought into its
@@ -1117,6 +1126,9 @@ func (s *Scenario) validateCallCaps() error {
 		}
 		if c.Expect.CDR != nil && !slices.Contains(s.Requires, CDRCapability) {
 			return fmt.Errorf("call %q: expect.cdr needs requires: [%s]", c.ID, CDRCapability)
+		}
+		if c.Expect.CDR != nil && c.At != AtMock && !slices.Contains(s.Requires, EdgeCaptureCapability) {
+			return fmt.Errorf("call %q: expect.cdr through the edge needs requires: [%s]", c.ID, EdgeCaptureCapability)
 		}
 	}
 	return nil
