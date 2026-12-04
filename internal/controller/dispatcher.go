@@ -215,11 +215,18 @@ type DispatcherNotifier interface {
 	// holds exactly its rules, each as dialplanRow gives it (dialplan.dump). If one doesn't, the error wraps
 	// errListNotLoaded, as for Reload.
 	ReloadDialplan(ctx context.Context, want []string) error
+	// Suspend turns rules' kill switches on (true) or off at once (htable.seti on kamailioSuspendedTable), ahead of
+	// the route table the kubelet takes a minute or more to update in the pod.
+	Suspend(ctx context.Context, rules map[string]bool) error
 }
 
 // kamailioAdmittedTable is the htable of addresses the operator has admitted (Admit); entries expire on their own,
 // once the dispatcher list has long covered them.
 const kamailioAdmittedTable = "admitted"
+
+// kamailioSuspendedTable is the htable of rules' kill switches the operator sets (Suspend): 1 or 0 for a rule,
+// overriding the route table's r::<rule>::suspended until that has caught up; entries expire on their own.
+const kamailioSuspendedTable = "suspended"
 
 // errListNotLoaded means Kamailio reloaded but still holds another table than the one the operator wrote.
 var errListNotLoaded = errors.New("kamailio has not loaded the current table")
@@ -260,6 +267,23 @@ func (n *jsonrpcNotifier) Admit(ctx context.Context, addrs []string) error {
 	errs := make([]error, 0, len(addrs))
 	for _, a := range addrs {
 		err := n.call(ctx, "htable.seti", []any{kamailioAdmittedTable, a, 1}, nil)
+		errs = append(errs, err)
+		if re := (*rpcError)(nil); err != nil && !errors.As(err, &re) {
+			break
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Suspend stops at the first failure that isn't Kamailio's own answer, as Admit does.
+func (n *jsonrpcNotifier) Suspend(ctx context.Context, rules map[string]bool) error {
+	errs := make([]error, 0, len(rules))
+	for _, rule := range slices.Sorted(maps.Keys(rules)) {
+		v := "0"
+		if rules[rule] {
+			v = "1"
+		}
+		err := n.call(ctx, "htable.sets", []any{kamailioSuspendedTable, rule, v}, nil)
 		errs = append(errs, err)
 		if re := (*rpcError)(nil); err != nil && !errors.As(err, &re) {
 			break

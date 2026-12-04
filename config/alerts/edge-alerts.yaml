@@ -48,6 +48,19 @@ groups:
             Malformed requests keep arriving: usually a scanner, sometimes a peer with a broken stack. The Kamailio
             pods' logs name the sources.
 
+      # Calls out refused at a cap (docs/outbound.md): a fleet's spec.dispatcher.maxOutboundCalls (fleet_limit) or a
+      # Peer's spec.maxCalls (peer_limit). A refusal now and then is the cap working; five minutes of them is not.
+      - alert: OutboundCallsAtLimit
+        expr: sum by (namespace, fleet, reason) (increase(kamailio_rejected_requests_total{reason=~"fleet_limit|peer_limit"}[5m])) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.fleet }} keeps refusing calls out at a limit ({{ $labels.reason }})"
+          description: >
+            Backends' calls out have been refused for five minutes because a cap is reached: a fleet's
+            spec.dispatcher.maxOutboundCalls (fleet_limit) or a Peer's spec.maxCalls (peer_limit). Raise the cap if
+            the traffic is expected; otherwise look for a backend placing calls in a loop.
+
       # A destination's gauge exists only from its first change, and a removed one's stays until the pod restarts, so
       # the down series are counted among the Peer's current destinations (the operator's
       # freeswitch_operator_peer_destination) and compared with how many it has. A destination never probed

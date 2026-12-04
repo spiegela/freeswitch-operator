@@ -1,8 +1,8 @@
 name: peer-destinations
 area: peers
 description: >
-  A Peer with three destinations, in order: a and b probed, c with healthCheck false. A call to the Peer by name
-  (FreeSWITCH sends it back out through Kamailio) reaches a. Once a stops answering, the probes take it out, the
+  A Peer with three destinations, in order: a and b probed, c with healthCheck false. A call to agent, which an
+  inbound route sends to the Peer (FreeSWITCH sends it back out through Kamailio), reaches a. Once a stops answering, the probes take it out, the
   Peer's Available condition says 2/3, and the next call reaches b. With b down too, Available says 1/3 and a call
   reaches c, which Kamailio never probed. No Kamailio restart or roll.
 requires: [proxy, fleet]
@@ -16,6 +16,13 @@ peers:
       - endpoint: b
       - endpoint: c
         healthCheck: false
+routes:
+  - name: to-dests
+    rules:
+      - name: agent
+        matches: [{user: {exact: agent}}]
+        backendRefs: [{kind: Peer, name: bench-dests}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
 actions:
   - name: ready
     waitPeerAvailable: {peer: bench-dests, message: "3/3 destinations up"}
@@ -29,17 +36,17 @@ actions:
     waitPeerAvailable: {peer: bench-dests, message: "1/3 destinations up"}
 calls:
   - id: first
-    to: peer+bench-dests+agent
+    to: agent
     startAfter: ready
     steps: [{wait: {ms: 1000}}, {hangup: {}}]
     expect: {status: 200, destination: a}
   - id: second
-    to: peer+bench-dests+agent
+    to: agent
     startAfter: a-out
     steps: [{wait: {ms: 1000}}, {hangup: {}}]
     expect: {status: 200, destination: b}
   - id: third
-    to: peer+bench-dests+agent
+    to: agent
     startAfter: b-out
     steps: [{wait: {ms: 1000}}, {hangup: {}}]
     expect: {status: 200, destination: c}

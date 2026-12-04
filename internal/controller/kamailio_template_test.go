@@ -44,7 +44,11 @@ func writeTables(t *testing.T, dir string, claims []sourceClaim, routes []sipv1a
 	for _, c := range claims {
 		tags = append(tags, c.tag)
 	}
-	rt, _ := renderRoutes(routes, sets, tags)
+	names := make([]string, 0, len(peerSets))
+	for _, s := range peerSets {
+		names = append(names, s.peer.Name)
+	}
+	rt, _ := renderRoutes(routes, sets, tags, names...)
 	dialplan, _ := dialplanTable(b, rt)
 	for name, body := range map[string]string{addressTableKey: address, peerMatchTableKey: matches, versionTableKey: versionTable(), dispatcherListKey: list,
 		routeTableKey: rt.route, dialplanTableKey: dialplan, peerTableKey: peers, credTableKey: cred} {
@@ -108,12 +112,23 @@ func TestKamailioConfigRenders(t *testing.T) {
 			Destinations: []sipv1alpha1.PeerDestination{{URI: "sip:172.30.0.41:5060"}, {URI: "sip:172.30.0.42:5060"},
 				{URI: "sip:172.30.0.43:5060", HealthCheck: ptr.To(false)}, {URI: "sip:172.30.0.44:5060", HealthCheck: ptr.To(false)}}}}
 		claims, _ = peerClaims(nil, []sipv1alpha1.Peer{carrier}, nil)
-		writeTables(t, filepath.Join(out, "tables-destinations"), claims, nil, nil, peerBehaviour{}, peerSet{peer: &carrier, setID: 100})
+		// The node's calls to carrier-a come from an inbound route to it, as FreeSWITCH bridges them (X-Edge-Route).
+		toA := []sipv1alpha1.SIPRoute{testRoute("dests", 0, sipv1alpha1.SIPRouteRule{Name: "to-a", Matches: []sipv1alpha1.SIPRouteMatch{user("+15550100", "")}, BackendRefs: toPeers("carrier-a")})}
+		writeTables(t, filepath.Join(out, "tables-destinations"), claims, toA, nil, peerBehaviour{}, peerSet{peer: &carrier, setID: 100})
 		// tables-behaviour: check-kamailio-behaviour's two Peers, both reached at the check's peer (172.30.0.41).
 		peers, fleets, creds := checkBehaviour()
 		claims, _ = peerClaims(nil, []sipv1alpha1.Peer{*peers[0], *peers[1]}, nil)
-		writeTables(t, filepath.Join(out, "tables-behaviour"), claims, nil, fleets, renderPeerBehaviour(peers, fleets, creds),
+		// The nodes' calls to each come from an inbound route to it, as FreeSWITCH bridges them (X-Edge-Route).
+		toPeer := []sipv1alpha1.SIPRoute{testRoute("beh", 0,
+			sipv1alpha1.SIPRouteRule{Name: "to-teamup", Matches: []sipv1alpha1.SIPRouteMatch{user("+15555550100", "")}, BackendRefs: toPeers("teamup")},
+			sipv1alpha1.SIPRouteRule{Name: "to-zoomish", Matches: []sipv1alpha1.SIPRouteMatch{user("+15555550101", "")}, BackendRefs: toPeers("zoomish")})}
+		writeTables(t, filepath.Join(out, "tables-behaviour"), claims, toPeer, fleets, renderPeerBehaviour(peers, fleets, creds),
 			peerSet{peer: peers[0], setID: 100}, peerSet{peer: peers[1], setID: 101})
+		// tables-outbound: check-kamailio-outbound's routes and Peers (checkOutbound).
+		routes, opeers, ofleets, osets, ocred := checkOutbound()
+		ob := renderPeerBehaviour(opeers, ofleets, nil)
+		ob.cred = ocred
+		writeTables(t, filepath.Join(out, "tables-outbound"), nil, routes, ofleets, ob, osets...)
 	}
 	for name, d := range kamailioConfigCases {
 		cfg, err := renderKamailioConfig(d)

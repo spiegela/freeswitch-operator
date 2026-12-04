@@ -12,6 +12,11 @@
     <list name="kamailio" default="deny">
       <X-PRE-PROCESS cmd="exec" data="/bin/sh /usr/local/freeswitch/conf/bin/kamailio-acl.sh"/>
     </list>
+    <!-- Who may place calls through the backend profile: the fleet's spec.backends on a cluster (the operator's
+         list), the bench network in compose. bin/kamailio-acl.sh backend writes the nodes. -->
+    <list name="backend" default="deny">
+      <X-PRE-PROCESS cmd="exec" data="/bin/sh /usr/local/freeswitch/conf/bin/kamailio-acl.sh backend"/>
+    </list>
     <!-- Matches nothing: the trunks profile's local-network-acl (sip_profiles/trunks.xml). -->
     <list name="nowhere" default="deny"/>
   </network-lists>

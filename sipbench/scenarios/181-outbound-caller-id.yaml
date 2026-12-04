@@ -1,0 +1,62 @@
+name: outbound-caller-id
+area: outbound
+description: >
+  The outbound rule's caller ID policy (SetCallerID): a call from a listed number goes out with it; one from an
+  unlisted number goes out with the rule's default; under a rule with no default, an unlisted number is refused
+  with 403 Caller ID Not Allowed, and reaches no Peer. A P-Asserted-Identity the backend sends doesn't reach the
+  Peer, so it can't claim another number past the check.
+requires: [proxy, fleet, mock]
+peers:
+  - name: carrier-a
+    sources: [192.0.2.11/32]
+    destinations:
+      - endpoint: mock
+        healthCheck: false
+routes:
+  - name: cid
+    rules:
+      - name: us
+        matches: [{number: {prefix: "+1555123"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100", "+15550101"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: carrier-a}]
+      - name: strict
+        matches: [{number: {prefix: "+1555789"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"]}}]
+        backendRefs: [{kind: Peer, name: carrier-a}]
+    expect: {Accepted: "True", ResolvedRefs: "True", Conflicted: "False"}
+backend:
+  routes:
+    "+15551230000":
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 1000}
+calls:
+  - id: listed-kept
+    at: backend
+    to: "+15551230000"
+    from: "+15550101"
+    headers: {P-Asserted-Identity: "<sip:+15559999999@backend.test>"}
+    steps: [{wait: {ms: 1500}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {answered: true, from: "+15550101", noHeaders: [P-Asserted-Identity]}
+  - id: unlisted-replaced
+    at: backend
+    to: "+15551230000"
+    from: "+15559999999"
+    startMs: 2500
+    steps: [{wait: {ms: 1500}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {answered: true, from: "+15550100"}
+  - id: unlisted-refused
+    at: backend
+    to: "+15557890000"
+    from: "+15559999999"
+    startMs: 5000
+    expect: {status: 403}
+metrics:
+  - query: sum(kamailio_caller_id_total{route="cid/us",outcome="replaced"})
+    increase: 1
+  - query: sum(kamailio_rejected_requests_total{reason="caller_id"})
+    increase: 1

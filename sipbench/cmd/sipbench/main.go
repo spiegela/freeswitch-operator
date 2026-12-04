@@ -48,6 +48,8 @@ func main() {
 		err = reportCard(os.Args[2:])
 	case "blackout":
 		err = blackout(os.Args[2:])
+	case "send":
+		err = send(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -67,6 +69,8 @@ func usage() {
   sipbench validate [scenario files or dirs...]      parse and check scenarios without running them
   sipbench report-card [flags]                       write the report card from run reports and the record
   sipbench blackout -address IP -for DURATION        take this host dark (run on a node, by the runner)
+  sipbench send -to HOST:PORT                        send the raw message in SIPBENCH_SEND_MESSAGE
+                                                     (run in a pod, by the runner)
 
 run -h lists the flags.`)
 }

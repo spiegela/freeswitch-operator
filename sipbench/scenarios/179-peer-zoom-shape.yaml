@@ -3,7 +3,8 @@ area: peers
 description: >
   A Peer shaped like Zoom: a call to it must name its host, zoom.test, in both the Request-URI and the To, and it
   takes a transfer only to a +1 number, which it carries out itself (refer: Pass). The runner, a Peer sending
-  national numbers, calls it (FreeSWITCH back out through Kamailio to the mock, playing Zoom), which needs both
+  national numbers, calls it through an inbound route to the Peer (FreeSWITCH back out through Kamailio to the
+  mock, playing Zoom), which needs both
   hosts rewritten; it then refers the call to a 10-digit number. The edge makes it E.164, FreeSWITCH (seeing
   X-Edge-Refer: pass on Zoom's answer) passes the REFER on, and the mock, finding +1 on the Refer-To, calls the
   runner's transfer target: a request from Zoom, so the mock is one of its sources. No Kamailio restart or roll.
@@ -19,6 +20,13 @@ peers:
     destinations:
       - endpoint: mock
         healthCheck: false
+routes:
+  - name: to-zoom
+    rules:
+      - name: back
+        matches: [{number: {prefix: "+15555550100"}}]
+        backendRefs: [{kind: Peer, name: zoom}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
 backend:
   routes:
     "+15555550100":
@@ -28,7 +36,7 @@ backend:
         - tone: {hz: 1000, ms: 3000}
 calls:
   - id: refer-to-gets-plus-1
-    to: peer+zoom++15555550100
+    to: "5555550100"
     steps:
       - wait: {ms: 1000}
       - refer: {to: "5555550199"}

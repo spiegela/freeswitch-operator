@@ -1,0 +1,44 @@
+name: route-to-peer
+area: routes
+description: >
+  An inbound route to a Peer, TeamUp's case: of the numbers one Peer (the runner) calls, four go to the voice AI
+  Peer (the mock, which takes calls for ai.test only) through the fleet (FreeSWITCH bridges each back out through
+  Kamailio), and the rest go to the fleet's backend as before.
+requires: [proxy, fleet, mock]
+peers:
+  - name: bench
+    sources: [runner]
+  - name: voice-ai
+    sources: [192.0.2.11/32]
+    hosts: {requestURI: ai.test}
+    destinations:
+      - endpoint: mock
+        healthCheck: false
+routes:
+  - name: to-ai
+    rules:
+      - name: four
+        matches:
+          - {number: {prefix: "+15550191"}}
+          - {number: {prefix: "+15550192"}}
+          - {number: {prefix: "+15550193"}}
+          - {number: {prefix: "+15550194"}}
+        backendRefs: [{kind: Peer, name: voice-ai}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+backend:
+  routes:
+    "+15550191": {require: {host: ai.test}, steps: [{answer: {}}, {tone: {hz: 1000, ms: 1000}}]}
+    "+15550192": {require: {host: ai.test}, steps: [{answer: {}}, {tone: {hz: 1000, ms: 1000}}]}
+    "+15550193": {require: {host: ai.test}, steps: [{answer: {}}, {tone: {hz: 1000, ms: 1000}}]}
+    "+15550194": {require: {host: ai.test}, steps: [{answer: {}}, {tone: {hz: 1000, ms: 1000}}]}
+    "+15550199": {steps: [{answer: {}}, {tone: {hz: 1000, ms: 1000}}]}
+calls:
+  - {id: ai-1, to: "+15550191", steps: [{wait: {ms: 1500}}, {hangup: {}}], expect: {status: 200, backend: {answered: true, headers: {User-Agent: edge}, noHeaders: [X-Edge-Peer]}}}
+  - {id: ai-2, to: "+15550192", startMs: 2000, steps: [{wait: {ms: 1500}}, {hangup: {}}], expect: {status: 200, backend: {answered: true}}}
+  - {id: ai-3, to: "+15550193", startMs: 4000, steps: [{wait: {ms: 1500}}, {hangup: {}}], expect: {status: 200, backend: {answered: true}}}
+  - {id: ai-4, to: "+15550194", startMs: 6000, steps: [{wait: {ms: 1500}}, {hangup: {}}], expect: {status: 200, backend: {answered: true}}}
+  - id: the-rest
+    to: "+15550199"
+    startMs: 8000
+    steps: [{wait: {ms: 1500}}, {hangup: {}}]
+    expect: {status: 200, backend: {answered: true, headers: {X-Edge-Peer: bench}}}

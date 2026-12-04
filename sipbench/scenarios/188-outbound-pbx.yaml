@@ -1,0 +1,64 @@
+name: outbound-pbx
+area: outbound
+description: >
+  A customer's PBX as a Peer: its trunk takes national calls with From at its own host (pbx.example.test), and
+  lists what it may be sent (allowedDestinations: +1, except +1900) and how many calls at once (maxCalls: 1). A
+  domestic call reaches it with the From it expects; an international and a premium-rate number are refused at
+  the edge with 403 Destination Not Allowed; with its one call up, a second gets 503 Peer Limit.
+requires: [proxy, fleet, mock]
+peers:
+  - name: pbx
+    sources: [192.0.2.11/32]
+    hosts: {from: pbx.example.test}
+    maxCalls: 1
+    allowedDestinations: {prefixes: ["+1"], except: ["+1900"]}
+    destinations:
+      - endpoint: mock
+        healthCheck: false
+routes:
+  - name: pbx
+    rules:
+      - name: out
+        matches: [{number: {prefix: "+1"}, fromBackend: {}}, {number: {prefix: "+44"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: pbx}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+backend:
+  routes:
+    "+15551230000":
+      require: {fromName: true, fromHost: pbx.example.test}
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 5000}
+calls:
+  - id: domestic
+    at: backend
+    to: "+15551230000"
+    from: "+15550100"
+    steps: [{wait: {ms: 4000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {answered: true, from: "+15550100"}
+  - id: over-the-cap
+    at: backend
+    to: "+15551230001"
+    from: "+15550100"
+    startMs: 1500
+    expect: {status: 503}
+  - id: international
+    at: backend
+    to: "+447700900123"
+    from: "+15550100"
+    startMs: 5000
+    expect: {status: 403}
+  - id: premium
+    at: backend
+    to: "+19005550100"
+    from: "+15550100"
+    startMs: 5500
+    expect: {status: 403}
+metrics:
+  - query: sum(kamailio_rejected_requests_total{reason="destination"})
+    increase: 2
+  - query: sum(kamailio_rejected_requests_total{reason="peer_limit"})
+    increase: 1
