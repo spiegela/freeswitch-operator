@@ -13,8 +13,8 @@ func recordBench(t *testing.T) (*bench, *[]Record) {
 	var recs []Record
 	b := newBenchWith(t, Config{
 		ConversationHeader: "X-Conversation-ID",
-		Clusters: map[uint32]Cluster{1: {KindKamailio, "proxy"}, 2: {KindFreeswitch, "edge"}},
-		OnRecord: func(r Record) { recs = append(recs, r) },
+		Clusters:           map[uint32]Cluster{1: {KindKamailio, "proxy"}, 2: {KindFreeswitch, "edge"}},
+		OnRecord:           func(r Record) { recs = append(recs, r) },
 	})
 	return b, &recs
 }
