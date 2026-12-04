@@ -51,6 +51,13 @@ const (
 	SIPRouteFilterRewriteNumber = "RewriteNumber"
 	SIPRouteFilterSetHeader     = "SetHeader"
 	SIPRouteFilterReject        = "Reject"
+	SIPRouteFilterSetCallerID   = "SetCallerID"
+)
+
+// SIPRoute backendRef kinds.
+const (
+	SIPRouteBackendFleet = "FreeswitchCluster"
+	SIPRouteBackendPeer  = "Peer"
 )
 
 // SIPRouteSpec defines the desired state of SIPRoute.
@@ -63,9 +70,10 @@ type SIPRouteSpec struct {
 	ParentRefs []PeerParentRef `json:"parentRefs"`
 
 	// rules, each a set of matches and what a matching call gets. Among all the parent's routes, an exact user beats
-	// any prefix, then the longer prefix wins, then a match with fromPeer beats one without, then the older route
-	// (and, within a route, the earlier rule). Identical matches conflict: the loser is left out and its route says
-	// so (Conflicted). A call that matches no route goes to the parent's spec.dispatch, as before routes existed.
+	// any prefix, then the longer prefix wins, then a match with fromPeer (or fromBackend's fleet) beats one without,
+	// then the older route (and, within a route, the earlier rule). Identical matches conflict: the loser is left out
+	// and its route says so (Conflicted). A call from a peer that matches no route goes to the parent's
+	// spec.dispatch, as before routes existed; a call a backend places that matches no outbound rule is refused (403).
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:XValidation:rule="self.all(r, !has(r.name) || self.exists_one(o, has(o.name) && o.name == r.name))",message="rule names are unique"
@@ -77,6 +85,12 @@ type SIPRouteSpec struct {
 // +kubebuilder:validation:XValidation:rule="(has(self.filters) && self.filters.exists(f, f.type == 'Reject')) != (has(self.backendRefs) && size(self.backendRefs) > 0)",message="a rule has backendRefs or a Reject filter, not both"
 // +kubebuilder:validation:XValidation:rule="!has(self.filters) || !self.filters.exists(f, f.type == 'Reject') || size(self.filters) == 1",message="a Reject filter is a rule's only filter"
 // +kubebuilder:validation:XValidation:rule="!has(self.filters) || self.filters.filter(f, f.type == 'RewriteNumber').size() <= 1",message="at most one RewriteNumber filter per rule"
+// +kubebuilder:validation:XValidation:rule="self.matches.all(m, has(m.fromBackend)) || self.matches.all(m, !has(m.fromBackend))",message="a rule's matches are all outbound (fromBackend) or all inbound"
+// +kubebuilder:validation:XValidation:rule="!self.matches.exists(m, has(m.fromBackend)) || (has(self.filters) && self.filters.exists(f, f.type == 'SetCallerID' || f.type == 'Reject'))",message="an outbound rule has a SetCallerID filter (or a Reject)"
+// +kubebuilder:validation:XValidation:rule="!has(self.filters) || !self.filters.exists(f, f.type == 'SetCallerID') || self.matches.all(m, has(m.fromBackend))",message="SetCallerID is for outbound rules (fromBackend)"
+// +kubebuilder:validation:XValidation:rule="!has(self.filters) || self.filters.filter(f, f.type == 'SetCallerID').size() <= 1",message="at most one SetCallerID filter per rule"
+// +kubebuilder:validation:XValidation:rule="!self.matches.exists(m, has(m.fromBackend)) || !has(self.backendRefs) || self.backendRefs.all(b, has(b.kind) && b.kind == 'Peer')",message="an outbound rule's backends are Peers"
+// +kubebuilder:validation:XValidation:rule="!has(self.backendRefs) || self.backendRefs.all(b, has(b.kind) && b.kind == 'Peer') || self.backendRefs.all(b, !has(b.kind) || b.kind != 'Peer')",message="a rule's backends are all Peers or all FreeswitchClusters"
 type SIPRouteRule struct {
 	// name of the rule, unique in the route; it defaults to the rule's index. The rule is "<route>/<name>" in the
 	// X-Edge-Route header, the logs and status.
@@ -97,18 +111,26 @@ type SIPRouteRule struct {
 	// +optional
 	Filters []SIPRouteFilter `json:"filters,omitempty"`
 
-	// backendRefs, in failover order: the call goes to the first with an active node, and on to the next on a 503 or
-	// silence, as spec.dispatch does. Each must be in the parent's spec.dispatch.
+	// backendRefs, in failover order: the call goes to the first with an active node (or destination), and on to the
+	// next on a 503 or silence, as spec.dispatch does. A FreeswitchCluster must be in the parent's spec.dispatch. A
+	// Peer must be an accepted Peer of the parent: an outbound rule's backends are Peers; an inbound rule's call to a
+	// Peer goes through a spec.dispatch fleet, which bridges it back out to the Peer.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=map
 	// +listMapKey=name
 	// +optional
 	BackendRefs []SIPRouteBackendRef `json:"backendRefs,omitempty"`
+
+	// suspended is the rule's kill switch: new calls that take the rule are refused (403 Route Suspended) within a
+	// second of the change, and calls in progress are left alone.
+	// +optional
+	Suspended bool `json:"suspended,omitempty"`
 }
 
-// SIPRouteMatch picks out calls by the called user (the Request-URI user), and optionally the Peer they came from.
-// Exactly one of number and user is set.
+// SIPRouteMatch picks out calls by the called user (the Request-URI user), and optionally the Peer they came from,
+// or, with fromBackend, calls a backend places through a fleet (outbound). Exactly one of number and user is set.
 // +kubebuilder:validation:XValidation:rule="has(self.number) != has(self.user)",message="set exactly one of number and user"
+// +kubebuilder:validation:XValidation:rule="!(has(self.fromPeer) && has(self.fromBackend))",message="set at most one of fromPeer and fromBackend"
 type SIPRouteMatch struct {
 	// number matches the called number by prefix.
 	// +optional
@@ -123,6 +145,27 @@ type SIPRouteMatch struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	FromPeer string `json:"fromPeer,omitempty"`
+
+	// fromBackend makes the match outbound: calls a backend places through a fleet's nodes, which Kamailio sends to
+	// the rule's Peers. {} matches any fleet's calls.
+	// +optional
+	FromBackend *SIPRouteFromBackend `json:"fromBackend,omitempty"`
+}
+
+// SIPRouteFromBackend narrows an outbound match to one fleet's calls, and to a dial code.
+type SIPRouteFromBackend struct {
+	// fleet is a FreeswitchCluster in the parent's spec.dispatch, by name. Unset: any fleet.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Fleet string `json:"fleet,omitempty"`
+	// dialCode is a code the backend dials in front of the number (eONE's tenant code): the longest code the
+	// fleet's rules name is taken off the front of the called number before the match, and a call that starts with
+	// a code is matched only among that code's rules (403 when none matches). Unset: calls without a known code.
+	// Assumed: digits only, with nothing between the code and the number (unconfirmed with eONE, docs/outbound.md).
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,8}$`
+	// +optional
+	DialCode string `json:"dialCode,omitempty"`
 }
 
 // SIPRouteNumberMatch is a prefix of the called number.
@@ -140,10 +183,10 @@ type SIPRouteUserMatch struct {
 }
 
 // SIPRouteFilter is one step a matching call goes through. The field named by type is set, and only it.
-// +kubebuilder:validation:XValidation:rule="(self.type == 'RewriteNumber') == has(self.rewriteNumber) && (self.type == 'SetHeader') == has(self.setHeader) && (self.type == 'Reject') == has(self.reject)",message="set the field type names, and only it"
+// +kubebuilder:validation:XValidation:rule="(self.type == 'RewriteNumber') == has(self.rewriteNumber) && (self.type == 'SetHeader') == has(self.setHeader) && (self.type == 'Reject') == has(self.reject) && (self.type == 'SetCallerID') == has(self.setCallerID)",message="set the field type names, and only it"
 type SIPRouteFilter struct {
 	// type of the filter.
-	// +kubebuilder:validation:Enum=RewriteNumber;SetHeader;Reject
+	// +kubebuilder:validation:Enum=RewriteNumber;SetHeader;Reject;SetCallerID
 	Type string `json:"type"`
 
 	// rewriteNumber rewrites the called number, once the rule is chosen.
@@ -157,6 +200,27 @@ type SIPRouteFilter struct {
 	// reject answers the call with a final response, and sends it nowhere.
 	// +optional
 	Reject *SIPRouteReject `json:"reject,omitempty"`
+
+	// setCallerID is an outbound rule's caller ID policy: the numbers a backend may call from.
+	// +optional
+	SetCallerID *SIPRouteSetCallerID `json:"setCallerID,omitempty"`
+}
+
+// SIPRouteSetCallerID is the caller ID an outbound call leaves with: the backend's From number, made E.164, when it
+// is in numbers; otherwise default, or a refusal (403 Caller ID Not Allowed) without one. It goes out as the From
+// user, with no display name; P-Asserted-Identity, P-Preferred-Identity, Remote-Party-ID, Privacy, Identity and
+// Diversion from the backend are removed.
+type SIPRouteSetCallerID struct {
+	// numbers the backend may choose from, E.164: the deployment's own, which its carriers know as its.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=1000
+	// +kubebuilder:validation:items:Pattern=`^\+[1-9][0-9]{1,14}$`
+	// +listType=set
+	Numbers []string `json:"numbers"`
+	// default replaces any other number. Unset: a call from any other number is refused.
+	// +kubebuilder:validation:Pattern=`^\+[1-9][0-9]{1,14}$`
+	// +optional
+	Default string `json:"default,omitempty"`
 }
 
 // SIPRouteRewriteNumber replaces the called number by a regular expression, as Kamailio's dialplan module does: a
@@ -195,9 +259,10 @@ type SIPRouteReject struct {
 }
 
 // SIPRouteBackendRef is where a matching call goes.
+// +kubebuilder:validation:XValidation:rule="!has(self.authSecretRef) || (has(self.kind) && self.kind == 'Peer')",message="authSecretRef is for a Peer"
 type SIPRouteBackendRef struct {
-	// kind of the backend. FreeswitchCluster for now; Peer comes with outbound calls.
-	// +kubebuilder:validation:Enum=FreeswitchCluster
+	// kind of the backend: a FreeswitchCluster, or a Peer.
+	// +kubebuilder:validation:Enum=FreeswitchCluster;Peer
 	// +kubebuilder:default=FreeswitchCluster
 	// +optional
 	Kind string `json:"kind,omitempty"`
@@ -205,6 +270,10 @@ type SIPRouteBackendRef struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	Name string `json:"name"`
+	// authSecretRef names a Secret, in the route's namespace, with the credentials (keys username and password, and
+	// optionally realm) this rule's calls answer the Peer's challenges with, in place of the Peer's own.
+	// +optional
+	AuthSecretRef *PeerSecretRef `json:"authSecretRef,omitempty"`
 }
 
 // SIPRouteParentStatus is how one KamailioCluster sees the route.

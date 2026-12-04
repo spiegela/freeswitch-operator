@@ -549,7 +549,16 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	}
 	codecs = append(codecs, media.CodecTelephoneEvent8000)
 
-	host, portS, err := net.SplitHostPort(r.dest(c.At))
+	dest := r.dest(c.At)
+	if c.At == scenario.AtBackend {
+		addr, err := r.activeMemberAddress(ctx)
+		if err != nil {
+			cr.Error = err.Error()
+			return cr
+		}
+		dest = net.JoinHostPort(addr, strconv.Itoa(scenario.BackendPort))
+	}
+	host, portS, err := net.SplitHostPort(dest)
 	if err != nil {
 		cr.Error = "address: " + err.Error()
 		return cr

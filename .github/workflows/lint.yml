@@ -46,6 +46,8 @@ jobs:
         run: make check-kamailio-peers
       - name: Check a Peer's number formats, hosts, headers, challenges and REFER in Kamailio
         run: make check-kamailio-behaviour
+      - name: Check outbound calls in Kamailio (default deny, caller ID, dial codes, limits, kill switch)
+        run: make check-kamailio-outbound
       - name: Check the alert rules and run their tests with promtool
         run: make check-alerts
       - name: Check the Grafana dashboards match their generator

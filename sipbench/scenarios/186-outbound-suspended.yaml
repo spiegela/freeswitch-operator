@@ -1,0 +1,65 @@
+name: outbound-suspended
+area: outbound
+description: >
+  The kill switch: with a call up on the rule, the rule is suspended (spec.rules[].suspended). A second there a
+  new call is refused with 403 Route Suspended, while the call in progress goes on and ends normally (the runner
+  hangs up, and the far end heard the whole tone). Unsuspended, the rule takes calls again. The route is updated in
+  place: no Kamailio restart or roll.
+requires: [proxy, fleet, mock]
+peers:
+  - name: carrier-a
+    sources: [192.0.2.11/32]
+    destinations:
+      - endpoint: mock
+        healthCheck: false
+routes:
+  - name: kill
+    rules:
+      - name: us
+        matches: [{number: {prefix: "+1555"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: carrier-a}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+actions:
+  - name: stop
+    afterAnswered: in-progress
+    suspendRule: {route: kill, rule: us, suspended: true}
+  - name: resume
+    afterEnded: refused
+    afterMs: 500
+    suspendRule: {route: kill, rule: us, suspended: false}
+backend:
+  routes:
+    "+15551230000":
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 6000}
+calls:
+  - id: in-progress
+    at: backend
+    to: "+15551230000"
+    from: "+15550100"
+    steps: [{wait: {ms: 5000}}, {hangup: {}}]
+    expect:
+      status: 200
+      endedBy: local
+      tonesHeard: [1000]
+      backend: {answered: true}
+  - id: refused
+    at: backend
+    to: "+15551230000"
+    from: "+15550100"
+    startAfter: stop
+    startMs: 1000
+    expect: {status: 403}
+  - id: resumed
+    at: backend
+    to: "+15551230000"
+    from: "+15550100"
+    startAfter: resume
+    startMs: 1000
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect: {status: 200}
+metrics:
+  - query: sum(kamailio_rejected_requests_total{reason="suspended"})
+    increase: 1
