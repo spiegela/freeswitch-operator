@@ -221,6 +221,14 @@ calls:
         failed: false            # the call span is an error
         ackMissing: false        # the call span's call.ack_missing
         invites: 2               # INVITE spans in the trace (0: unchecked)
+      cdr:                       # the call tracer's call detail record (needs cdr and sip-trace)
+        outcome: busy            # answered, busy, no_answer, cancelled, refused or failed
+        hangup: ""               # caller or callee; empty must be empty
+        sipStatus: 486           # the final status to the caller's INVITE (0: unchecked)
+        legs: [486]              # each leg's final status, in order (empty: unchecked)
+        incomplete: false        # the record says complete: false
+        talked: false            # the record has a talk time
+        minSetupMs: 0            # the record's setup time is at least this
 ```
 
 Capabilities a run provides are set with `-caps` (default `mock,esl,codec:pcmu,codec:pcma,sip-trace`): `mock` when
@@ -244,7 +252,15 @@ its room saw, and `call-trace`, added by `-call-tracer <host:port>` (`SIPBENCH_C
 (`cmd/call-tracer`) takes HEP there and exports its spans to the runner at `http://127.0.0.1:4318/v1/traces`: the
 runner sends it copies of the SIP of each call whose scenario checks `callTrace`, as the far end would capture them
 (what the runner sent that got through, and all it was sent). The kind Job runs one beside the runner; compose
-doesn't, so those scenarios skip there.
+doesn't, so those scenarios skip there. `cdr`, added by `-cdr-dsn <pgx DSN>` (`SIPBENCH_CDR_DSN`) with
+`-call-tracer`, when that call tracer writes its call detail records to that PostgreSQL with
+`-cdr-conversation-header=X-Conversation-ID`: the runner puts a conversation id (the call's bench id) on the INVITE
+of each call whose scenario checks `cdr`, and reads its record back by it, as a backend would. A call at the mock gets
+its record from the runner's own copies; one through the edge needs `edge-capture`, added by `-edge-capture`
+(`SIPBENCH_EDGE_CAPTURE=true`) with `-cdr-dsn`, when Kamailio and the FreeSWITCH fleet capture to a call tracer
+writing to that database (on kind, `deploy/kind/call-tracer.yaml`): its record has every hop, so failovers, the
+node and the backend's leg show, and the runner sends no copies of such a call. `failovers: <n>` in `cdr` checks
+the first.
 
 ### LiveKit: the stand-in agent
 

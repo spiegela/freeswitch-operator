@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/spiegela/freeswitch-operator/docs/cdr.schema.json",
+  "title": "Call detail record, version 1",
+  "description": "One record per call, written by the call tracer (cmd/call-tracer) when it closes the call. See docs/cdr.md. Version 1: new optional fields may be added; a field removed or changing meaning makes version 2.",
+  "type": "object",
+  "required": ["version", "trace_id", "call_ids", "caller", "callee", "start", "end", "outcome", "failovers", "legs", "complete", "closed"],
+  "properties": {
+    "version": {"const": 1},
+    "trace_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "The call's OpenTelemetry trace ID: the MD5 of the Call-ID it arrived with."},
+    "call_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Every Call-ID of the call, the one it arrived with first."},
+    "conversation_id": {"type": "string", "description": "The backend's own id for the call, from the header the tracer's -cdr-conversation-header names: the last value any message of the call carried."},
+    "caller": {"type": "string", "description": "From's user: E.164 when it is an international number (+ or 00), as it came otherwise."},
+    "callee": {"type": "string", "description": "To's user, normalised the same way."},
+    "peer": {"type": "string", "description": "The peer tag Kamailio stamped on the call (X-Edge-Peer). Needs Kamailio's capture."},
+    "source": {"type": "string", "description": "The address (host:port) the call came from."},
+    "kamailio_cluster": {"type": "string", "description": "The KamailioCluster that captured the call (-capture-clusters)."},
+    "freeswitch_cluster": {"type": "string", "description": "The FreeswitchCluster of the node the call went to (-capture-clusters)."},
+    "node": {"type": "string", "description": "The address of the node the edge sent the call to last: the one that answered, if one did."},
+    "start": {"type": "string", "format": "date-time", "description": "The call's first message."},
+    "answer": {"type": "string", "format": "date-time", "description": "The answer to the caller, when there was one."},
+    "end": {"type": "string", "format": "date-time", "description": "The hang-up's answer, the caller's final response, or the call's last message when neither was seen."},
+    "setup_ms": {"type": "integer", "minimum": 0, "description": "From the first message to the answer, or to the final refusal."},
+    "talk_ms": {"type": "integer", "minimum": 0, "description": "From the answer to the hang-up."},
+    "outcome": {"enum": ["answered", "busy", "no_answer", "cancelled", "refused", "failed"], "description": "answered (2xx); busy (486, 600); no_answer (408, 480, or no final response seen); cancelled (487); failed (other 5xx); refused (other 3xx-6xx)."},
+    "hangup": {"enum": ["caller", "callee"], "description": "Who ended an answered call; caller for a cancelled one."},
+    "sip_status": {"type": "integer", "minimum": 100, "maximum": 699, "description": "The final response to the caller's INVITE (after a digest challenge, to its retry)."},
+    "q850_cause": {"type": "integer", "minimum": 1, "maximum": 127, "description": "The Q.850 cause of a Reason header: the hang-up's, the caller's final response's, or failing those any other the call carried."},
+    "failovers": {"type": "integer", "minimum": 0, "description": "Nodes the edge tried before the last one. Needs Kamailio's capture."},
+    "legs": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Each Call-ID's INVITE and its final status: the caller's, and each leg a B2BUA started for the call.",
+      "items": {
+        "type": "object",
+        "required": ["call_id"],
+        "properties": {
+          "call_id": {"type": "string"},
+          "sip_status": {"type": "integer", "minimum": 100, "maximum": 699}
+        },
+        "additionalProperties": false
+      }
+    },
+    "livekit_room": {"type": "string", "description": "The LiveKit room the call reached, when the tracer takes LiveKit's webhooks."},
+    "agent_join_ms": {"type": "integer", "minimum": 0, "description": "From the first message until an AGENT participant joined the room."},
+    "complete": {"type": "boolean", "description": "False when the tracer closed the call on a timeout, eviction or its own shutdown, or never saw the caller's final response."},
+    "closed": {"enum": ["ended", "timeout", "evicted", "shutdown"], "description": "How the tracer closed the call."}
+  },
+  "additionalProperties": false
+}

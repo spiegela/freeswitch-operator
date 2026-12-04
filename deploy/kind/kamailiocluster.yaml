@@ -24,6 +24,10 @@ spec:
     rpcProbe: {periodSeconds: 1, timeoutSeconds: 1, failureThreshold: 2}
   dispatch:
     - freeswitchCluster: edge
+  # A HEPv3 copy of every SIP message to the edge's call tracer (call-tracer.yaml), capture ID 1.
+  capture:
+    address: call-tracer.telephony.svc.cluster.local:9060
+    captureID: 1
   # kind's kubelets sync every 10 s (kind-config.yaml), not the default minute, so the list is on disk well
   # within this; the operator checks it loaded, and reloads again every 10 s until it has.
   reloadDelaySeconds: 20

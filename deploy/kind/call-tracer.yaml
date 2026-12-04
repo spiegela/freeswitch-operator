@@ -1,0 +1,61 @@
+# The edge's call tracer on kind (docs/call-tracing.md, docs/cdr.md): Kamailio (kamailiocluster.yaml, spec.capture)
+# and the FreeSWITCH fleet (freeswitchcluster.yaml, SIP_CAPTURE) send it a HEPv3 copy of every SIP message, the
+# fleet's legs to the backend included, and it writes one call detail record per call to the cdr database of the
+# edge's PostgreSQL (hack/kind.sh deploy creates the database). sipbench's cdr scenarios look the records of calls
+# through the edge up there (the edge-capture capability). kind has no trace store, so it exports no traces; the
+# runner's own call-tracer sidecar does that for the call-trace scenarios.
+apiVersion: v1
+kind: Service
+metadata:
+  name: call-tracer
+spec:
+  selector: {app.kubernetes.io/name: call-tracer}
+  ports:
+    - {name: hep, port: 9060, targetPort: hep, protocol: UDP}
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: call-tracer
+spec:
+  replicas: 1  # a call's copies must all reach one tracer
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: call-tracer}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: call-tracer}
+    spec:
+      # The control-plane node, which no scenario takes dark, and where hack/kind.sh loads call-tracer:dev.
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: call-tracer
+          image: call-tracer:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - -capture-names=1=kamailio,2=freeswitch
+            - -capture-clusters=1=KamailioCluster/proxy,2=FreeswitchCluster/edge
+            - -cdr-conversation-header=X-Conversation-ID
+            - -grace=5s  # no LiveKit webhooks to wait for: a record within seconds of the call's end
+          env:
+            - {name: CDR_POSTGRES_DSN, value: "postgres://freeswitch@postgres:5432/cdr?sslmode=disable"}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: postgres, key: password}}
+          ports:
+            - {name: hep, containerPort: 9060, protocol: UDP}
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}

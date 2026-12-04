@@ -113,6 +113,10 @@ them as it stops.
 `call_tracer_ack_missing_total` (2xx answers to INVITEs no ACK followed, per hop),
 `call_tracer_spans_exported_total`, `call_tracer_spans_dropped_total` and `call_tracer_export_errors_total`.
 
+**Call detail records:** with a CDR sink set, the tracer also writes one record per call as it closes the call, to
+PostgreSQL, a signed webhook or OTLP logs: see [call detail records](cdr.md). With a CDR sink, `-otlp-endpoint` may
+be left out: records only, no traces (kind's edge tracer runs so).
+
 ## Checked
 
 - `make check-kamailio-capture` runs Kamailio with `spec.capture` and checks a collector gets HEPv3 copies with the
