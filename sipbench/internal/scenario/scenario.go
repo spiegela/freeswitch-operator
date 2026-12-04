@@ -165,6 +165,9 @@ type Name struct {
 	Addresses []string `yaml:"addresses"`
 }
 
+// requestToTag finds a To header with a tag in a raw message.
+var requestToTag = regexp.MustCompile(`(?im)^(to|t)[ \t]*:.*;[ \t]*tag=`)
+
 // PeerSourceRunner in a Peer's sources is the runner's own address, as the edge sees it (the received parameter
 // Kamailio puts on the Via of its answer to an OPTIONS).
 const PeerSourceRunner = "runner"
@@ -520,6 +523,11 @@ type RawExpect struct {
 	Headers map[string]string `yaml:"headers,omitempty"`
 	// Copied names headers the first response must carry exactly as the request did (Via, From, To...).
 	Copied []string `yaml:"copied,omitempty"`
+	// KamailioReply: the final response is one Kamailio made itself, not one it relayed. Its To-tag has the form
+	// Kamailio's sl and tm modules give their own replies (32 hex digits, "." or "-", hex), where a node's is
+	// random. (Server can't tell: the edge sets Server: edge on every reply.) Not for a request that already has a
+	// To-tag, which the reply keeps.
+	KamailioReply bool `yaml:"kamailioReply,omitempty"`
 	// Backend checks what the mock recorded under {{bench}}: calls: 0 for a message that must go no further.
 	Backend *EndExpect `yaml:"backend,omitempty"`
 }
@@ -1206,8 +1214,11 @@ func (s *Scenario) validateRaw() error {
 		if e.Status == 0 && !e.NoResponse && !e.Closed {
 			return fmt.Errorf("raw %q: expect needs status, noResponse or closed", x.ID)
 		}
-		if e.NoResponse && (e.Status != 0 || len(e.Provisional) > 0 || len(e.Headers) > 0 || len(e.Copied) > 0) {
+		if e.NoResponse && (e.Status != 0 || len(e.Provisional) > 0 || len(e.Headers) > 0 || len(e.Copied) > 0 || e.KamailioReply) {
 			return fmt.Errorf("raw %q: noResponse can't be combined with expectations about a response", x.ID)
+		}
+		if e.KamailioReply && requestToTag.MatchString(x.Message) {
+			return fmt.Errorf("raw %q: kamailioReply needs a request with no To-tag (the reply keeps the request's)", x.ID)
 		}
 		if e.Closed && x.Transport != "tcp" {
 			return fmt.Errorf("raw %q: closed is for tcp", x.ID)

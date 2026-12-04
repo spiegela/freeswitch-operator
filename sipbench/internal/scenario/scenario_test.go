@@ -187,6 +187,7 @@ func TestParseErrors(t *testing.T) {
 		"fleet unrequired":       "name: x\ncalls: [{id: a, to: b, expect: {status: 200}}]\nactions: [{rollFleet: {}}]",
 		"other node of self":     "name: x\ncalls: [{id: a, to: b, expect: {status: 200, backend: {otherNodeThan: a}}}]",
 		"other node target":      "name: x\ncalls: [{id: a, to: b, expect: {status: 200, target: {otherNodeThan: a}}}]",
+		"kamailio reply to-tag":  "name: x\nraw: [{id: r, message: \"MESSAGE sip:a@b SIP/2.0\\nTo: <sip:a@b>;tag=x\\n\", expect: {status: 405, kamailioReply: true}}]",
 		"mock source unrequired": "name: x\npeers: [{name: p, sources: [mock]}]\ncalls: [{id: a, to: b, expect: {status: 200}}]",
 		"raw no expect":          "name: x\nraw: [{id: r, message: OPTIONS}]",
 		"raw no message":         "name: x\nraw: [{id: r, expect: {status: 200}}]",

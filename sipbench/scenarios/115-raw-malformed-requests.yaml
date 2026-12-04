@@ -39,7 +39,7 @@ raw:
       t=0 0
       m=audio 40000 RTP/AVP 0
       a=rtpmap:0 PCMU/8000
-    expect: {status: 400, headers: {Server: kamailio}, backend: {calls: 0}}
+    expect: {status: 400, kamailioReply: true, backend: {calls: 0}}
   # RFC 4475 3.1.2.7.
   - id: request-uri-in-brackets
     waitMs: 2000
@@ -63,7 +63,7 @@ raw:
       t=0 0
       m=audio 40000 RTP/AVP 0
       a=rtpmap:0 PCMU/8000
-    expect: {status: 400, headers: {Server: kamailio}, backend: {calls: 0}}
+    expect: {status: 400, kamailioReply: true, backend: {calls: 0}}
   # RFC 4475 3.1.2.17.
   - id: method-differs-from-cseq
     waitMs: 2000
@@ -87,7 +87,7 @@ raw:
       t=0 0
       m=audio 40000 RTP/AVP 0
       a=rtpmap:0 PCMU/8000
-    expect: {status: 400, headers: {Server: kamailio}, backend: {calls: 0}}
+    expect: {status: 400, kamailioReply: true, backend: {calls: 0}}
   # RFC 4475 3.1.2.18: 501 is preferred at a proxy, 400 is allowed.
   - id: unknown-method-differs-from-cseq
     waitMs: 2000
@@ -102,7 +102,7 @@ raw:
       Contact: <sip:sipbench@{{local}}>
       X-Sipbench-Call: {{bench}}
       Content-Length: 0
-    expect: {status: 400, headers: {Server: kamailio}, backend: {calls: 0}}
+    expect: {status: 400, kamailioReply: true, backend: {calls: 0}}
   # RFC 4475 3.1.2.1: empty parameters in Via, empty values in Contact. A drop is allowed.
   - id: extra-separators
     waitMs: 2000
@@ -245,7 +245,7 @@ raw:
       t=0 0
       m=audio 40000 RTP/AVP 0
       a=rtpmap:0 PCMU/8000
-    expect: {status: 400, headers: {Server: kamailio}, backend: {calls: 0}}
+    expect: {status: 400, kamailioReply: true, backend: {calls: 0}}
   # The same in To.
   - id: unquoted-display-name-in-to
     message: |
@@ -268,7 +268,7 @@ raw:
       t=0 0
       m=audio 40000 RTP/AVP 0
       a=rtpmap:0 PCMU/8000
-    expect: {status: 400, headers: {Server: kamailio}, backend: {calls: 0}}
+    expect: {status: 400, kamailioReply: true, backend: {calls: 0}}
   # UTF-8 outside quotes: the grammar allows it only in a quoted name, and FreeSWITCH discards it otherwise.
   - id: unquoted-utf8-display-name
     message: |
@@ -291,7 +291,7 @@ raw:
       t=0 0
       m=audio 40000 RTP/AVP 0
       a=rtpmap:0 PCMU/8000
-    expect: {status: 400, headers: {Server: kamailio}, backend: {calls: 0}}
+    expect: {status: 400, kamailioReply: true, backend: {calls: 0}}
   # A From URI with a comma outside <> (RFC 3261 20 wants it in <>).
   - id: bare-uri-with-comma
     message: |
@@ -314,7 +314,7 @@ raw:
       t=0 0
       m=audio 40000 RTP/AVP 0
       a=rtpmap:0 PCMU/8000
-    expect: {status: 400, headers: {Server: kamailio}, backend: {calls: 0}}
+    expect: {status: 400, kamailioReply: true, backend: {calls: 0}}
   # Calls still go through after the refusals.
   - id: call-after-refusals
     message: |
