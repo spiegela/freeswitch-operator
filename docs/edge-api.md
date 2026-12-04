@@ -121,13 +121,16 @@ What each part decides:
   Refer-To and Referred-By. The called user isn't always a number: customer trunks dial a name we give them (up to
   20 characters, eONE's DNIS limit), and voice AI platforms are reached by SIP user name. Those pass untouched. The
   backend fleet has a format of its own too (the eONE media servers use 10 digits), set on the `FreeswitchCluster`.
-  Rendered as fixed `dialplan` rules per peer, generated from the enum.
+  Rendered as fixed `dialplan` rules per peer, generated from the enum (built, #48: the fleet's is
+  `spec.dispatcher.numbers`). A name or a SIP user name never matches a rule: they match digits only.
 - **`hosts`** set the From host (TeamUp needs `sbc.instruments.com`, a domain, never an IP) and the Request-URI and To
   host (Zoom needs its own address). Toward every peer the edge also sets User-Agent and Server, removes Organization
-  and Warning, and replaces the SDP session name.
+  and Warning (and any `X-Edge-*`), and replaces the SDP session name (built, #48).
 - **`authSecretRef`** feeds `uac_auth()` through AVPs filled from the peer's credentials, a username and password
-  (the realm is optional; #44 confirmed both). A route's `backendRef` can name other credentials: a customer's calls to ElevenLabs log in as a
-  different user than the carrier's calls do.
+  (the realm is optional; #44 confirmed both). Built (#48): the Secret's `username`, `password` and optional `realm`
+  keys, and a `ResolvedRefs` condition per parent that says whether they were found. A route's `backendRef` naming
+  other credentials (a customer's calls to ElevenLabs logging in as a different user than the carrier's calls do)
+  moved to #51, with Peer backends.
 - **`refer`, `media`, `dtmf`** are flags FreeSWITCH acts on. Each becomes an `htable` entry, and Kamailio stamps it
   as an `X-Edge-*` header on calls to and from the peer. This is the one mechanism every per-peer FreeSWITCH
   behaviour uses (see [Extension points](#extension-points)).

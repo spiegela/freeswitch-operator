@@ -23,7 +23,7 @@ raw:
       Content-Length: {{len}}
 
       version
-    expect: {status: 405, headers: {Server: kamailio, Allow: "INVITE, ACK, BYE, CANCEL, OPTIONS, INFO, UPDATE, REFER, NOTIFY"}, backend: {calls: 0}}
+    expect: {status: 405, kamailioReply: true, headers: {Allow: "INVITE, ACK, BYE, CANCEL, OPTIONS, INFO, UPDATE, REFER, NOTIFY"}, backend: {calls: 0}}
   - id: subscribe
     message: |
       SUBSCRIBE sip:agent@{{edge}} SIP/2.0
@@ -38,7 +38,7 @@ raw:
       Expires: 60
       X-Sipbench-Call: {{bench}}
       Content-Length: 0
-    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}, backend: {calls: 0}}
+    expect: {status: 405, kamailioReply: true, headers: {Allow: NOTIFY}, backend: {calls: 0}}
   - id: publish
     message: |
       PUBLISH sip:agent@{{edge}} SIP/2.0
@@ -52,7 +52,7 @@ raw:
       Expires: 60
       X-Sipbench-Call: {{bench}}
       Content-Length: 0
-    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}, backend: {calls: 0}}
+    expect: {status: 405, kamailioReply: true, headers: {Allow: NOTIFY}, backend: {calls: 0}}
   # Inside a dialog (a To tag): refused before the route set is followed.
   - id: message-in-dialog
     message: |
@@ -63,8 +63,9 @@ raw:
       To: <sip:agent@{{edge}}>;tag=elsewhere
       Call-ID: {{callId}}
       CSeq: 2 MESSAGE
+      X-Sipbench-Call: {{bench}}
       Content-Type: text/plain
       Content-Length: {{len}}
 
       hello
-    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}}
+    expect: {status: 405, headers: {Allow: NOTIFY}, backend: {calls: 0}}

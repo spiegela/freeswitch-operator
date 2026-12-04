@@ -504,10 +504,11 @@ cases:
     title: Calling number format and nature of address kept
     area: identity
     component: edge
-    expect: The calling number's format (international with +, national) reaches the backend as the carrier sent it.
-    status: planned
-    milestone: M5
-    gap: Same check as 7.5.1, listed among the ISUP items too.
+    expect: >
+      The calling number's format reaches the backend as the carrier sent it (international with +), or as its Peer's
+      spec.numbers says to normalise it (national, made E.164). Same check as 7.5.1, listed among the ISUP items too.
+    status: covered
+    scenarios: [peer-teamup-shape]
 
   # --- 7.3 Voice quality (targets agreed per interconnection) ------------------------------------------------
 
@@ -612,10 +613,11 @@ cases:
     component: edge
     expect: >
       Diversion or History-Info on a call from a carrier reach the backend unchanged, so it sees the originally
-      called number; a transfer leg the edge places carries who referred it.
-    status: planned
-    milestone: M5
-    gap: header-passthrough checks only X- headers.
+      called number; a transfer the edge passes on to a peer carries the Refer-To in the peer's number format.
+    status: partial
+    scenarios: [peer-teamup-shape, peer-zoom-shape]
+    gap: >
+      History-Info: Kamailio passes it, but FreeSWITCH doesn't carry it to the backend leg (Diversion it does).
 
   - id: i3f-7.5.1
     ref: "7.5.1"
@@ -625,8 +627,8 @@ cases:
     expect: >
       The calling number reaches the backend in the format the carrier sent (E.164 with +, national, or as the
       peer's config says to normalise it), with privacy settings honoured.
-    status: planned
-    milestone: M5
+    status: covered
+    scenarios: [peer-teamup-shape]
 
   - id: i3f-7.5.2
     ref: "7.5.2"

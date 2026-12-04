@@ -28,7 +28,7 @@ const cfgTablesDir = "/cfg/tables"
 
 // writeTables writes the tables a fleet with these claims, routes and Peer sets gets into dir: the version table, the
 // address table, the peermatch, peer, route and dialplan tables, and a dispatcher list of the Peers' sets alone.
-func writeTables(t *testing.T, dir string, claims []sourceClaim, routes []sipv1alpha1.SIPRoute, sets []dispatchSet, peerSets ...peerSet) {
+func writeTables(t *testing.T, dir string, claims []sourceClaim, routes []sipv1alpha1.SIPRoute, sets []dispatchSet, b peerBehaviour, peerSets ...peerSet) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -38,18 +38,37 @@ func writeTables(t *testing.T, dir string, claims []sourceClaim, routes []sipv1a
 	list, _ := combineDispatcherLists(nil)
 	peerList, _ := peerDispatcherList(peerSets)
 	list += peerList
-	peers, _ := peerTable(peerSets)
+	peers, _ := peerTable(peerSets, b.entries)
+	cred, _ := b.credTable()
 	tags := make([]string, 0, len(claims))
 	for _, c := range claims {
 		tags = append(tags, c.tag)
 	}
 	rt, _ := renderRoutes(routes, sets, tags)
+	dialplan, _ := dialplanTable(b, rt)
 	for name, body := range map[string]string{addressTableKey: address, peerMatchTableKey: matches, versionTableKey: versionTable(), dispatcherListKey: list,
-		routeTableKey: rt.route, dialplanTableKey: rt.dialplan, peerTableKey: peers} {
+		routeTableKey: rt.route, dialplanTableKey: dialplan, peerTableKey: peers, credTableKey: cred} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// checkBehaviour is check-kamailio-behaviour's edge: teamup (the client, 172.30.0.20) writes national numbers, takes
+// them as 1 plus 10, is reached as sbc.example.test with credentials, and has its transfers placed at the edge;
+// zoomish (on a documentation range) is reached as zoom.example.test and has its REFERs passed on. Fleet east (set 1)
+// takes E.164, west (set 2) E.164 without the +.
+func checkBehaviour() ([]*sipv1alpha1.Peer, []dispatchSet, map[string]peerCredentials) {
+	dest := []sipv1alpha1.PeerDestination{{URI: "sip:172.30.0.41:5060", HealthCheck: ptr.To(false)}}
+	teamup := &sipv1alpha1.Peer{ObjectMeta: metav1.ObjectMeta{Name: "teamup"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.20/32"}, Destinations: dest,
+		Numbers:       &sipv1alpha1.PeerNumbers{Inbound: sipv1alpha1.NumberFormatNational, Outbound: sipv1alpha1.NumberFormatE164NoPlus, CountryCode: "1"},
+		Hosts:         &sipv1alpha1.PeerHosts{From: "sbc.example.test"},
+		AuthSecretRef: &sipv1alpha1.PeerSecretRef{Name: "teamup"}, Refer: sipv1alpha1.PeerReferEdge}}
+	zoomish := &sipv1alpha1.Peer{ObjectMeta: metav1.ObjectMeta{Name: "zoomish"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"203.0.113.0/28"}, Destinations: dest,
+		Numbers: &sipv1alpha1.PeerNumbers{Inbound: sipv1alpha1.NumberFormatE164, Outbound: sipv1alpha1.NumberFormatE164},
+		Hosts:   &sipv1alpha1.PeerHosts{RequestURI: "zoom.example.test"}, Refer: sipv1alpha1.PeerReferPass}}
+	fleets := []dispatchSet{{cluster: "east", setID: 1}, {cluster: "west", setID: 2, numbers: &sipv1alpha1.FleetNumbers{Format: sipv1alpha1.NumberFormatE164NoPlus}}}
+	return []*sipv1alpha1.Peer{teamup, zoomish}, fleets, map[string]peerCredentials{"teamup": {username: "edge", password: "s3cret"}}
 }
 
 func TestKamailioConfigRenders(t *testing.T) {
@@ -71,25 +90,30 @@ func TestKamailioConfigRenders(t *testing.T) {
 		// the called number.
 		claims, _ := peerClaims([]sipv1alpha1.TrustedPeer{{Name: "carrier", Addresses: []string{"198.51.100.0/30", "203.0.113.8/29"}}},
 			[]sipv1alpha1.Peer{{ObjectMeta: metav1.ObjectMeta{Name: "bench"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"192.0.2.1/32", "2001:db8::/32", "2001:db8:1::1/128"}}}}, nil)
-		writeTables(t, filepath.Join(out, "tables"), claims, nil, nil)
-		writeTables(t, filepath.Join(out, "tables-open"), nil, nil, nil)
+		writeTables(t, filepath.Join(out, "tables"), claims, nil, nil, peerBehaviour{})
+		writeTables(t, filepath.Join(out, "tables-open"), nil, nil, nil, peerBehaviour{})
 		shared, _ := peerClaims(nil, []sipv1alpha1.Peer{
 			{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.0/24"},
 				Match: &sipv1alpha1.PeerMatch{Header: &sipv1alpha1.PeerHeaderMatch{Name: "X-Tenant", Value: "a"}}}},
 			{ObjectMeta: metav1.ObjectMeta{Name: "tenant-n"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.0/24"},
 				Match: &sipv1alpha1.PeerMatch{CalledNumbers: []string{"+1555"}}}},
 		}, nil)
-		writeTables(t, filepath.Join(out, "tables-shared"), shared, nil, nil)
+		writeTables(t, filepath.Join(out, "tables-shared"), shared, nil, nil, peerBehaviour{})
 		// tables-routes: check-kamailio-routes' SIPRoutes, the client network as the Peer bench.
 		bench, _ := peerClaims(nil, []sipv1alpha1.Peer{{ObjectMeta: metav1.ObjectMeta{Name: "bench"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.0/24"}}}}, nil)
-		writeTables(t, filepath.Join(out, "tables-routes"), bench, checkRoutes(), []dispatchSet{{cluster: "east", setID: 1}, {cluster: "west", setID: 2}})
+		writeTables(t, filepath.Join(out, "tables-routes"), bench, checkRoutes(), []dispatchSet{{cluster: "east", setID: 1}, {cluster: "west", setID: 2}}, peerBehaviour{})
 		// tables-destinations: check-kamailio-peers' Peer carrier-a, its sources on a documentation range, with four
 		// destinations on the check's network: two probed, then two not.
 		carrier := sipv1alpha1.Peer{ObjectMeta: metav1.ObjectMeta{Name: "carrier-a"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"203.0.113.0/28"},
 			Destinations: []sipv1alpha1.PeerDestination{{URI: "sip:172.30.0.41:5060"}, {URI: "sip:172.30.0.42:5060"},
 				{URI: "sip:172.30.0.43:5060", HealthCheck: ptr.To(false)}, {URI: "sip:172.30.0.44:5060", HealthCheck: ptr.To(false)}}}}
 		claims, _ = peerClaims(nil, []sipv1alpha1.Peer{carrier}, nil)
-		writeTables(t, filepath.Join(out, "tables-destinations"), claims, nil, nil, peerSet{peer: &carrier, setID: 100})
+		writeTables(t, filepath.Join(out, "tables-destinations"), claims, nil, nil, peerBehaviour{}, peerSet{peer: &carrier, setID: 100})
+		// tables-behaviour: check-kamailio-behaviour's two Peers, both reached at the check's peer (172.30.0.41).
+		peers, fleets, creds := checkBehaviour()
+		claims, _ = peerClaims(nil, []sipv1alpha1.Peer{*peers[0], *peers[1]}, nil)
+		writeTables(t, filepath.Join(out, "tables-behaviour"), claims, nil, fleets, renderPeerBehaviour(peers, fleets, creds),
+			peerSet{peer: peers[0], setID: 100}, peerSet{peer: peers[1], setID: 101})
 	}
 	for name, d := range kamailioConfigCases {
 		cfg, err := renderKamailioConfig(d)

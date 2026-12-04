@@ -58,6 +58,7 @@ type fakeNotifier struct {
 	routes   []string                     // the route entries the last route htable reload asked for
 	dialplan []string                     // the rules the last dialplan reload asked for
 	peers    []string                     // the peer htable entries the last reload asked for
+	cred     []string                     // the cred htable entries (password digests) the last reload asked for
 	targets  map[int32][]dispatcherTarget // what dispatcher.list answers (Targets)
 }
 
@@ -75,6 +76,8 @@ func (f *fakeNotifier) ReloadHTable(_ context.Context, name string, want []strin
 		f.routes = want
 	case peerTableKey:
 		f.peers = want
+	case credTableKey:
+		f.cred = want
 	default:
 		f.matches = want
 	}

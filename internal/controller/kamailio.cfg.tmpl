@@ -4,8 +4,10 @@
 # Kamailio pods one at a time. Kamailio holds the edge's fixed signaling addresses and spreads new calls over the
 # FreeSWITCH fleets in spec.dispatch with the dispatcher module. Its data is not part of this file: the dispatcher
 # list, the permissions address table (each peer's sources, with its tag), the peermatch htable (the rules that
-# tell apart Peers sharing a source), the peer htable (each Peer's dispatcher set and destinations), and the route
-# htable and dialplan table (the SIPRoutes) are db_text tables the
+# tell apart Peers sharing a source), the peer htable (each Peer's dispatcher set and destinations, and its
+# behaviour: number formats, hosts, transfers), the cred htable (the credentials peers' challenges are answered with,
+# from the fleet's Secret), and the route htable and dialplan table (the SIPRoutes, and number formats) are db_text
+# tables the
 # operator keeps in a mounted directory and has Kamailio reload live, over JSON-RPC. Every module that reads them
 # loads whether or not a peer or a route exists, so adding the first Peer or SIPRoute changes data, never this file.
 #
@@ -53,6 +55,9 @@ msg_recv_max_size=65535
 # The same over TCP: the read buffer one message must fit in (the default overruns well short of that).
 tcp_rd_buf_size=65536
 auto_aliases=no
+# What the edge calls itself toward peers, in its own replies and requests (probes) as in those it relays.
+server_header="Server: edge"
+user_agent_header="User-Agent: edge"
 #!ifdef PRIVATE_NAME
 # Ours whether or not a listener advertises it: a dialog set up while it was advertised routes through it for as
 # long as the call lasts, across a restart that came up without the bind address (a single listener).
@@ -105,6 +110,9 @@ loadmodule "jsonrpcs.so"
 loadmodule "xhttp_prom.so"
 loadmodule "permissions.so"
 loadmodule "dialplan.so"
+# After tm and rr: uac answers peers' challenges (uac_auth) and rewrites From and To toward them, restoring them in
+# the dialog's later requests (restore_mode auto, through Record-Route parameters).
+loadmodule "uac.so"
 {{- if .Capture}}
 loadmodule "siptrace.so"
 {{- end}}
@@ -158,8 +166,19 @@ modparam("htable", "htable", "peermatch=>size=8;dbtable=peermatch;")
 modparam("htable", "htable", "peer=>size=8;dbtable=peer;")
 # The SIPRoutes: each match's key to its rule, and each rule's settings (route[SIPROUTE], route[ROUTED]).
 modparam("htable", "htable", "route=>size=10;dbtable=route;")
-# A RewriteNumber filter's regex and replacement, one dialplan ID per rule, named by the rule's route htable entry.
+# The credentials each Peer's challenges are answered with (<peer>::user, ::pass, ::realm), from the fleet's Secret.
+modparam("htable", "htable", "cred=>size=8;dbtable=cred;")
+# A RewriteNumber filter's regex and replacement, one dialplan ID per rule, named by the rule's route htable entry;
+# and each number format's rule each way (IDs below 1000), named by the peer htable's p::<peer>::dpfrom and ::dpto
+# and f::<set>::dpfrom and ::dpto.
 modparam("dialplan", "db_url", TABLES_URL)
+
+# uac_auth() answers with these AVPs, filled from the cred htable: no static credential parameter. With no realm, it
+# answers whatever realm the peer names.
+modparam("uac", "auth_username_avp", "$avp(auth_user)")
+modparam("uac", "auth_password_avp", "$avp(auth_pass)")
+modparam("uac", "auth_realm_avp", "$avp(auth_realm)")
+modparam("uac", "restore_mode", "auto")
 
 # A failed check answers the request and returns false, rather than ending the script there, so it can be counted.
 modparam("sanity", "autodrop", 0)
@@ -258,8 +277,14 @@ request_route {
 
 	# Requests inside a dialog follow its route set, draining or not.
 	if (has_totag()) {
+		# The dialog's peer, as its first request recorded it (route(PEER_RR)).
+		# (A request sent straight here, with no Route, has none: hdr(Route) would be an error to read.)
+		if (is_present_hf("Route")) {
+			$avp(dpeer) = $(hdr(Route){nameaddr.uri}{uri.param,ep});
+		}
 		if (loose_route()) {
 			t_set_fr(FR_INV_TIMER, RELAY_FR_TIMER);
+			route(IN_DIALOG);
 			route(RELAY);
 		}
 		if (is_method("ACK")) {
@@ -311,6 +336,7 @@ request_route {
 		t_set_fr(FR_INV_TIMER, RELAY_FR_TIMER);
 		route(TO_PEERS);
 		route(PEER_SET);
+		route(TOWARD_PEER);
 		route(RELAY);
 	}
 
@@ -335,9 +361,12 @@ request_route {
 		sl_send_reply("403", "Unknown Peer");
 		exit;
 	}
-	# The peer's tag, for FreeSWITCH (none when every source is taken, untagged).
+	# The peer's tag, for FreeSWITCH (none when every source is taken, untagged), and its numbers made E.164.
+	$avp(fu) = $fU;
+	$avp(tu) = $tU;
 	if ($avp(peer) != $null) {
 		append_hf("X-Edge-Peer: $avp(peer)\r\n");
+		route(FROM_PEER);
 	}
 
 	# The sets the call may go to: spec.dispatch's, unless a SIPRoute picks others (or refuses the call).
@@ -357,6 +386,7 @@ request_route {
 	$avp(arrived) = $TV(s);
 	t_on_reply("NODE_REPLY");
 	t_on_failure("DS_FAILOVER");
+	t_on_branch("TO_FLEET");
 	route(TO_NODES);
 	route(RELAY);
 {{- else}}
@@ -472,6 +502,18 @@ route[SHARED_PEER] {
 route[FROM_NODE] {
 {{- range .Sets}}
 	if (ds_is_from_list("{{.}}", "3")) {
+		$var(nodeset) = {{.}};
+		return 1;
+	}
+{{- end}}
+	return -1;
+}
+
+# The FreeSWITCH set whose node $var(nodeuri) names, into $var(nodeset), or false.
+route[NODE_SET] {
+{{- range .Sets}}
+	if (ds_is_from_list("{{.}}", "3", "$var(nodeuri)")) {
+		$var(nodeset) = {{.}};
 		return 1;
 	}
 {{- end}}
@@ -531,14 +573,247 @@ route[PEER_SET] {
 	if ($sht(peer=>set::$rd) == $null) {
 		return;
 	}
+	$avp(topeer) = $rd;
 	$var(set) = $(sht(peer=>set::$rd){s.int});
-	if (!ds_select_domain("$var(set)", "8")) {
-		xlog("L_WARN", "no destination of Peer $rd is up for $rm from $si:$sp (Call-ID $ci)\n");
-		sl_send_reply("503", "No Peer Destination Available");
-		exit;
+	route(TO_PEER_NUMBERS);
+	# A Peer with its own Request-URI host keeps it there, and the request goes to the destination ($du); otherwise
+	# the destination is the Request-URI's host.
+	if ($sht(peer=>p::$avp(topeer)::ruri) != $null) {
+		if (!ds_select_dst("$var(set)", "8")) {
+			route(NO_PEER_DESTINATION);
+		}
+		$rd = $sht(peer=>p::$avp(topeer)::ruri);
+		$rp = $null;
+	} else if (!ds_select_domain("$var(set)", "8")) {
+		route(NO_PEER_DESTINATION);
 	}
+	route(PEER_RR);
 	t_set_fr(FR_INV_TIMER, DS_FR_TIMER);
 	t_on_failure("PEER_FAILOVER");
+	t_on_reply("PEER_REPLY");
+}
+
+route[NO_PEER_DESTINATION] {
+	xlog("L_WARN", "no destination of Peer $avp(topeer) is up for $rm from $si:$sp (Call-ID $ci)\n");
+	sl_send_reply("503", "No Peer Destination Available");
+	exit;
+}
+
+# Records the call's peer in its Record-Route, for the dialog's later requests (route(IN_DIALOG)).
+route[PEER_RR] {
+	if ($avp(topeer) != $null) {
+		add_rr_param(";ep=$avp(topeer)");
+	} else if ($avp(peer) != $null && !($avp(peer) =~ "^~")) {
+		add_rr_param(";ep=$avp(peer)");
+	}
+}
+
+# A new request from a peer (tagged $avp(peer)): X-Edge-Refer for FreeSWITCH, and the numbers in its Request-URI,
+# From and To made E.164 from the peer's format. The Request-URI's is rewritten now, for the routes to match; From's
+# and To's are kept in $avp(fu) and $avp(tu) until each branch writes them in its fleet's format (TO_FLEET).
+route[FROM_PEER] {
+	$var(refer) = "edge";
+	if ($sht(peer=>p::$avp(peer)::refer) != $null) {
+		$var(refer) = $sht(peer=>p::$avp(peer)::refer);
+	}
+	append_hf("X-Edge-Refer: $var(refer)\r\n");
+	route(PEER_RR);
+	$var(dpa) = 0;
+	if ($sht(peer=>p::$avp(peer)::dpfrom) != $null) {
+		$var(dpa) = $(sht(peer=>p::$avp(peer)::dpfrom){s.int});
+	}
+	if ($var(dpa) == 0) {
+		return;
+	}
+	$var(dpb) = 0;
+	if ($rU != $null) {
+		$var(n) = $rU;
+		route(NUMBER);
+		$rU = $var(n);
+	}
+	$var(n) = $avp(fu);
+	route(NUMBER);
+	$avp(fu) = $var(n);
+	$var(n) = $avp(tu);
+	route(NUMBER);
+	$avp(tu) = $var(n);
+}
+
+# A request from a node to a Peer: its Request-URI, From and To numbers from the node's fleet's format ($var(nodeset),
+# set by route(FROM_NODE)) to the Peer's, and the Peer's hosts: From's, and the Request-URI's (here, below) and To's.
+route[TO_PEER_NUMBERS] {
+	$var(dpa) = 0;
+	$var(dpb) = 0;
+	if ($sht(peer=>f::$var(nodeset)::dpfrom) != $null) {
+		$var(dpa) = $(sht(peer=>f::$var(nodeset)::dpfrom){s.int});
+	}
+	if ($sht(peer=>p::$avp(topeer)::dpto) != $null) {
+		$var(dpb) = $(sht(peer=>p::$avp(topeer)::dpto){s.int});
+	}
+	if ($rU != $null) {
+		$var(n) = $rU;
+		route(NUMBER);
+		if ($var(n) != $rU) {
+			$rU = $var(n);
+		}
+	}
+	$var(n) = $fU;
+	route(NUMBER);
+	$var(user) = $var(n);
+	$avp(host) = $sht(peer=>p::$avp(topeer)::from);
+	$var(uri) = $fu;
+	route(URI);
+	if ($var(uri) != $fu) {
+		uac_replace_from("$var(uri)");
+	}
+	$var(n) = $tU;
+	route(NUMBER);
+	$var(user) = $var(n);
+	$avp(host) = $sht(peer=>p::$avp(topeer)::ruri);
+	$var(uri) = $tu;
+	route(URI);
+	if ($var(uri) != $tu) {
+		uac_replace_to("$var(uri)");
+	}
+}
+
+# Each branch toward a node: the call's numbers, E.164 by now (or as the peer wrote them, for a peer with no format),
+# in the format of the node's fleet ($xavp(_dsdst_) is the destination the branch goes to), and From and To written
+# once, here, with what route(FROM_PEER) made of them.
+branch_route[TO_FLEET] {
+	$var(dpa) = 0;
+	$var(dpb) = 0;
+	$var(set) = $xavp(_dsdst_=>grp);
+	if ($sht(peer=>f::$var(set)::dpto) != $null) {
+		$var(dpb) = $(sht(peer=>f::$var(set)::dpto){s.int});
+		if ($rU != $null) {
+			$var(n) = $rU;
+			route(NUMBER);
+			$rU = $var(n);
+		}
+	}
+	$avp(host) = $null;
+	$var(n) = $avp(fu);
+	route(NUMBER);
+	$var(user) = $var(n);
+	$var(uri) = $fu;
+	route(URI);
+	if ($var(uri) != $fu) {
+		uac_replace_from("$var(uri)");
+	}
+	$var(n) = $avp(tu);
+	route(NUMBER);
+	$var(user) = $var(n);
+	$var(uri) = $tu;
+	route(URI);
+	if ($var(uri) != $tu) {
+		uac_replace_to("$var(uri)");
+	}
+}
+
+# Rewrites the number in $var(n): to E.164 by dialplan ID $var(dpa), then from E.164 by $var(dpb) (0: none). A user
+# that isn't a number in the format (a name) matches no rule and stays as it is.
+route[NUMBER] {
+	if ($var(dpa) > 0) {
+		dp_translate("$var(dpa)", "$var(n)/$var(n)");
+	}
+	if ($var(dpb) > 0) {
+		dp_translate("$var(dpb)", "$var(n)/$var(n)");
+	}
+}
+
+# $var(uri) with its user replaced by $var(user) and, when $avp(host) is set, its host (and port) by $avp(host). A
+# URI with no user keeps none.
+route[URI] {
+	if ($(var(uri){uri.user}) != "" && $(var(uri){uri.user}) != $var(user)) {
+		$var(re) = "/^(sips?):[^@]*@/\\1:" + $var(user) + "@/";
+		$var(uri) = $(var(uri){re.subst,$var(re)});
+	}
+	if ($avp(host) != $null) {
+		$var(re) = "/@[^;>]*/@" + $avp(host) + "/";
+		$var(uri) = $(var(uri){re.subst,$var(re)});
+	}
+}
+
+# What every request toward a peer carries: our User-Agent, no Organization or Warning, and our SDP session name.
+route[TOWARD_PEER] {
+	remove_hf("User-Agent");
+	append_hf("User-Agent: edge\r\n");
+	route(STRIP_TOWARD_PEER);
+}
+
+route[STRIP_TOWARD_PEER] {
+	remove_hf_re("^X-Edge-");
+	remove_hf("Organization");
+	remove_hf("Warning");
+	if (has_body("application/sdp")) {
+		subst_body("/^s=[^\r\n]*/s=edge/");
+	}
+}
+
+# A request inside a dialog with a peer ($avp(dpeer)): toward the peer (from a node), our headers, a challenge
+# answered (PEER_AUTH) and a REFER's numbers in the peer's format; from the peer, a REFER's numbers made E.164 and
+# written in the node's fleet's format.
+route[IN_DIALOG] {
+	if ($avp(dpeer) == $null || $avp(dpeer) == "") {
+		return;
+	}
+	$var(dpa) = 0;
+	$var(dpb) = 0;
+	if (route(FROM_NODE)) {
+		$avp(topeer) = $avp(dpeer);
+		route(TOWARD_PEER);
+		t_on_failure("PEER_AUTH");
+		if ($sht(peer=>f::$var(nodeset)::dpfrom) != $null) {
+			$var(dpa) = $(sht(peer=>f::$var(nodeset)::dpfrom){s.int});
+		}
+		if ($sht(peer=>p::$avp(dpeer)::dpto) != $null) {
+			$var(dpb) = $(sht(peer=>p::$avp(dpeer)::dpto){s.int});
+		}
+	} else {
+		t_on_reply("NODE_REPLY");
+		if ($sht(peer=>p::$avp(dpeer)::dpfrom) != $null) {
+			$var(dpa) = $(sht(peer=>p::$avp(dpeer)::dpfrom){s.int});
+		}
+		$var(nodeuri) = $ru;
+		if ($du != $null) {
+			$var(nodeuri) = $du;
+		}
+		if (route(NODE_SET) && $sht(peer=>f::$var(nodeset)::dpto) != $null) {
+			$var(dpb) = $(sht(peer=>f::$var(nodeset)::dpto){s.int});
+		}
+	}
+	if (is_method("REFER")) {
+		$var(h) = "Refer-To";
+		if (route(REFER_NUMBER)) {
+			remove_hf("Refer-To");
+			append_hf("Refer-To: <$var(uri)>\r\n");
+		}
+		$var(h) = "Referred-By";
+		if (route(REFER_NUMBER)) {
+			remove_hf("Referred-By");
+			append_hf("Referred-By: <$var(uri)>\r\n");
+		}
+	}
+}
+
+# The URI in header $var(h), its number rewritten by route(NUMBER) with $var(dpa) and $var(dpb), into $var(uri):
+# true when the number changed.
+route[REFER_NUMBER] {
+	if ($hdr($var(h)) == $null) {
+		return -1;
+	}
+	$var(uri) = $(hdr($var(h)){nameaddr.uri});
+	$var(n) = $(var(uri){uri.user});
+	route(NUMBER);
+	$var(user) = $var(n);
+	$avp(host) = $null;
+	$var(was) = $var(uri);
+	route(URI);
+	if ($var(uri) == $var(was)) {
+		return -1;
+	}
+	return 1;
 }
 
 route[RELAY] {
@@ -548,8 +823,24 @@ route[RELAY] {
 	exit;
 }
 
+# A node's reply, on its way to a peer: our Server header, none of the edge's own, and as a request toward a peer.
 onreply_route[NODE_REPLY] {
 	$shv(node_answered) = $TV(s);
+	remove_hf("Server");
+	append_hf("Server: edge\r\n");
+	route(STRIP_TOWARD_PEER);
+}
+
+# A peer's answer to a call from a node: X-Edge-Refer, so FreeSWITCH knows who carries out a transfer in the call.
+onreply_route[PEER_REPLY] {
+	if (status =~ "^(18[0-9]|2[0-9][0-9])$") {
+		remove_hf_re("^X-Edge-");
+		$var(refer) = "edge";
+		if ($sht(peer=>p::$avp(topeer)::refer) != $null) {
+			$var(refer) = $sht(peer=>p::$avp(topeer)::refer);
+		}
+		append_hf("X-Edge-Refer: $var(refer)\r\n");
+	}
 }
 
 # A paused (draining) FreeSWITCH answers new calls with 503; a dead one doesn't answer. Either way, try the next.
@@ -571,6 +862,7 @@ failure_route[DS_FAILOVER] {
 		if (ds_next_dst()) {
 			t_on_reply("NODE_REPLY");
 			t_on_failure("DS_FAILOVER");
+			t_on_branch("TO_FLEET");
 			route(TO_NODES);
 			route(RELAY);
 		}
@@ -584,12 +876,47 @@ failure_route[PEER_FAILOVER] {
 	if (t_is_canceled()) {
 		exit;
 	}
+	route(ANSWER_CHALLENGE);
 	if (t_check_status("503") || (t_branch_timeout() && !t_branch_replied())) {
-		if (ds_next_domain()) {
+		$avp(authed) = $null;
+		if ($sht(peer=>p::$avp(topeer)::ruri) != $null) {
+			if (ds_next_dst()) {
+				t_on_failure("PEER_FAILOVER");
+				route(RELAY);
+			}
+		} else if (ds_next_domain()) {
 			t_on_failure("PEER_FAILOVER");
 			route(RELAY);
 		}
 	}
+}
+
+# A peer's challenge to a request in a dialog.
+failure_route[PEER_AUTH] {
+	if (t_is_canceled()) {
+		exit;
+	}
+	route(ANSWER_CHALLENGE);
+}
+
+# A 401 or 407 from the peer $avp(topeer), answered once with its credentials (cred htable), so the node never sees
+# it. With none, or when the answer is challenged again (a wrong password), the challenge goes back to the node.
+route[ANSWER_CHALLENGE] {
+	if (!t_check_status("401|407") || $avp(authed) != $null || $sht(cred=>$avp(topeer)::user) == $null) {
+		return;
+	}
+	$avp(authed) = 1;
+	$avp(auth_user) = $sht(cred=>$avp(topeer)::user);
+	$avp(auth_pass) = $sht(cred=>$avp(topeer)::pass);
+	if ($sht(cred=>$avp(topeer)::realm) != $null) {
+		$avp(auth_realm) = $sht(cred=>$avp(topeer)::realm);
+	}
+	if (uac_auth()) {
+		xlog("L_INFO", "answered Peer $avp(topeer)'s $T_reply_code for $rm (Call-ID $ci)\n");
+		t_on_failure("PEER_FAILOVER");
+		route(RELAY);
+	}
+	xlog("L_WARN", "could not answer Peer $avp(topeer)'s $T_reply_code for $rm (Call-ID $ci)\n");
 }
 
 # A Peer's destination stopped answering the probes (dst-down) or answered again (dst-up). Only the URI is known

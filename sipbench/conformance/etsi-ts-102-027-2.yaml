@@ -607,15 +607,15 @@ cases:
     ref: >-
       SIP_CC_OE_CE_V_050, SIP_CC_OE_CE_V_051, SIP_CC_OE_CE_V_052, SIP_CC_OE_CE_V_053, SIP_QC_OE_V_012,
       SIP_QC_OE_V_013, SIP_QC_OE_V_014, SIP_QC_OE_V_015
-    title: FreeSWITCH answers a peer's digest challenge
+    title: The edge answers a peer's digest challenge
     area: security
-    component: freeswitch
+    component: proxy
     expect: >
-      On 401 or 407 to an INVITE or OPTIONS toward a peer that has credentials configured, FreeSWITCH resends with
-      Authorization or Proxy-Authorization (username, realm, nonce, digest URI, response) and CSeq one higher.
-    status: planned
-    milestone: M5
-    gap: Per-peer credentials are M5; needs a peer mock that challenges.
+      On 401 or 407 to a call toward a Peer whose credentials are in a Secret (spec.authSecretRef), Kamailio resends
+      it with Authorization or Proxy-Authorization (username, realm, nonce, digest URI, response) and CSeq one higher;
+      FreeSWITCH never sees the challenge. Without credentials, the challenge is passed back.
+    status: covered
+    scenarios: [peer-teamup-shape]
 
   - id: etsi-SIP_CC_OE_CE_TI_001
     ref: >-

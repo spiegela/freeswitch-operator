@@ -305,7 +305,11 @@ func (f *fakeFleet) PeerAvailable(context.Context, string) (map[string]string, e
 	return nil, nil
 }
 
-func (f *fakeFleet) ApplyPeer(_ context.Context, name string, sources []string, match, _ any) error {
+func (f *fakeFleet) ApplySecret(context.Context, string, map[string]string) error { return nil }
+
+func (f *fakeFleet) DeleteSecret(context.Context, string) error { return nil }
+
+func (f *fakeFleet) ApplyPeer(_ context.Context, name string, sources []string, match, _ any, _ map[string]any) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.peers == nil {

@@ -32,6 +32,8 @@ type Require struct {
 	ToHost bool `yaml:"toHost,omitempty" json:"toHost,omitempty"`
 	// FromName: the From host must be a name, not an IP address, as TeamUp insists; 403 otherwise.
 	FromName bool `yaml:"fromName,omitempty" json:"fromName,omitempty"`
+	// FromHost is the name the From host must be, when set; 403 otherwise.
+	FromHost string `yaml:"fromHost,omitempty" json:"fromHost,omitempty"`
 	// ReferTo is the prefix a REFER's Refer-To user must start with ("+1" for Zoom); 403 otherwise. A REFER
 	// that passes is carried out: the mock calls the Refer-To and reports it in NOTIFYs.
 	ReferTo string `yaml:"referTo,omitempty" json:"referTo,omitempty"`
@@ -63,6 +65,9 @@ func (r *Require) refuse(req *sip.Request) (int, string) {
 	}
 	if r.FromName && net.ParseIP(strings.Trim(req.From().Address.Host, "[]")) != nil {
 		return int(sip.StatusForbidden), "Forbidden: From host must be a name"
+	}
+	if r.FromHost != "" && !strings.EqualFold(req.From().Address.Host, r.FromHost) {
+		return int(sip.StatusForbidden), "Forbidden: From host must be " + r.FromHost
 	}
 	return 0, ""
 }

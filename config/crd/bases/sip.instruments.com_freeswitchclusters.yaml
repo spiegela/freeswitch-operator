@@ -126,6 +126,30 @@ spec:
                       on the target port of the Service port the URL names, so that every Kamailio hears of each change; any
                       other URL is called as given.
                     type: string
+                  numbers:
+                    description: |-
+                      numbers is how this fleet writes numbers, when it isn't E.164: a KamailioCluster writes the Request-URI, From
+                      and To users of each call it sends here in this format, and reads the fleet's own requests in it. Names (a
+                      user that isn't a number) pass as they are. Unset: E.164, as the edge keeps numbers between peers and routes.
+                    properties:
+                      countryCode:
+                        description: 'countryCode for National: a national number
+                          is in this country.'
+                        pattern: ^[1-9][0-9]{0,2}$
+                        type: string
+                      format:
+                        description: format the fleet writes and takes numbers in.
+                        enum:
+                        - E164
+                        - E164NoPlus
+                        - National
+                        type: string
+                    required:
+                    - format
+                    type: object
+                    x-kubernetes-validations:
+                    - message: National needs countryCode
+                      rule: self.format != 'National' || has(self.countryCode)
                   reloadDelaySeconds:
                     default: 75
                     description: |-

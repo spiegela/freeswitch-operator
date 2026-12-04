@@ -454,7 +454,8 @@ var _ = Describe("KamailioCluster peers", func() {
 		By("the peer htable reloads before the dispatcher list, so the gauge always finds the destination's Peer")
 		now = now.Add(2 * time.Minute)
 		reconcile1(r, ns)
-		Expect(notifier.peers).To(ConsistOf("dst::sip:sip1.carrier-a.example=carrier-a", "dst::sip:198.51.100.2:5080;transport=tcp=carrier-a", "set::carrier-a=100"))
+		Expect(notifier.peers).To(ConsistOf("dst::sip:sip1.carrier-a.example=carrier-a", "dst::sip:198.51.100.2:5080;transport=tcp=carrier-a", "set::carrier-a=100",
+			"p::carrier-a::refer=edge", "p::no-destinations::refer=edge"))
 		Expect(notifier.loaded).To(HaveKeyWithValue(int32(100), []string{"sip:sip1.carrier-a.example", "sip:198.51.100.2:5080;transport=tcp"}))
 		Expect(notifier.admitted).NotTo(ContainElement("198.51.100.2"), "a Peer's destination isn't a node: not admitted past the source check")
 
@@ -502,5 +503,58 @@ var _ = Describe("KamailioCluster peers", func() {
 		Expect(parent("carrier-b").SetID).To(BeNil())
 		Expect(meta.FindStatusCondition(parent("carrier-b").Conditions, sipv1alpha1.PeerAvailable)).To(BeNil())
 		Expect(template(ns)).To(Equal(before))
+	})
+
+	It("keeps a Peer's digest credentials in a Secret, reloads them live, and reports a missing one", func() {
+		ns := newNamespace(ctx)
+		Expect(k8sClient.Create(ctx, newProxy(ns, nil))).To(Succeed())
+		notifier := &fakeNotifier{}
+		now := time.Now()
+		r := &KamailioClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Now: func() time.Time { return now },
+			NewNotifier: func(string, string) DispatcherNotifier { return notifier }}
+		pod := kamailioPod(ns, "proxy-kamailio-0", "10.0.9.1", "r1")
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.PodIP = "10.0.9.1"
+		setKamailioPodReady(ctx, pod)
+		reconcile1(r, ns)
+		before := template(ns)
+		resolved := func() *metav1.Condition {
+			var p sipv1alpha1.Peer
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "teamup"}, &p)).To(Succeed())
+			Expect(p.Status.Parents).To(HaveLen(1))
+			return meta.FindStatusCondition(p.Status.Parents[0].Conditions, sipv1alpha1.PeerResolvedRefs)
+		}
+		creds := func() map[string][]byte {
+			var s corev1.Secret
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "proxy-kamailio-credentials"}, &s)).To(Succeed())
+			return s.Data
+		}
+
+		p := newPeer(ns, "teamup", "172.30.0.20/32")
+		p.Spec.AuthSecretRef = &sipv1alpha1.PeerSecretRef{Name: "teamup-sip"}
+		p.Spec.Numbers = &sipv1alpha1.PeerNumbers{Inbound: sipv1alpha1.NumberFormatNational, CountryCode: "1", Outbound: sipv1alpha1.NumberFormatE164NoPlus}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		reconcile1(r, ns)
+		Expect(resolved().Status).To(Equal(metav1.ConditionFalse))
+		Expect(resolved().Reason).To(Equal(sipv1alpha1.PeerReasonRefNotResolved))
+		Expect(resolved().Message).To(ContainSubstring("Secret teamup-sip not found"))
+		Expect(string(creds()[credTableKey])).NotTo(ContainSubstring("teamup"))
+		Expect(tables(ns)[dialplanTableKey]).To(ContainSubstring(`+1\\1`), "the number formats are dialplan rules")
+
+		By("creating the Secret resolves it, and the password reaches only the Secret, and the reload only as a digest")
+		Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "teamup-sip", Namespace: ns},
+			Data: map[string][]byte{"username": []byte("edge"), "password": []byte("s3cret")}})).To(Succeed())
+		reconcile1(r, ns)
+		Expect(resolved().Status).To(Equal(metav1.ConditionTrue))
+		Expect(string(creds()[credTableKey])).To(ContainSubstring(`teamup\:\:pass:0:0:s3cret:0`))
+		for _, v := range tables(ns) {
+			Expect(v).NotTo(ContainSubstring("s3cret"))
+		}
+		now = now.Add(2 * time.Minute)
+		reconcile1(r, ns)
+		Expect(notifier.cred).To(ContainElement("teamup::pass=" + secretDigest("s3cret")))
+		Expect(strings.Join(notifier.cred, " ")).NotTo(ContainSubstring("s3cret"))
+		Expect(kamailioTableOf(proxy(ns), credTableKey).Hash).NotTo(ContainSubstring("s3cret"))
+		Expect(template(ns)).To(Equal(before), "credentials are data: no roll")
 	})
 })

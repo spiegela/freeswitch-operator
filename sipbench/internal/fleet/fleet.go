@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -217,8 +218,12 @@ type Fleet interface {
 	ProxyHolding(ctx context.Context, addr string) (ProxyPod, bool, error)
 	// ApplyPeer creates a Peer naming every KamailioCluster that dispatches to the fleet, or replaces its spec. match
 	// and destinations, when not nil, are its spec.match and spec.destinations (anything that marshals to them as
-	// JSON).
-	ApplyPeer(ctx context.Context, name string, sources []string, match, destinations any) error
+	// JSON); behaviour's keys are further spec fields (numbers, hosts, refer, authSecretRef), as the API takes them.
+	ApplyPeer(ctx context.Context, name string, sources []string, match, destinations any, behaviour map[string]any) error
+	// ApplySecret creates or replaces a Secret in the fleet's namespace (a Peer's credentials).
+	ApplySecret(ctx context.Context, name string, data map[string]string) error
+	// DeleteSecret deletes a Secret; one already gone is no error.
+	DeleteSecret(ctx context.Context, name string) error
 	// PeerAvailable is the message of a Peer's Available condition on each KamailioCluster it names, by cluster ("" for
 	// none yet).
 	PeerAvailable(ctx context.Context, name string) (map[string]string, error)
@@ -226,7 +231,7 @@ type Fleet interface {
 	DeletePeer(ctx context.Context, name string) error
 	// PeersLoaded reports whether every KamailioCluster that dispatches to the fleet has written, and every ready
 	// Kamailio pod loaded, permissions, peermatch, peer and dispatcher tables naming each of present and none of
-	// absent, and if not, what is still to come. Each is a tag (a Peer's name, in either table), or "<tag> <address>/<bits>": the Peer's
+	// absent (and loaded every other table it has, the number rules and credentials among them), and if not, what is still to come. Each is a tag (a Peer's name, in either table), or "<tag> <address>/<bits>": the Peer's
 	// row for that source.
 	PeersLoaded(ctx context.Context, present, absent []string) (bool, string, error)
 	// ApplyRoute creates a SIPRoute naming every KamailioCluster that dispatches to the fleet, with these rules (as
@@ -474,7 +479,7 @@ type peerParentRef struct {
 	Name string `json:"name"`
 }
 
-func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string, match, destinations any) error {
+func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string, match, destinations any, behaviour map[string]any) error {
 	proxies, err := k.proxies(ctx)
 	if err != nil {
 		return err
@@ -492,6 +497,7 @@ func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string, mat
 	if err := json.Unmarshal(b, &spec); err != nil {
 		return err
 	}
+	maps.Copy(spec, behaviour)
 	res := k.dyn.Resource(peerResource).Namespace(k.ns)
 	cur, err := res.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -542,6 +548,25 @@ func (k *kube) PeerAvailable(ctx context.Context, name string) (map[string]strin
 		}
 	}
 	return out, nil
+}
+
+func (k *kube) ApplySecret(ctx context.Context, name string, data map[string]string) error {
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: k.ns, Labels: map[string]string{partOfLabel: sipbenchName}},
+		StringData: data}
+	secrets := k.core.CoreV1().Secrets(k.ns)
+	if _, err := secrets.Create(ctx, s, metav1.CreateOptions{}); !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	_, err := secrets.Update(ctx, s, metav1.UpdateOptions{})
+	return err
+}
+
+func (k *kube) DeleteSecret(ctx context.Context, name string) error {
+	err := k.core.CoreV1().Secrets(k.ns).Delete(ctx, name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 func (k *kube) DeletePeer(ctx context.Context, name string) error {
@@ -764,6 +789,13 @@ func (k *kube) PeersLoaded(ctx context.Context, present, absent []string) (bool,
 				waiting = append(waiting, fmt.Sprintf("%s: status doesn't show the written %s table yet", p.Name, name))
 			case t.ReloadedHash != t.Hash:
 				waiting = append(waiting, fmt.Sprintf("%s: not every pod has loaded its %s table", p.Name, name))
+			}
+		}
+		// The tables the Peers' behaviour lives in (dialplan, cred) aren't compared by content (cred can't be: its hash
+		// is keyed), but written with the ones above: once those are current, so is every table's status.
+		for _, st := range tables {
+			if st.ReloadedHash != st.Hash {
+				waiting = append(waiting, fmt.Sprintf("%s: not every pod has loaded its %s table", p.Name, st.Name))
 			}
 		}
 		for _, e := range present {

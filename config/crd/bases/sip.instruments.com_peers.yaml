@@ -48,6 +48,20 @@ spec:
           spec:
             description: spec defines the desired state of Peer
             properties:
+              authSecretRef:
+                description: |-
+                  authSecretRef names a Secret, in the Peer's namespace, with the credentials (keys username and password, and
+                  realm if the peer's challenges must match one) Kamailio answers the peer's 401 and 407 challenges with, so the
+                  caller never sees them. Without it, a challenge is passed back to the caller.
+                properties:
+                  name:
+                    description: name of the Secret.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
               destinations:
                 description: |-
                   destinations are where calls to the peer go, in failover order: the first that is up takes each call, and a
@@ -79,6 +93,25 @@ spec:
                 x-kubernetes-validations:
                 - message: each destination is listed once
                   rule: self.all(d, self.exists_one(e, e.uri == d.uri))
+              hosts:
+                description: hosts the edge writes in requests to the peer, in place
+                  of its own addresses and the peer's name.
+                properties:
+                  from:
+                    description: |-
+                      from is the From host (TeamUp's sbc.instruments.com): a domain the peer knows the edge by, in place of its
+                      address. Unset: as FreeSWITCH wrote it.
+                    maxLength: 253
+                    pattern: ^[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?$
+                    type: string
+                  requestURI:
+                    description: |-
+                      requestURI is the Request-URI and To host (Zoom's own name), while the request still goes to the destination
+                      the dispatcher picked. Unset: the destination's host in the Request-URI, and To as FreeSWITCH wrote it.
+                    maxLength: 253
+                    pattern: ^[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?$
+                    type: string
+                type: object
               match:
                 description: |-
                   match tells this peer apart from other Peers whose sources it shares (a platform such as Twilio or Zoom
@@ -127,6 +160,41 @@ spec:
                 x-kubernetes-validations:
                 - message: set exactly one of header and calledNumbers
                   rule: has(self.header) != has(self.calledNumbers)
+              numbers:
+                description: |-
+                  numbers is how the peer writes numbers, each way. Numbers from the peer are made E.164 (the Request-URI, From
+                  and To users of a new call, and Refer-To and Referred-By in a REFER), so routes match them in one form, and
+                  numbers to it are written in its format. A user that isn't a number in the format (a name, a SIP user name, a
+                  short code of 3 digits or fewer) passes as it is. Unset: E.164 both ways.
+                properties:
+                  countryCode:
+                    description: 'countryCode for National: a national number is in
+                      this country.'
+                    pattern: ^[1-9][0-9]{0,2}$
+                    type: string
+                  inbound:
+                    default: E164
+                    description: inbound is how the peer writes numbers in what it
+                      sends the edge.
+                    enum:
+                    - E164
+                    - E164NoPlus
+                    - National
+                    type: string
+                  outbound:
+                    default: E164
+                    description: outbound is how the peer takes numbers in what the
+                      edge sends it.
+                    enum:
+                    - E164
+                    - E164NoPlus
+                    - National
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: National needs countryCode
+                  rule: (self.inbound != 'National' && self.outbound != 'National')
+                    || has(self.countryCode)
               parentRefs:
                 description: parentRefs are the KamailioClusters that take calls from
                   this peer, in its namespace.
@@ -148,6 +216,16 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              refer:
+                default: Edge
+                description: |-
+                  refer is who carries out a transfer (a REFER) in the peer's calls: Edge, FreeSWITCH places the new call itself;
+                  Pass, FreeSWITCH passes the REFER on to the peer. Kamailio tells FreeSWITCH in X-Edge-Refer (edge or pass), on
+                  each new call from the peer and on the answers to each call to it.
+                enum:
+                - Edge
+                - Pass
+                type: string
               sources:
                 description: |-
                   sources the peer's signaling comes from: CIDRs (IPv4 or IPv6; a single address is a /32 or /128) or DNS names.
@@ -243,7 +321,8 @@ spec:
                       description: |-
                         conditions: Accepted (False with reason Conflicted when an older Peer, or a spec.trustedPeers entry, claims an
                         overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working),
-                        and Available, for a Peer with destinations ("1/2 destinations up").
+                        Available, for a Peer with destinations ("1/2 destinations up"), and ResolvedRefs, for a Peer with an
+                        authSecretRef.
                       items:
                         description: Condition contains details for one aspect of
                           the current state of this API Resource.

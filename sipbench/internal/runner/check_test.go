@@ -24,6 +24,7 @@ func TestCheck(t *testing.T) {
 		Codec:           "pcmu",
 		Backend: &scenario.EndExpect{
 			Headers:       map[string]string{"x-conversation-id": "abc"},
+			From:          "+15555550123",
 			Answered:      ptr(false),
 			ReferAccepted: ptr(true),
 		},
@@ -37,6 +38,7 @@ func TestCheck(t *testing.T) {
 		EndedBy:         "remote",
 		Codec:           "PCMU",
 		Backend: []uas.Call{{
+			From:    "+15555550123",
 			Headers: map[string]string{"X-Conversation-Id": "abc"},
 			Refer:   &uas.ReferResult{Accepted: true},
 		}},
@@ -54,7 +56,7 @@ func TestCheck(t *testing.T) {
 	bad.Backend = []uas.Call{{Answered: true, Headers: map[string]string{}}}
 	bad.Target = []uas.Call{{}}
 	f := check(call, bad, true)
-	for _, want := range []string{"status 486", "X-Fallback-Reason", "X-Any missing", "did not hear 1400", "heard 1000", "digits", "codec", "header x-conversation-id", "answered=true", "REFER", "target saw 1 legs"} {
+	for _, want := range []string{"status 486", "X-Fallback-Reason", "X-Any missing", "did not hear 1400", "heard 1000", "digits", "codec", "header x-conversation-id", "from \"\"", "answered=true", "REFER", "target saw 1 legs"} {
 		found := false
 		for _, s := range f {
 			if strings.Contains(s, want) {

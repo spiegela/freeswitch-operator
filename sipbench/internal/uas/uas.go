@@ -34,13 +34,14 @@ const MinToneFrames = 10
 
 // Call is what one end saw of one call.
 type Call struct {
-	ID         string            `json:"id"`
-	BenchCall  string            `json:"benchCall,omitempty"`
-	Route      string            `json:"route"`
-	From       string            `json:"from"`
-	To         string            `json:"to"`
-	RequestURI string            `json:"requestUri"`
-	Headers    map[string]string `json:"headers"`
+	ID         string `json:"id"`
+	BenchCall  string `json:"benchCall,omitempty"`
+	Route      string `json:"route"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+	RequestURI string `json:"requestUri"`
+	// Headers are the INVITE's X- headers, and those a peer's call is checked for (peerHeaders).
+	Headers map[string]string `json:"headers"`
 
 	StartedAt  time.Time  `json:"startedAt"`
 	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
@@ -188,7 +189,7 @@ func Handle( //nolint:gocyclo // one dispatch over every script step; splitting 
 	req := d.InviteRequest
 	headers := map[string]string{}
 	for _, h := range req.Headers() {
-		if strings.HasPrefix(strings.ToLower(h.Name()), "x-") {
+		if n := strings.ToLower(h.Name()); strings.HasPrefix(n, "x-") || slices.Contains(peerHeaders, n) {
 			headers[canonical(h.Name())] = h.Value()
 		}
 	}
@@ -374,6 +375,10 @@ func sleep(ctx context.Context, d time.Duration) {
 	case <-time.After(d):
 	}
 }
+
+// peerHeaders are the headers, other than X- ones, that a call's end records: those saying who sent it, which the
+// edge sets or removes toward a peer, and a carrier's redirection signalling, which must reach the backend.
+var peerHeaders = []string{"user-agent", "server", "organization", "warning", "diversion", "history-info"}
 
 // canonical writes a header name as X-Foo-Bar, so lookups don't depend on the sender's casing.
 func canonical(name string) string {

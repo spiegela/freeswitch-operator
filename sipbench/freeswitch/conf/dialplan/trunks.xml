@@ -122,13 +122,14 @@
       Bench only, until the edge routes calls out (#51): a called number peer+<peer>+<user> goes back out through the
       Kamailio that sent the call (sip_route_uri: where this INVITE came from), to <user> at the Peer named <peer>,
       which Kamailio sends to the Peer's first destination up, in its order. Not fs_path: that replaces the
-      Request-URI with the path, and the Peer's name with it.
+      Request-URI with the path, and the Peer's name with it. A REFER from the caller transfers the Peer's leg
+      through the peer-transfers context.
     -->
     <extension name="bench-to-peer">
       <condition field="destination_number" expression="^peer\+([^+]+)\+(.+)$">
         <action application="set" data="hangup_after_bridge=true"/>
         <action application="set" data="call_timeout=$${ring_timeout}"/>
-        <action application="bridge" data="{sip_route_uri=sip:${sip_network_ip}:${sip_network_port}}sofia/trunks/$2@$1"/>
+        <action application="bridge" data="{sip_route_uri=sip:${sip_network_ip}:${sip_network_port},force_transfer_context=peer-transfers,force_transfer_dialplan=XML}sofia/trunks/$2@$1"/>
       </condition>
     </extension>
 

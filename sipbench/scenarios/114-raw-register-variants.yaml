@@ -22,7 +22,7 @@ raw:
       Contact: <sip:sb-%00-null@{{local}}>
       Contact: <sip:sb-%00-two@{{local}}>
       Content-Length: 0
-    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}}
+    expect: {status: 405, kamailioReply: true, headers: {Allow: NOTIFY}}
   # RFC 4475 3.3.7: an Authorization header in a scheme nobody knows.
   - id: unknown-auth-scheme
     message: |
@@ -36,7 +36,7 @@ raw:
       Contact: <sip:sipbench@{{local}}>
       Authorization: SipbenchScheme opaque="abc", realm="x"
       Content-Length: 0
-    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}}
+    expect: {status: 405, kamailioReply: true, headers: {Allow: NOTIFY}}
   # RFC 4475 3.3.12: an unknown parameter on the Contact value.
   - id: contact-parameter
     message: |
@@ -49,7 +49,7 @@ raw:
       CSeq: 1 REGISTER
       Contact: <sip:sipbench@{{local}}>;x-sb-param=1
       Content-Length: 0
-    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}}
+    expect: {status: 405, kamailioReply: true, headers: {Allow: NOTIFY}}
   # RFC 4475 3.3.13: an unknown parameter inside the Contact URI.
   - id: contact-uri-parameter
     message: |
@@ -62,7 +62,7 @@ raw:
       CSeq: 1 REGISTER
       Contact: <sip:sipbench@{{local}};x-sb-param=1>
       Content-Length: 0
-    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}}
+    expect: {status: 405, kamailioReply: true, headers: {Allow: NOTIFY}}
   # RFC 4475 3.3.14: an escaped Route header inside the Contact URI.
   - id: escaped-route-in-contact
     message: |
@@ -75,7 +75,7 @@ raw:
       CSeq: 1 REGISTER
       Contact: <sip:sipbench@{{local}}?Route=%3Csip:evil.example.com%3E>
       Content-Length: 0
-    expect: {status: 405, headers: {Server: kamailio, Allow: NOTIFY}}
+    expect: {status: 405, kamailioReply: true, headers: {Allow: NOTIFY}}
   # RFC 4475 3.3.4: tel, http and mailto URIs in To, From and Contact. A proxy shouldn't object; Kamailio's sanity
   # check answers 400 for the http From (a gap).
   - id: non-sip-schemes
@@ -89,7 +89,7 @@ raw:
       CSeq: 1 REGISTER
       Contact: <mailto:sipbench@example.com>
       Content-Length: 0
-    expect: {status: 400, headers: {Server: kamailio}}
+    expect: {status: 400, kamailioReply: true}
   # RFC 4475 3.1.2.13: a Contact URI with headers, not in <>. Kamailio answers 405 for the method, so it's never
   # relayed (Kamailio should refuse it for its form: a gap).
   - id: contact-headers-without-brackets
@@ -103,4 +103,4 @@ raw:
       CSeq: 1 REGISTER
       Contact: sip:sipbench@{{local}}?Route=%3Csip:evil.example.com%3E
       Content-Length: 0
-    expect: {status: 405, headers: {Server: kamailio}}
+    expect: {status: 405, kamailioReply: true}

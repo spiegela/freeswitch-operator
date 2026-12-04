@@ -25,12 +25,12 @@ const conditionDeprecated = "Deprecated"
 // syncPeers decides whose sources the fleet takes (its Peers and spec.trustedPeers), resolving the DNS names among
 // them, writes each Peer's status (its entry for this fleet in status.parents, removed from a Peer that no longer
 // names the fleet, and its resolved names), and sets the fleet's Deprecated condition while spec.trustedPeers is
-// used. It returns the dispatcher sets of the accepted Peers' destinations, and how long until a name is due to be
-// resolved again, or zero.
-func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alpha1.KamailioCluster, status *sipv1alpha1.KamailioClusterStatus) ([]sourceClaim, []peerSet, time.Duration, error) {
+// used. It returns the dispatcher sets of the accepted Peers' destinations, what the accepted Peers (and the
+// fleets) add to the tables, and how long until a name is due to be resolved again, or zero.
+func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleets []dispatchSet, status *sipv1alpha1.KamailioClusterStatus) ([]sourceClaim, []peerSet, peerBehaviour, time.Duration, error) {
 	var list sipv1alpha1.PeerList
 	if err := r.List(ctx, &list, client.InNamespace(kc.Namespace)); err != nil {
-		return nil, nil, 0, err
+		return nil, nil, peerBehaviour{}, 0, err
 	}
 	var attached []sipv1alpha1.Peer
 	var attachedRefs []*sipv1alpha1.Peer
@@ -62,9 +62,19 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 	resolved, resolveErrs, next := r.names.resolve(ctx, resolver, r.now(), names, last)
 	claims, conflicts := peerClaims(kc.Spec.TrustedPeers, attached, resolved)
 	sets := assignPeerSets(attachedRefs, kc.Name, conflicts)
+	accepted := slices.DeleteFunc(slices.Clone(attachedRefs), func(p *sipv1alpha1.Peer) bool { _, c := conflicts[p.Name]; return c })
+	slices.SortFunc(accepted, func(a, b *sipv1alpha1.Peer) int { return strings.Compare(a.Name, b.Name) })
+	creds, unresolved, err := r.peerCredentialsOf(ctx, accepted)
+	if err != nil {
+		return nil, nil, peerBehaviour{}, 0, err
+	}
+	if slices.ContainsFunc(accepted, func(p *sipv1alpha1.Peer) bool { return p.Spec.AuthSecretRef != nil }) {
+		next = minPositive(next, credentialsEvery)
+	}
 	for i := range list.Items {
-		if err := r.writePeerStatus(ctx, &list.Items[i], kc.Name, conflicts, setIDOf(sets, list.Items[i].Name), resolved, resolveErrs); err != nil {
-			return nil, nil, 0, err
+		p := &list.Items[i]
+		if err := r.writePeerStatus(ctx, p, kc.Name, conflicts, setIDOf(sets, p.Name), resolved, resolveErrs, unresolved); err != nil {
+			return nil, nil, peerBehaviour{}, 0, err
 		}
 	}
 
@@ -76,7 +86,7 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 	} else {
 		meta.RemoveStatusCondition(&status.Conditions, conditionDeprecated)
 	}
-	return claims, sets, next, nil
+	return claims, sets, renderPeerBehaviour(accepted, fleets, creds), next, nil
 }
 
 // defaultResolver resolves Peers' DNS names when the reconciler has no Resolver.
@@ -89,8 +99,8 @@ func namesParent(p *sipv1alpha1.Peer, kc string) bool {
 // writePeerStatus brings the Peer's status up to date: its status.parents entry for the fleet (Accepted, or not for
 // the reason in conflicts, while the Peer names the fleet, and no entry once it doesn't), and, while it names the
 // fleet, its resolved names and Resolved condition. setID is its destinations' dispatcher set, if it has one: without
-// one it has no Available condition either.
-func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts map[string]string, setID *int32, resolved map[string][]netip.Addr, errs map[string]error) error {
+// one it has no Available condition either. unresolved says why a Peer's authSecretRef gives no credentials.
+func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts map[string]string, setID *int32, resolved map[string][]netip.Addr, errs map[string]error, unresolved map[string]string) error {
 	want := p.Status.DeepCopy()
 	i := slices.IndexFunc(want.Parents, func(s sipv1alpha1.PeerParentStatus) bool { return s.ParentRef.Name == kc })
 	switch {
@@ -114,6 +124,7 @@ func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv
 		if setID == nil {
 			meta.RemoveStatusCondition(&want.Parents[i].Conditions, sipv1alpha1.PeerAvailable)
 		}
+		setRefsResolved(&want.Parents[i], p, unresolved)
 		setResolved(want, p, resolved, errs)
 	}
 	if equalJSON(&p.Status, want) {
@@ -125,6 +136,21 @@ func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv
 	}
 	// A conflict means the Peer changed meanwhile: its update event brings the fleet back here.
 	return nil
+}
+
+// setRefsResolved sets the parent entry's ResolvedRefs condition for a Peer with an authSecretRef, and removes it
+// from one without.
+func setRefsResolved(parent *sipv1alpha1.PeerParentStatus, p *sipv1alpha1.Peer, unresolved map[string]string) {
+	if p.Spec.AuthSecretRef == nil {
+		meta.RemoveStatusCondition(&parent.Conditions, sipv1alpha1.PeerResolvedRefs)
+		return
+	}
+	cond := metav1.Condition{Type: sipv1alpha1.PeerResolvedRefs, Status: metav1.ConditionTrue, Reason: sipv1alpha1.PeerReasonResolvedRefs,
+		Message: "Secret " + p.Spec.AuthSecretRef.Name + " holds the credentials", ObservedGeneration: p.Generation}
+	if why, ok := unresolved[p.Name]; ok {
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, sipv1alpha1.PeerReasonRefNotResolved, why+": the peer's challenges are passed back"
+	}
+	meta.SetStatusCondition(&parent.Conditions, cond)
 }
 
 // setResolved writes the addresses of the Peer's DNS names, and whether each resolved, into status.

@@ -64,6 +64,22 @@ func TestRawChecks(t *testing.T) {
 	}
 }
 
+func TestKamailioReply(t *testing.T) {
+	e := scenario.RawExpect{KamailioReply: true}
+	for to, ok := range map[string]bool{
+		"<sip:a@e>;tag=8aeef062808d82151383d71e9821ca17.cac5c4d3": true,  // sl
+		"<sip:a@e>;tag=8aeef062808d82151383d71e9821ca17-1a2b;x=y": true,  // tm
+		"<sip:a@e>;tag=NX7SZ6vD4e9Dp":                             false, // FreeSWITCH's
+		"<sip:a@e>;tag=8aeef062808d82151383d71e9821ca17":          false,
+		"<sip:a@e>": false,
+	} {
+		final := msg(t, "SIP/2.0 405 Method Not Allowed\nServer: edge\nTo: "+to)
+		if out := rawChecks(e, nil, nil, []rawsip.Message{final}, &final, false); (len(out) == 0) != ok {
+			t.Errorf("To %s: %v, want Kamailio's: %v", to, out, ok)
+		}
+	}
+}
+
 func TestURIOf(t *testing.T) {
 	for in, want := range map[string]string{
 		`"FS" <sip:mod_sofia@10.0.0.1:5060;transport=udp>;expires=60`: "sip:mod_sofia@10.0.0.1:5060;transport=udp",

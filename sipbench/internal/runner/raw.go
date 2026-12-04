@@ -237,6 +237,9 @@ func uriOf(v string) string {
 	return u
 }
 
+// kamailioToTag matches a To whose tag Kamailio made (sl and tm: an MD5 in hex, then a hex suffix).
+var kamailioToTag = regexp.MustCompile(`;\s*tag=[0-9a-f]{32}[.-][0-9a-f]+\s*(;|$)`)
+
 func rawChecks(e scenario.RawExpect, req *rawsip.Message, reqErr error, got []rawsip.Message, final *rawsip.Message, closed bool) []string {
 	var out []string
 	if e.NoResponse {
@@ -273,6 +276,11 @@ func rawChecks(e scenario.RawExpect, req *rawsip.Message, reqErr error, got []ra
 			case want != "" && !strings.Contains(strings.ToLower(strings.Join(vs, ", ")), strings.ToLower(want)):
 				out = append(out, fmt.Sprintf("final response %s = %q, want it to contain %q", name, strings.Join(vs, ", "), want))
 			}
+		}
+	}
+	if e.KamailioReply && final != nil {
+		if to, _ := final.First("To"); !kamailioToTag.MatchString(to) {
+			out = append(out, fmt.Sprintf("final response's To %q has no tag of the form Kamailio gives its own replies: not Kamailio's", to))
 		}
 	}
 	if len(e.Copied) > 0 && len(got) > 0 {

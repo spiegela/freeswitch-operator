@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spiegela/freeswitch-operator/sipbench/internal/fleet"
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/scenario"
 )
 
@@ -90,6 +91,16 @@ func (r *Runner) applyPeers(ctx context.Context, names []scenario.Name, peers []
 				}
 				a := netip.MustParseAddr(self[0])
 				s = netip.PrefixFrom(a, a.BitLen()).String()
+			case s == scenario.PeerEndpointMock:
+				addr, _, err := mockAddr(r.cfg.MockSIP)
+				if err != nil {
+					return set, "", err
+				}
+				a, err := netip.ParseAddr(addr)
+				if err != nil {
+					return set, "", fmt.Errorf("the mock backend's address %q: %w", addr, err)
+				}
+				s = netip.PrefixFrom(a, a.BitLen()).String()
 			case fqdns[s] != "":
 				for _, a := range set.names[s] {
 					present = append(present, p.Name+" "+a+"/32")
@@ -114,7 +125,11 @@ func (r *Runner) applyPeers(ctx context.Context, names []scenario.Name, peers []
 		if dests != nil {
 			destinations = dests
 		}
-		if err := f.ApplyPeer(ctx, p.Name, sources, match, destinations); err != nil {
+		behaviour, err := applyPeerAuth(ctx, f, p)
+		if err != nil {
+			return set, "", err
+		}
+		if err := f.ApplyPeer(ctx, p.Name, sources, match, destinations, behaviour); err != nil {
 			return set, "", fmt.Errorf("creating Peer %s: %w", p.Name, err)
 		}
 	}
@@ -127,6 +142,35 @@ func (r *Runner) applyPeers(ctx context.Context, names []scenario.Name, peers []
 	}
 	return set, fmt.Sprintf("Peers %v loaded by every Kamailio in %s, with no restart or roll (runner seen as %s)", present, took.Round(time.Second), orNone([]string{set.self})), nil
 }
+
+// applyPeerAuth creates the Secret with a Peer's credentials, if it has any, and returns the Peer's further spec
+// fields: numbers, hosts, refer and authSecretRef.
+func applyPeerAuth(ctx context.Context, f fleet.Fleet, p scenario.Peer) (map[string]any, error) {
+	spec := map[string]any{}
+	if p.Numbers != nil {
+		spec["numbers"] = p.Numbers
+	}
+	if p.Hosts != nil {
+		spec["hosts"] = p.Hosts
+	}
+	if p.Refer != "" {
+		spec["refer"] = p.Refer
+	}
+	if a := p.Auth; a != nil {
+		data := map[string]string{"username": a.Username, "password": a.Password}
+		if a.Realm != "" {
+			data["realm"] = a.Realm
+		}
+		if err := f.ApplySecret(ctx, peerAuthSecret(p.Name), data); err != nil {
+			return nil, fmt.Errorf("creating Peer %s's credentials: %w", p.Name, err)
+		}
+		spec["authSecretRef"] = map[string]any{"name": peerAuthSecret(p.Name)}
+	}
+	return spec, nil
+}
+
+// peerAuthSecret names the Secret with a Peer's credentials.
+func peerAuthSecret(peer string) string { return peer + "-auth" }
 
 // addresses replaces "runner" among addrs with the runner's address as the edge sees it.
 func (ps *peerSet) addresses(ctx context.Context, addrs []string) ([]string, error) {
@@ -200,6 +244,11 @@ func (ps *peerSet) remove(ctx context.Context) (string, error) {
 		tags = append(tags, p.Name)
 		if err := f.DeletePeer(ctx, p.Name); err != nil {
 			return "", fmt.Errorf("deleting Peer %s: %w", p.Name, err)
+		}
+		if p.Auth != nil {
+			if err := f.DeleteSecret(ctx, peerAuthSecret(p.Name)); err != nil {
+				return "", fmt.Errorf("deleting Peer %s's credentials: %w", p.Name, err)
+			}
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(ps.names)) {

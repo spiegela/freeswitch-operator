@@ -44,6 +44,8 @@ jobs:
         run: make check-kamailio-routes
       - name: Check a Peer's destinations fail over in Kamailio, and the probes set their gauge
         run: make check-kamailio-peers
+      - name: Check a Peer's number formats, hosts, headers, challenges and REFER in Kamailio
+        run: make check-kamailio-behaviour
       - name: Check the alert rules and run their tests with promtool
         run: make check-alerts
       - name: Check the Grafana dashboards match their generator

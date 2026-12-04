@@ -80,20 +80,36 @@ type Scenario struct {
 type Peer struct {
 	// Name is the Peer's, and so its tag: the X-Edge-Peer value FreeSWITCH sees on its calls.
 	Name string `yaml:"name"`
-	// Sources are CIDRs, PeerSourceRunner for the runner's own address as the edge sees it, or a name from the
-	// scenario's names (the Peer gets its DNS name).
+	// Sources are CIDRs, PeerSourceRunner for the runner's own address as the edge sees it, PeerEndpointMock for the
+	// mock backend's (a peer the mock plays that sends requests too), or a name from the scenario's names (the Peer
+	// gets its DNS name).
 	Sources []string `yaml:"sources"`
 	// Match is the Peer's spec.match, which tells it apart from Peers sharing its sources.
 	Match *PeerMatch `yaml:"match,omitempty"`
 	// Destinations are the Peer's spec.destinations, in failover order: endpoints the runner serves. A call to
 	// "peer+<name>+<user>" goes there, through FreeSWITCH (the bench's dialplan) and back out through Kamailio.
 	Destinations []PeerDestination `yaml:"destinations,omitempty"`
+	// Numbers, Hosts and Refer are the Peer's spec.numbers, spec.hosts and spec.refer, as the API takes them.
+	Numbers map[string]any `yaml:"numbers,omitempty"`
+	Hosts   map[string]any `yaml:"hosts,omitempty"`
+	Refer   string         `yaml:"refer,omitempty"`
+	// Auth is what the edge answers the Peer's digest challenges with: the runner keeps it in a Secret,
+	// "<name>-auth", the Peer's spec.authSecretRef.
+	Auth *PeerAuth `yaml:"auth,omitempty"`
+}
+
+// PeerAuth is a Peer's digest credentials. Realm, when set, is the only realm they answer.
+type PeerAuth struct {
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	Realm    string `yaml:"realm,omitempty"`
 }
 
 // PeerDestination is one of a Peer's destinations: a SIP endpoint the runner serves for the scenario, which answers
 // OPTIONS with 200, and an INVITE with 200 and an SDP offer of silence, and records the calls that reach it.
 type PeerDestination struct {
-	// Endpoint names it: a lower-case letter, a to z, on port PeerEndpointPort plus its place in the alphabet.
+	// Endpoint names it: a lower-case letter, a to z, on port PeerEndpointPort plus its place in the alphabet; or
+	// PeerEndpointMock, the mock backend, which then plays the peer (its routes' require and challenge).
 	Endpoint string `yaml:"endpoint"`
 	// HealthCheck is the destination's healthCheck: false, and Kamailio must never probe it.
 	HealthCheck *bool `yaml:"healthCheck,omitempty"`
@@ -101,6 +117,9 @@ type PeerDestination struct {
 
 // PeerEndpointPort is where the runner serves peer endpoint a; b is on the next port, and so on.
 const PeerEndpointPort = 5091
+
+// PeerEndpointMock as a destination's endpoint is the mock backend's SIP address: the scenario must require mock.
+const PeerEndpointMock = "mock"
 
 // PeerAvailable is a Peer's Available condition message to wait for.
 type PeerAvailable struct {
@@ -145,6 +164,9 @@ type Name struct {
 	// Addresses are IPv4 addresses, or PeerSourceRunner for the runner's own.
 	Addresses []string `yaml:"addresses"`
 }
+
+// requestToTag finds a To header with a tag in a raw message.
+var requestToTag = regexp.MustCompile(`(?im)^(to|t)[ \t]*:.*;[ \t]*tag=`)
 
 // PeerSourceRunner in a Peer's sources is the runner's own address, as the edge sees it (the received parameter
 // Kamailio puts on the Via of its answer to an OPTIONS).
@@ -392,7 +414,9 @@ type EndExpect struct {
 	// Headers that must have arrived. An empty value means present with any value.
 	Headers map[string]string `yaml:"headers,omitempty"`
 	// NoHeaders must not have arrived: an X-Edge-* header a peer forged, which the edge removes.
-	NoHeaders     []string  `yaml:"noHeaders,omitempty"`
+	NoHeaders []string `yaml:"noHeaders,omitempty"`
+	// From is the calling user this end must have seen in the From (a peer's number format).
+	From          string    `yaml:"from,omitempty"`
 	TonesHeard    []float64 `yaml:"tonesHeard,omitempty"`
 	TonesNotHeard []float64 `yaml:"tonesNotHeard,omitempty"`
 	// MaxAudioGapMs bounds how long any tone in tonesHeard may go missing at this end (see Expect).
@@ -499,6 +523,11 @@ type RawExpect struct {
 	Headers map[string]string `yaml:"headers,omitempty"`
 	// Copied names headers the first response must carry exactly as the request did (Via, From, To...).
 	Copied []string `yaml:"copied,omitempty"`
+	// KamailioReply: the final response is one Kamailio made itself, not one it relayed. Its To-tag has the form
+	// Kamailio's sl and tm modules give their own replies (32 hex digits, "." or "-", hex), where a node's is
+	// random. (Server can't tell: the edge sets Server: edge on every reply.) Not for a request that already has a
+	// To-tag, which the reply keeps.
+	KamailioReply bool `yaml:"kamailioReply,omitempty"`
 	// Backend checks what the mock recorded under {{bench}}: calls: 0 for a message that must go no further.
 	Backend *EndExpect `yaml:"backend,omitempty"`
 }
@@ -1185,8 +1214,11 @@ func (s *Scenario) validateRaw() error {
 		if e.Status == 0 && !e.NoResponse && !e.Closed {
 			return fmt.Errorf("raw %q: expect needs status, noResponse or closed", x.ID)
 		}
-		if e.NoResponse && (e.Status != 0 || len(e.Provisional) > 0 || len(e.Headers) > 0 || len(e.Copied) > 0) {
+		if e.NoResponse && (e.Status != 0 || len(e.Provisional) > 0 || len(e.Headers) > 0 || len(e.Copied) > 0 || e.KamailioReply) {
 			return fmt.Errorf("raw %q: noResponse can't be combined with expectations about a response", x.ID)
+		}
+		if e.KamailioReply && requestToTag.MatchString(x.Message) {
+			return fmt.Errorf("raw %q: kamailioReply needs a request with no To-tag (the reply keeps the request's)", x.ID)
 		}
 		if e.Closed && x.Transport != "tcp" {
 			return fmt.Errorf("raw %q: closed is for tcp", x.ID)
@@ -1346,12 +1378,18 @@ func (s *Scenario) validatePeers() error {
 			return fmt.Errorf("peer %q: sources are required", p.Name)
 		}
 		for _, src := range p.Sources {
-			if _, err := netip.ParsePrefix(src); err != nil && src != PeerSourceRunner && !dns[src] {
-				return fmt.Errorf("peer %q: source %q is neither a CIDR, %q nor one of names", p.Name, src, PeerSourceRunner)
+			if src == PeerEndpointMock && !slices.Contains(s.Requires, "mock") {
+				return fmt.Errorf("peer %q: source %s needs requires: [mock]", p.Name, PeerEndpointMock)
+			}
+			if _, err := netip.ParsePrefix(src); err != nil && src != PeerSourceRunner && src != PeerEndpointMock && !dns[src] {
+				return fmt.Errorf("peer %q: source %q is neither a CIDR, %q, %q nor one of names", p.Name, src, PeerSourceRunner, PeerEndpointMock)
 			}
 		}
 		if m := p.Match; m != nil && (m.Header != nil) == (len(m.CalledNumbers) > 0) {
 			return fmt.Errorf("peer %q: match needs exactly one of header and calledNumbers", p.Name)
+		}
+		if a := p.Auth; a != nil && (a.Username == "" || a.Password == "") {
+			return fmt.Errorf("peer %q: auth needs a username and a password", p.Name)
 		}
 	}
 	return s.validateDestinations(names)
@@ -1363,6 +1401,12 @@ func (s *Scenario) validateDestinations(peers map[string]bool) error {
 	endpoints := map[string]bool{}
 	for _, p := range s.Peers {
 		for _, d := range p.Destinations {
+			if d.Endpoint == PeerEndpointMock {
+				if !slices.Contains(s.Requires, "mock") {
+					return fmt.Errorf("peer %q: endpoint %s needs requires: [mock]", p.Name, PeerEndpointMock)
+				}
+				continue
+			}
 			if len(d.Endpoint) != 1 || d.Endpoint[0] < 'a' || d.Endpoint[0] > 'z' || endpoints[d.Endpoint] {
 				return fmt.Errorf("peer %q: endpoint %q is not a letter a to z that no other destination has", p.Name, d.Endpoint)
 			}

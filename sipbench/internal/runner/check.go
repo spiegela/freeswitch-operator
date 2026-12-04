@@ -131,6 +131,9 @@ func end(name string, calls []uas.Call, e scenario.EndExpect) []string {
 			out = append(out, fmt.Sprintf("%s received header %s (%q), which must not reach it", name, k, got))
 		}
 	}
+	if e.From != "" && c.From != e.From {
+		out = append(out, fmt.Sprintf("%s saw the call from %q, want %q", name, c.From, e.From))
+	}
 	out = append(out, tones(name, c.TonesHeard, e.TonesHeard, e.TonesNotHeard)...)
 	out = append(out, gaps(name, c.AudioGapsMs, e.TonesHeard, e.MaxAudioGapMs)...)
 	if e.Digits != nil && c.Digits != *e.Digits {

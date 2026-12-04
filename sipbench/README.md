@@ -291,6 +291,9 @@ raw:
       withinMs: 200              # the first response, from sending
       headers: {Unsupported: x}  # on the final response; the value must contain this ("" = present)
       copied: [Via, From, To]    # the first response carries these as sent (Via may gain received/rport)
+      kamailioReply: true        # Kamailio made the final response itself: its To-tag has the form Kamailio's own
+                                 # replies get (an MD5 in hex, then a suffix). Server can't tell: the edge sets
+                                 # Server: edge on every reply. Not for a request with a To-tag.
       backend: {calls: 0}        # what the mock recorded under {{bench}}
 ```
 

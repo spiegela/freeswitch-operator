@@ -5,7 +5,7 @@ sketch in [the edge's user API](edge-api.md#siproute) and follows the pattern th
 typed resources rendered into Kamailio as `db_text` tables, reloaded over JSON-RPC by the table loop, with no route
 block written per route and no FreeSWITCH XML. Built (#31): the resource, its status and admission, the `route` and
 `dialplan` tables, `kubectl sip route`, and the sipbench scenarios, with `FreeswitchCluster` backends. `Peer` backends
-wait for #51 (a Peer's destinations, #49, are built), and per-route credentials for #48 (see [what later stories need](#what-later-stories-need-from-this)).
+wait for #51 (a Peer's destinations, #49, are built), and per-route credentials with them (moved from #48; see [what later stories need](#what-later-stories-need-from-this)).
 The [review's decisions](#decided-in-review) are recorded at the end.
 
 ## Decisions
@@ -66,7 +66,7 @@ status:
 
 - **`number` and `user`** match the Request-URI user; a match has exactly one. `number.prefix` is digits with an
   optional leading `+`; `user.exact` is a number or a name. Both see the number after the source Peer's `numbers`
-  format (#48) has made it E.164; until #48 lands they see it as the peer sent it.
+  format (#48) has made it E.164.
 - **`fromPeer`** names a Peer (or a `spec.trustedPeers` entry, by the same tag) attached to the same parent. It is
   the tag Kamailio has already set by the time routes run, shared sources included.
 - **`RewriteNumber`** rewrites the Request-URI user once the rule is chosen; matching uses the number before it.
@@ -197,7 +197,7 @@ kubectl sip route edge --number +15550101234 --from carrier-a
 - **#51 outbound:** a `fromBackend: true` match (calls from our FreeSWITCH nodes), rendered as `out::` keys; the
   same lookup on the node-to-peer path; default deny when nothing matches; `SetCallerID`; `suspended`. #31 leaves
   room (the direction prefix on every key) and builds none of it.
-- **#48 per-route credentials:** `authSecretRef` on a Peer `backendRef` renders into the `cred` htable (from the
+- **#51 per-route credentials (moved from #48, which built a Peer's own):** `authSecretRef` on a Peer `backendRef` renders into the `cred` htable (from the
   Secret) under the rule ID, read before the Peer's own credentials when answering a 401 or 407. The rule ID rides
   in `X-Edge-Route`, which FreeSWITCH's fixed extension copies to its outbound leg, so the edge knows it there.
 - **#52 transfers:** nothing new. A transfer FreeSWITCH places is an outbound call, routed by #51's rules; Refer-To

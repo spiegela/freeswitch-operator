@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -118,12 +119,16 @@ func peerDispatcherList(sets []peerSet) (string, map[int32][]string) {
 	return b.String(), uris
 }
 
-// peerTable renders the peer htable: each Peer's set (set::<peer>) and each destination's Peer (dst::<uri>).
+// peerTable renders the peer htable: each Peer's set (set::<peer>) and each destination's Peer (dst::<uri>), with
+// the Peers' and fleets' behaviour keys (renderPeerBehaviour).
 //
 // shortcut: a URI two Peers share names the older one, for the gauge's peer label; key dst:: by set if the
 // dispatcher's event routes ever see one.
-func peerTable(sets []peerSet) (content string, want []string) {
-	entries := map[string]string{}
+func peerTable(sets []peerSet, behaviour map[string]string) (content string, want []string) {
+	entries := maps.Clone(behaviour)
+	if entries == nil {
+		entries = map[string]string{}
+	}
 	for _, s := range sets {
 		entries["set::"+s.peer.Name] = strconv.Itoa(int(s.setID))
 		for _, d := range s.peer.Spec.Destinations {
