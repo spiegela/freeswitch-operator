@@ -15,6 +15,10 @@ Kamailio's own statistics (`kamailio_tm_*`, `kamailio_sl_*`, `kamailio_core_*`, 
   `spec.match` rules), `route` (a [SIPRoute](routes.md) rule's `Reject`, or `503` for a rule with no backend that
   resolves).
 - `kamailio_node_silent_timeouts_total`: a node didn't answer within 5 s.
+- `kamailio_peer_destination_up{peer,uri}`: a [Peer's destination](peers.md#a-peers-destinations) is up (1) or
+  down (0) by its probes. A series appears at a destination's first change (none while all is well since the pod
+  started) and stays after the destination is removed, until the pod restarts: compare with the operator's
+  `_peer_destination`, not with absent series.
 - `kamailio_silent_drops_total{cause}`: every node tried stayed silent and the caller got `408`.
   - `cause="request"`: a node answered something else meanwhile, so the nodes are up and discarded this request.
     It's a malformed request we don't refuse yet, or an attack.
@@ -65,6 +69,8 @@ names a fleet by `kind`, `namespace` and `name`:
 - Dispatcher: `_dispatcher_destinations{set}`, `_dispatcher_list_updates_total`, `_dispatcher_reloads_total{result}`,
   `_dispatcher_set_inactive_total{result}`, `_dispatcher_pending_reload` (a changed list not every Kamailio is
   confirmed to hold).
+- Peers: `_peer_destination{peer,uri}`, 1 for each probed or unprobed destination of a Peer the fleet accepted: what
+  `kamailio_peer_destination_up` should cover.
 - Address pools, named by `pool`: `freeswitch_operator_address_pool_addresses{state}`,
   `_address_pool_nodes_waiting`, `_address_pool_addresses_awaiting_agent` (bound addresses whose node's address agent
   hasn't reported the bind address), `_address_pool_provider_calls_total{call,result}`,
@@ -76,7 +82,7 @@ The rules live in [`config/alerts/edge-alerts.yaml`](../config/alerts/edge-alert
 format, for Prometheus, Grafana Mimir or Amazon Managed Service for Prometheus. `make check-alerts` checks them and
 runs their unit tests with promtool.
 
-- **Critical:** silent drops with the whole fleet silent; FreeSWITCH not answering; a fleet with no member taking
+- **Critical:** silent drops with the whole fleet silent; every destination of a Peer down on a Kamailio pod; FreeSWITCH not answering; a fleet with no member taking
   calls; a member Failed but held back (mode `Detect`, or never ready); a failover whose replacement isn't ready in
   5 minutes.
 - **Warning:**

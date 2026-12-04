@@ -4,7 +4,8 @@
 # Kamailio pods one at a time. Kamailio holds the edge's fixed signaling addresses and spreads new calls over the
 # FreeSWITCH fleets in spec.dispatch with the dispatcher module. Its data is not part of this file: the dispatcher
 # list, the permissions address table (each peer's sources, with its tag), the peermatch htable (the rules that
-# tell apart Peers sharing a source), and the route htable and dialplan table (the SIPRoutes) are db_text tables the
+# tell apart Peers sharing a source), the peer htable (each Peer's dispatcher set and destinations), and the route
+# htable and dialplan table (the SIPRoutes) are db_text tables the
 # operator keeps in a mounted directory and has Kamailio reload live, over JSON-RPC. Every module that reads them
 # loads whether or not a peer or a route exists, so adding the first Peer or SIPRoute changes data, never this file.
 #
@@ -20,7 +21,8 @@
 #   BIND_NAME      with BIND_ADDR, the address's route name (<address, dashed>.<name>-kamailio-route...), quoted:
 #                  advertised on PRIVATE_ADDR in place of the address, and one of Kamailio's own names
 #
-# Dispatcher sets, in priority order:{{range .Sets}} {{.}}{{else}} none{{end}}
+# FreeSWITCH dispatcher sets, in priority order:{{range .Sets}} {{.}}{{else}} none{{end}} (Peers' sets, from 100 up,
+# are data)
 {{- if .Capture}}
 # SIP capture: HEPv3 to {{.Capture.Address}}, capture ID {{.CaptureID}}
 {{- end}}
@@ -60,7 +62,7 @@ alias=PRIVATE_NAME:SIP_PORT
 #!ifdef BIND_ADDR
 # Peers on the pool's address, FreeSWITCH on the pod's own. Listening on both (not 0.0.0.0) makes replies leave
 # from the address the request came to, and the cloud translates only the pool's.
-listen=udp:BIND_ADDR:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT
+listen=udp:BIND_ADDR:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT name "public"
 listen=tcp:BIND_ADDR:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT
 #!ifdef BIND_NAME
 # FreeSWITCH reaches us by the bind address's name, which follows the address: to this pod's replacement wherever
@@ -74,7 +76,7 @@ listen=udp:PRIVATE_ADDR:SIP_PORT name "private"
 listen=tcp:PRIVATE_ADDR:SIP_PORT
 #!endif
 #!else
-listen=udp:0.0.0.0:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT
+listen=udp:0.0.0.0:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT name "public"
 listen=tcp:0.0.0.0:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT
 #!endif
 # JSON-RPC for the operator, on the pod's own address only; every request needs the bearer token.
@@ -110,9 +112,11 @@ loadmodule "siptrace.so"
 # Set to 1 over JSON-RPC by the pod's drain: new calls from peers then get 503 and go to another Kamailio.
 modparam("pv", "shvset", "draining=i:0")
 
-# The list is a ConfigMap mounted as a directory (never with subPath, which does not update). Every destination
+# The list is a ConfigMap mounted as a directory (never with subPath, which does not update). Every FreeSWITCH node
 # carries flag 8 (probing), and ds_probing_mode 3 keeps probing them without taking any out of rotation until it
-# fails: a node that stops answering goes inactive on its own, ahead of the operator's next list.
+# fails: a node that stops answering goes inactive on its own, ahead of the operator's next list. A Peer's
+# destinations are its own set, from 100 up, each with flag 8 unless it asked for no health checks, and probed from
+# the "public" listener (sockname=public in the list), the address the peer allow-lists.
 modparam("dispatcher", "list_file", DISPATCHER_LIST)
 modparam("dispatcher", "flags", 2)
 modparam("dispatcher", "ds_ping_interval", 10)
@@ -127,9 +131,9 @@ modparam("dispatcher", "ds_ping_reply_codes", "class=2;code=403;code=404;code=40
 modparam("dispatcher", "ds_default_sockname", "private")
 #!endif
 modparam("dispatcher", "xavp_dst", "_dsdst_")
-# "Is this one of our nodes" is ds_is_from_list("-1", "3"): any set, matched on the address alone (mode 3: port
-# and protocol ignored). Without arguments it also matches the port, and a node's request over TCP comes from an
-# ephemeral port, not the one the list names.
+# "Is this one of our nodes" is route(FROM_NODE): ds_is_from_list on each FreeSWITCH set, matched on the address
+# alone (mode 3: port and protocol ignored). Without arguments it also matches the port, and a node's request over
+# TCP comes from an ephemeral port, not the one the list names.
 
 # Without db_mode 1, db_text reads each table once, at start, and a module's reload reads that cached copy: with it,
 # a reload re-reads a file whose modification time has changed (the kubelet replaces the files in place).
@@ -149,6 +153,9 @@ modparam("htable", "htable", "admitted=>size=8;autoexpire=900;")
 # The rules that tell apart Peers sharing a source, keyed by the source's tag in the address table (route[SHARED_PEER]).
 modparam("htable", "db_url", TABLES_URL)
 modparam("htable", "htable", "peermatch=>size=8;dbtable=peermatch;")
+# Each Peer's dispatcher set (set::<peer>) and the Peer each destination is (dst::<uri>): the dispatcher's event
+# routes know only a destination's URI.
+modparam("htable", "htable", "peer=>size=8;dbtable=peer;")
 # The SIPRoutes: each match's key to its rule, and each rule's settings (route[SIPROUTE], route[ROUTED]).
 modparam("htable", "htable", "route=>size=10;dbtable=route;")
 # A RewriteNumber filter's regex and replacement, one dialplan ID per rule, named by the rule's route htable entry.
@@ -182,6 +189,10 @@ modparam("xhttp_prom", "xhttp_prom_timeout", 0)
 modparam("xhttp_prom", "prom_counter", "name=rejected_requests_total; label=reason")
 modparam("xhttp_prom", "prom_counter", "name=node_silent_timeouts_total;")
 modparam("xhttp_prom", "prom_counter", "name=silent_drops_total; label=cause")
+#   kamailio_peer_destination_up{peer,uri}    1 or 0 as a Peer's destination answers the dispatcher's probes or
+#                                             stops: set at its first change, so a destination that has never
+#                                             changed (or is never probed) has no series
+modparam("xhttp_prom", "prom_gauge", "name=peer_destination_up; label=peer:uri")
 # When a node last answered anything relayed to it (any reply, 100 Trying included), in seconds since the epoch.
 modparam("pv", "shvset", "node_answered=i:0")
 
@@ -207,7 +218,7 @@ request_route {
 	# too, so a forged Route set can't make Kamailio relay for a stranger. Our own nodes are the dispatcher list's,
 	# and those the operator has admitted ahead of it (a node a pod has just moved to, with calls). A peer's request
 	# loses any X-Edge-* header it carries: those are the edge's to set, and FreeSWITCH acts on them.
-	if (!ds_is_from_list("-1", "3") && $sht(admitted=>$si) == $null) {
+	if (!route(FROM_NODE) && $sht(admitted=>$si) == $null) {
 		if (!allow_source_address("1")) {
 			prom_counter_inc("rejected_requests_total", "1", "untrusted_source");
 			xlog("L_INFO", "dropped $rm from untrusted $si:$sp\n");
@@ -280,7 +291,7 @@ request_route {
 	# Matched on the missing user rather than on our address, which a peer may write as a name or an address
 	# Kamailio doesn't know as its own. While draining, or while no node is active, the answer is 503, so peers
 	# route elsewhere.
-	if (is_method("OPTIONS") && $rU == $null && !ds_is_from_list("-1", "3")) {
+	if (is_method("OPTIONS") && $rU == $null && !route(FROM_NODE)) {
 		if ($shv(draining) == 1 || !route(ANY_ACTIVE)) {
 			sl_send_reply("503", "No FreeSWITCH Available");
 			exit;
@@ -293,11 +304,13 @@ request_route {
 	remove_hf("Route");
 	record_route();
 
-	# From a FreeSWITCH node toward a peer: relay to the request URI, from our fixed address. A draining Kamailio
-	# still relays these: they belong to calls already up (a transfer, say).
-	if (ds_is_from_list("-1", "3")) {
+	# From a FreeSWITCH node toward a peer: relay to the request URI, or to a Peer's destinations when its host is
+	# the Peer's name, from our fixed address. A draining Kamailio still relays these: they belong to calls already
+	# up (a transfer, say).
+	if (route(FROM_NODE)) {
 		t_set_fr(FR_INV_TIMER, RELAY_FR_TIMER);
 		route(TO_PEERS);
+		route(PEER_SET);
 		route(RELAY);
 	}
 
@@ -454,6 +467,17 @@ route[SHARED_PEER] {
 	return -1;
 }
 
+# Whether a request comes from one of our FreeSWITCH nodes: a FreeSWITCH set's destination. Not any set's: a Peer's
+# destinations are sets too, and a request from a peer is the peer's, whatever its address.
+route[FROM_NODE] {
+{{- range .Sets}}
+	if (ds_is_from_list("{{.}}", "3")) {
+		return 1;
+	}
+{{- end}}
+	return -1;
+}
+
 route[ANY_ACTIVE] {
 {{- range .Sets}}
 	if (ds_is_active("{{.}}")) {
@@ -500,6 +524,23 @@ route[TO_PEERS] {
 	return;
 }
 
+# A request from a node to a Peer by name (its Request-URI host): to the Peer's first active destination, in its
+# order, with the destination as the Request-URI's host. A 503 or no answer within DS_FR_TIMER goes on to the next
+# (failure_route[PEER_FAILOVER]); the probes take a destination that has stopped answering out of rotation.
+route[PEER_SET] {
+	if ($sht(peer=>set::$rd) == $null) {
+		return;
+	}
+	$var(set) = $(sht(peer=>set::$rd){s.int});
+	if (!ds_select_domain("$var(set)", "8")) {
+		xlog("L_WARN", "no destination of Peer $rd is up for $rm from $si:$sp (Call-ID $ci)\n");
+		sl_send_reply("503", "No Peer Destination Available");
+		exit;
+	}
+	t_set_fr(FR_INV_TIMER, DS_FR_TIMER);
+	t_on_failure("PEER_FAILOVER");
+}
+
 route[RELAY] {
 	if (!t_relay()) {
 		sl_reply_error();
@@ -536,6 +577,34 @@ failure_route[DS_FAILOVER] {
 		if (t_branch_timeout() && !t_branch_replied()) {
 			route(SILENT_DROP);
 		}
+	}
+}
+
+failure_route[PEER_FAILOVER] {
+	if (t_is_canceled()) {
+		exit;
+	}
+	if (t_check_status("503") || (t_branch_timeout() && !t_branch_replied())) {
+		if (ds_next_domain()) {
+			t_on_failure("PEER_FAILOVER");
+			route(RELAY);
+		}
+	}
+}
+
+# A Peer's destination stopped answering the probes (dst-down) or answered again (dst-up). Only the URI is known
+# here: the peer htable names its Peer. FreeSWITCH nodes go up and down too, with no entry there.
+event_route[dispatcher:dst-down] {
+	if ($sht(peer=>dst::$ru) != $null) {
+		xlog("L_WARN", "Peer $sht(peer=>dst::$ru) destination $ru is down\n");
+		prom_gauge_set("peer_destination_up", "0", "$sht(peer=>dst::$ru)", "$ru");
+	}
+}
+
+event_route[dispatcher:dst-up] {
+	if ($sht(peer=>dst::$ru) != $null) {
+		xlog("L_NOTICE", "Peer $sht(peer=>dst::$ru) destination $ru is up\n");
+		prom_gauge_set("peer_destination_up", "1", "$sht(peer=>dst::$ru)", "$ru");
 	}
 }
 

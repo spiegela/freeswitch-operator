@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	sipv1alpha1 "github.com/spiegela/freeswitch-operator/api/v1alpha1"
@@ -413,5 +414,93 @@ var _ = Describe("KamailioCluster peers", func() {
 			err := k8sClient.Create(ctx, p)
 			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%s: %v", p.Name, err)
 		}
+	})
+
+	It("gives a Peer's destinations a dispatcher set from 100 up, live, and reports what the probes see", func() {
+		ns := newNamespace(ctx)
+		Expect(k8sClient.Create(ctx, newProxy(ns, nil))).To(Succeed())
+		notifier := &fakeNotifier{}
+		now := time.Now()
+		r := &KamailioClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Now: func() time.Time { return now },
+			NewNotifier: func(string, string) DispatcherNotifier { return notifier }}
+		pod := kamailioPod(ns, "proxy-kamailio-0", "10.0.9.1", "r1")
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.PodIP = "10.0.9.1"
+		setKamailioPodReady(ctx, pod)
+		reconcile1(r, ns)
+		before := template(ns)
+		parent := func(name string) sipv1alpha1.PeerParentStatus {
+			var p sipv1alpha1.Peer
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &p)).To(Succeed())
+			Expect(p.Status.Parents).To(HaveLen(1))
+			return p.Status.Parents[0]
+		}
+
+		a := newPeer(ns, "carrier-a", "203.0.113.0/28")
+		a.Spec.Destinations = []sipv1alpha1.PeerDestination{{URI: "sip:sip1.carrier-a.example"}, {URI: "sip:198.51.100.2:5080;transport=tcp", HealthCheck: ptr.To(false)}}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		Expect(k8sClient.Create(ctx, newPeer(ns, "no-destinations", "192.0.2.0/28"))).To(Succeed())
+		reconcile1(r, ns)
+		Expect(parent("carrier-a").SetID).To(Equal(ptr.To(int32(100))))
+		Expect(parent("no-destinations").SetID).To(BeNil())
+		data := tables(ns)
+		Expect(data[dispatcherListKey]).To(HaveSuffix("# set 100: Peer carrier-a\n" +
+			"100 sip:sip1.carrier-a.example 8 2 duid=carrier-a-0;sockname=public\n" +
+			"100 sip:198.51.100.2:5080;transport=tcp 0 1 duid=carrier-a-1;sockname=public\n"))
+		Expect(data[peerTableKey]).To(ContainSubstring(":set\\:\\:carrier-a:0:0:100:0\n"))
+		Expect(data[versionTableKey]).To(ContainSubstring(":peer:2\n"))
+		Expect(template(ns)).To(Equal(before), "destinations are data: no roll")
+
+		By("the peer htable reloads before the dispatcher list, so the gauge always finds the destination's Peer")
+		now = now.Add(2 * time.Minute)
+		reconcile1(r, ns)
+		Expect(notifier.peers).To(ConsistOf("dst::sip:sip1.carrier-a.example=carrier-a", "dst::sip:198.51.100.2:5080;transport=tcp=carrier-a", "set::carrier-a=100"))
+		Expect(notifier.loaded).To(HaveKeyWithValue(int32(100), []string{"sip:sip1.carrier-a.example", "sip:198.51.100.2:5080;transport=tcp"}))
+		Expect(notifier.admitted).NotTo(ContainElement("198.51.100.2"), "a Peer's destination isn't a node: not admitted past the source check")
+
+		By("Available follows the dispatcher's view: the unprobed destination counts as up")
+		available := func() *metav1.Condition {
+			return meta.FindStatusCondition(parent("carrier-a").Conditions, sipv1alpha1.PeerAvailable)
+		}
+		Expect(available()).To(BeNil(), "no pod holds the set yet")
+		notifier.mu.Lock()
+		notifier.targets = map[int32][]dispatcherTarget{100: {{URI: "sip:sip1.carrier-a.example", Flags: "AP"}, {URI: "sip:198.51.100.2:5080;transport=tcp", Flags: "AX"}}}
+		notifier.mu.Unlock()
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "proxy"}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeNumerically("<=", peerAvailableEvery), "looks again while the fleet has Peer destinations")
+		Expect(available().Status).To(Equal(metav1.ConditionTrue))
+		Expect(available().Message).To(Equal("2/2 destinations up"))
+		notifier.mu.Lock()
+		notifier.targets[100][0].Flags = "IP"
+		notifier.mu.Unlock()
+		reconcile1(r, ns)
+		Expect(available().Message).To(Equal("1/2 destinations up"))
+		var p sipv1alpha1.Peer
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "carrier-a"}, &p)).To(Succeed())
+		rv := p.ResourceVersion
+		reconcile1(r, ns)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "carrier-a"}, &p)).To(Succeed())
+		Expect(p.ResourceVersion).To(Equal(rv), "no write while the count stands")
+
+		By("a second Peer takes the next set, and keeps it when the first goes")
+		b := newPeer(ns, "carrier-b", "198.51.100.0/28")
+		b.Spec.Destinations = []sipv1alpha1.PeerDestination{{URI: "sip:carrier-b.example"}}
+		Expect(k8sClient.Create(ctx, b)).To(Succeed())
+		reconcile1(r, ns)
+		Expect(parent("carrier-b").SetID).To(Equal(ptr.To(int32(101))))
+		Expect(k8sClient.Delete(ctx, newPeer(ns, "carrier-a"))).To(Succeed())
+		reconcile1(r, ns)
+		Expect(parent("carrier-b").SetID).To(Equal(ptr.To(int32(101))))
+		Expect(tables(ns)[dispatcherListKey]).NotTo(ContainSubstring("carrier-a"))
+
+		By("removing its destinations takes the set and the Available condition away")
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "carrier-b"}, b)).To(Succeed())
+		b.Spec.Destinations = nil
+		Expect(k8sClient.Update(ctx, b)).To(Succeed())
+		reconcile1(r, ns)
+		Expect(parent("carrier-b").SetID).To(BeNil())
+		Expect(meta.FindStatusCondition(parent("carrier-b").Conditions, sipv1alpha1.PeerAvailable)).To(BeNil())
+		Expect(template(ns)).To(Equal(before))
 	})
 })

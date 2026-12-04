@@ -215,14 +215,18 @@ type Fleet interface {
 	// ProxyHolding returns the Kamailio pod in the fleet's namespace whose external address is addr (a ready one,
 	// if two claim it), and whether there is one.
 	ProxyHolding(ctx context.Context, addr string) (ProxyPod, bool, error)
-	// ApplyPeer creates a Peer naming every KamailioCluster that dispatches to the fleet, or replaces its spec. match,
-	// when not nil, is its spec.match (anything that marshals to it as JSON).
-	ApplyPeer(ctx context.Context, name string, sources []string, match any) error
+	// ApplyPeer creates a Peer naming every KamailioCluster that dispatches to the fleet, or replaces its spec. match
+	// and destinations, when not nil, are its spec.match and spec.destinations (anything that marshals to them as
+	// JSON).
+	ApplyPeer(ctx context.Context, name string, sources []string, match, destinations any) error
+	// PeerAvailable is the message of a Peer's Available condition on each KamailioCluster it names, by cluster ("" for
+	// none yet).
+	PeerAvailable(ctx context.Context, name string) (map[string]string, error)
 	// DeletePeer deletes a Peer; one already gone is no error.
 	DeletePeer(ctx context.Context, name string) error
 	// PeersLoaded reports whether every KamailioCluster that dispatches to the fleet has written, and every ready
-	// Kamailio pod loaded, permissions and peermatch tables naming each of present and none of absent, and if not,
-	// what is still to come. Each is a tag (a Peer's name, in either table), or "<tag> <address>/<bits>": the Peer's
+	// Kamailio pod loaded, permissions, peermatch, peer and dispatcher tables naming each of present and none of
+	// absent, and if not, what is still to come. Each is a tag (a Peer's name, in either table), or "<tag> <address>/<bits>": the Peer's
 	// row for that source.
 	PeersLoaded(ctx context.Context, present, absent []string) (bool, string, error)
 	// ApplyRoute creates a SIPRoute naming every KamailioCluster that dispatches to the fleet, with these rules (as
@@ -460,21 +464,22 @@ var peerResource = sipGV.WithResource("peers")
 
 // peerSpec is the part of a Peer's spec the runner writes.
 type peerSpec struct {
-	ParentRefs []peerParentRef `json:"parentRefs"`
-	Sources    []string        `json:"sources"`
-	Match      any             `json:"match,omitempty"`
+	ParentRefs   []peerParentRef `json:"parentRefs"`
+	Sources      []string        `json:"sources"`
+	Match        any             `json:"match,omitempty"`
+	Destinations any             `json:"destinations,omitempty"`
 }
 
 type peerParentRef struct {
 	Name string `json:"name"`
 }
 
-func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string, match any) error {
+func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string, match, destinations any) error {
 	proxies, err := k.proxies(ctx)
 	if err != nil {
 		return err
 	}
-	ps := peerSpec{Sources: sources, Match: match}
+	ps := peerSpec{Sources: sources, Match: match, Destinations: destinations}
 	for _, p := range proxies {
 		ps.ParentRefs = append(ps.ParentRefs, peerParentRef{Name: p.Name})
 	}
@@ -502,6 +507,41 @@ func (k *kube) ApplyPeer(ctx context.Context, name string, sources []string, mat
 	cur.Object["spec"] = spec
 	_, err = res.Update(ctx, cur, metav1.UpdateOptions{})
 	return err
+}
+
+func (k *kube) PeerAvailable(ctx context.Context, name string) (map[string]string, error) {
+	u, err := k.dyn.Resource(peerResource).Namespace(k.ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(u.Object)
+	if err != nil {
+		return nil, err
+	}
+	var ps struct {
+		Status struct {
+			Parents []struct {
+				ParentRef  peerParentRef `json:"parentRef"`
+				Conditions []struct {
+					Type    string `json:"type"`
+					Message string `json:"message"`
+				} `json:"conditions"`
+			} `json:"parents"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(b, &ps); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, p := range ps.Status.Parents {
+		out[p.ParentRef.Name] = ""
+		for _, c := range p.Conditions {
+			if c.Type == "Available" {
+				out[p.ParentRef.Name] = c.Message
+			}
+		}
+	}
+	return out, nil
 }
 
 func (k *kube) DeletePeer(ctx context.Context, name string) error {
@@ -681,9 +721,9 @@ func (k *kube) RoutesLoaded(ctx context.Context, present, absent []string) (bool
 	return len(waiting) == 0, strings.Join(waiting, "; "), nil
 }
 
-// PeersLoaded reports, for each KamailioCluster that dispatches to the fleet, whether the permissions and peermatch
-// tables in its ConfigMap name every entry in present and none in absent, its status shows those tables (by hash),
-// and every ready pod has loaded them.
+// PeersLoaded reports, for each KamailioCluster that dispatches to the fleet, whether the permissions, peermatch, peer
+// and dispatcher tables in its ConfigMap name every entry in present and none in absent, its status shows those
+// tables (by hash), and every ready pod has loaded them.
 func (k *kube) PeersLoaded(ctx context.Context, present, absent []string) (bool, string, error) {
 	l, err := k.dyn.Resource(kcResource).Namespace(k.ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -707,7 +747,7 @@ func (k *kube) PeersLoaded(ctx context.Context, present, absent []string) (bool,
 			}
 		}
 		var written strings.Builder
-		for key, name := range map[string]string{"address": "permissions", "peermatch": "peermatch"} {
+		for key, name := range map[string]string{"address": "permissions", "peermatch": "peermatch", "peer": "peer", "dispatcher.list": "dispatcher"} {
 			content, err := k.ConfigMapKey(ctx, p.Name+"-kamailio-dispatcher", key)
 			if err != nil {
 				return false, "", err

@@ -13,7 +13,8 @@ into an immutable ConfigMap named by its hash. It routes:
 
 - **A new call from a peer** to the first set in `spec.dispatch` with an active node, round-robin within it
   (`ds_select_routes`). It fails over on `503` or no answer to the set's next node, then to the next set.
-- **Requests from a FreeSWITCH node** to the request URI, so peers always see Kamailio's address.
+- **Requests from a FreeSWITCH node** to the request URI, so peers always see Kamailio's address; when its host
+  is a [Peer's](peers.md#a-peers-destinations) name, to the Peer's first destination up, in its order.
 - **In-dialog requests** along their route set. One without Kamailio's route, or a CANCEL that matches nothing, gets
   `481` (a stray ACK is dropped).
 - **OPTIONS keepalives from peers** (no user part), answered by Kamailio itself: `200` with an `Allow` header while
@@ -92,21 +93,24 @@ the pod's name stays its own (in the lint workflow too).
 ## Membership and peers are live
 
 Kamailio's data is a set of `db_text` tables in one directory per fleet: the operator's ConfigMap
-`<name>-kamailio-dispatcher` (the dispatcher list, the `permissions` address table, the `peermatch` and `route`
-htables, the `dialplan` table and `db_text`'s `version` table)
+`<name>-kamailio-dispatcher` (the dispatcher list, the `permissions` address table, the `peer`, `peermatch` and
+`route` htables, the `dialplan` table and `db_text`'s `version` table)
 and the Secret `<name>-kamailio-credentials` (credential tables, for later peer features), projected together and
 mounted as a directory. The modules that read them load whether or not anything is in them, so a change to the data
 never changes the config.
 
 - **The dispatcher list.** Each `FreeswitchCluster` publishes its own; the `KamailioCluster` combines its fleets'
-  lists, with every destination flagged for probing (Kamailio's probes take a dead node out on their own). A Kamailio
-  pod knows a request as one of the fleet's by its source address alone: a node's requests over TCP come from any
+  lists, with every destination flagged for probing (Kamailio's probes take a dead node out on their own), then the
+  Peers' destinations, a set each from 100 up ([peers](peers.md#a-peers-destinations)). A Kamailio pod knows a
+  request as one of the fleet's (`route[FROM_NODE]`) by its source address alone, in the fleets' sets only: a node's requests over TCP come from any
   port. A fleet that is missing, has no `spec.dispatcher`, or reuses another's `setID` is left out and named in the
   `SetConflict` condition.
 - **The address table** maps each source a [Peer](peers.md#recognising-a-peer) (or a `spec.trustedPeers` entry)
   claims to its tag, the Peer's name. With none, it holds every address, untagged (two `/1`s per family: the
   `permissions` module stores a `/0` as a single address). A Peer's DNS names are resolved by the operator, again at
   their TTL, and render as their addresses.
+- **The `peer` htable** names each Peer's dispatcher set (`set::<peer>`) and each destination's Peer
+  (`dst::<uri>`, the gauge's label). It reloads before the dispatcher list, so a set is never in the list unnamed.
 - **The `peermatch` htable** holds the rules that tell apart Peers sharing a source
   ([peers](peers.md#recognising-a-peer)). Empty unless some do.
 - **The `route` htable and the `dialplan` table** hold the [SIPRoutes](routes.md#how-it-renders) attached to the
@@ -116,7 +120,7 @@ never changes the config.
 The loop is the same for every table, each with its own hash pair in `status.tables`. When a dispatcher destination
 leaves, the operator marks it inactive on every ready Kamailio pod at once, by pod address. Once `reloadDelaySeconds`
 have passed since a table changed (`status.tablesUpdatedAt`), it has each pod reload that table (`dispatcher.reload`,
-`htable.reload peermatch` / `route`, `permissions.addressReload`, `dialplan.reload`), reads it back
+`htable.reload peer` / `peermatch` / `route`, `permissions.addressReload`, `dialplan.reload`), reads it back
 (`dispatcher.list`; `htable.dump`; `permissions.addressDump` and `subnetDump`; `dialplan.dump`), and
 reloads again every 10 s until every pod holds it (`reloadedHash` equal to `hash`). Only a table that changed is
 reloaded. Each dispatcher reload keeps out of rotation the destinations a pod held inactive before it (failed probes,

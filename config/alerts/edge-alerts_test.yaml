@@ -4,6 +4,44 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  # carrier-a has destinations a and b. a goes down at 1m; b, which had never changed (no series), at 3m, and comes
+  # back at 6m. A removed destination's stale 0 doesn't count. carrier-b has an unprobed destination: never all down.
+  - interval: 1m
+    input_series:
+      - series: 'kamailio_peer_destination_up{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",peer="carrier-a",uri="sip:a.example"}'
+        values: '_ 0x9'
+      - series: 'kamailio_peer_destination_up{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",peer="carrier-a",uri="sip:b.example"}'
+        values: '_ _ _ 0 0 0 1 1 1 1'
+      - series: 'kamailio_peer_destination_up{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",peer="carrier-a",uri="sip:removed.example"}'
+        values: '0x9'
+      - series: 'kamailio_peer_destination_up{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",peer="carrier-b",uri="sip:x.example"}'
+        values: '0x9'
+      - series: 'freeswitch_operator_peer_destination{job="freeswitch-operator",kind="KamailioCluster",namespace="telephony",name="proxy",peer="carrier-a",uri="sip:a.example"}'
+        values: '1x9'
+      - series: 'freeswitch_operator_peer_destination{job="freeswitch-operator",kind="KamailioCluster",namespace="telephony",name="proxy",peer="carrier-a",uri="sip:b.example"}'
+        values: '1x9'
+      - series: 'freeswitch_operator_peer_destination{job="freeswitch-operator",kind="KamailioCluster",namespace="telephony",name="proxy",peer="carrier-b",uri="sip:x.example"}'
+        values: '1x9'
+      - series: 'freeswitch_operator_peer_destination{job="freeswitch-operator",kind="KamailioCluster",namespace="telephony",name="proxy",peer="carrier-b",uri="sip:y.example"}'
+        values: '1x9'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PeerDestinationsAllDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PeerDestinationsAllDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: telephony, fleet: proxy, pod: proxy-kamailio-0, peer: carrier-a}
+            exp_annotations:
+              summary: "Every destination of Peer telephony/carrier-a is down, as proxy-kamailio-0 sees it"
+              description: >
+                2 of the Peer's destinations stopped answering proxy-kamailio-0's OPTIONS probes, so calls to it
+                fail with 503. The Peer's Available condition shows the count; check the peer's addresses and
+                whether it still allow-lists the edge's signaling addresses.
+      - eval_time: 7m
+        alertname: PeerDestinationsAllDown
+        exp_alerts: []
+
   # One silent drop of each cause: each alert fires, and neither is mistaken for the other.
   - interval: 1m
     input_series:

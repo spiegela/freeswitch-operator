@@ -21,3 +21,10 @@ spec:
   # match:
   #   header: {name: X-Twilio-AccountSid, value: <your account SID>}
   #   # or: calledNumbers: ["+1555010"]
+  # Where calls to it go: its signaling addresses, in failover order (the first one up takes them). Each is probed
+  # with OPTIONS unless it says healthCheck: false. status.parents shows its dispatcher set (setID) and an Available
+  # condition, such as "2/2 destinations up".
+  # destinations:
+  #   - uri: sip:198.51.100.1:5060
+  #   - uri: sip:203.0.113.1:5060;transport=tcp
+  #     healthCheck: false

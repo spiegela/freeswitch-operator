@@ -25,20 +25,23 @@ const conditionDeprecated = "Deprecated"
 // syncPeers decides whose sources the fleet takes (its Peers and spec.trustedPeers), resolving the DNS names among
 // them, writes each Peer's status (its entry for this fleet in status.parents, removed from a Peer that no longer
 // names the fleet, and its resolved names), and sets the fleet's Deprecated condition while spec.trustedPeers is
-// used. It returns how long until a name is due to be resolved again, or zero.
-func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alpha1.KamailioCluster, status *sipv1alpha1.KamailioClusterStatus) ([]sourceClaim, time.Duration, error) {
+// used. It returns the dispatcher sets of the accepted Peers' destinations, and how long until a name is due to be
+// resolved again, or zero.
+func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alpha1.KamailioCluster, status *sipv1alpha1.KamailioClusterStatus) ([]sourceClaim, []peerSet, time.Duration, error) {
 	var list sipv1alpha1.PeerList
 	if err := r.List(ctx, &list, client.InNamespace(kc.Namespace)); err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
 	var attached []sipv1alpha1.Peer
+	var attachedRefs []*sipv1alpha1.Peer
 	var names []string
 	last := map[string][]netip.Addr{}
-	for _, p := range list.Items {
+	for i, p := range list.Items {
 		if p.DeletionTimestamp != nil || !namesParent(&p, kc.Name) {
 			continue
 		}
 		attached = append(attached, p)
+		attachedRefs = append(attachedRefs, &list.Items[i])
 		for _, src := range p.Spec.Sources {
 			if isDNSName(src) && !slices.Contains(names, src) {
 				names = append(names, src)
@@ -58,9 +61,10 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 	}
 	resolved, resolveErrs, next := r.names.resolve(ctx, resolver, r.now(), names, last)
 	claims, conflicts := peerClaims(kc.Spec.TrustedPeers, attached, resolved)
+	sets := assignPeerSets(attachedRefs, kc.Name, conflicts)
 	for i := range list.Items {
-		if err := r.writePeerStatus(ctx, &list.Items[i], kc.Name, conflicts, resolved, resolveErrs); err != nil {
-			return nil, 0, err
+		if err := r.writePeerStatus(ctx, &list.Items[i], kc.Name, conflicts, setIDOf(sets, list.Items[i].Name), resolved, resolveErrs); err != nil {
+			return nil, nil, 0, err
 		}
 	}
 
@@ -72,7 +76,7 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 	} else {
 		meta.RemoveStatusCondition(&status.Conditions, conditionDeprecated)
 	}
-	return claims, next, nil
+	return claims, sets, next, nil
 }
 
 // defaultResolver resolves Peers' DNS names when the reconciler has no Resolver.
@@ -84,8 +88,9 @@ func namesParent(p *sipv1alpha1.Peer, kc string) bool {
 
 // writePeerStatus brings the Peer's status up to date: its status.parents entry for the fleet (Accepted, or not for
 // the reason in conflicts, while the Peer names the fleet, and no entry once it doesn't), and, while it names the
-// fleet, its resolved names and Resolved condition.
-func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts map[string]string, resolved map[string][]netip.Addr, errs map[string]error) error {
+// fleet, its resolved names and Resolved condition. setID is its destinations' dispatcher set, if it has one: without
+// one it has no Available condition either.
+func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts map[string]string, setID *int32, resolved map[string][]netip.Addr, errs map[string]error) error {
 	want := p.Status.DeepCopy()
 	i := slices.IndexFunc(want.Parents, func(s sipv1alpha1.PeerParentStatus) bool { return s.ParentRef.Name == kc })
 	switch {
@@ -105,6 +110,10 @@ func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv
 			cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, sipv1alpha1.PeerReasonConflicted, why
 		}
 		meta.SetStatusCondition(&want.Parents[i].Conditions, cond)
+		want.Parents[i].SetID = setID
+		if setID == nil {
+			meta.RemoveStatusCondition(&want.Parents[i].Conditions, sipv1alpha1.PeerAvailable)
+		}
 		setResolved(want, p, resolved, errs)
 	}
 	if equalJSON(&p.Status, want) {

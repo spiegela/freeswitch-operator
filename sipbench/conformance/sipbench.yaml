@@ -572,3 +572,15 @@ cases:
       gets 503 and never reaches FreeSWITCH. Both routes report ResolvedRefs False.
     status: covered
     scenarios: [route-unresolved-backend]
+
+  - id: sb-peer-destinations
+    ref: peer-destinations
+    title: A call to a Peer goes to its first destination up, in order, and a destination that goes dark is taken out
+    area: resilience
+    component: proxy
+    expect: >
+      A call to the Peer reaches its first destination. Once that stops answering, its probes take it out, the
+      Peer's Available condition says 2/3, and the next call reaches the second; with that down too, a call reaches
+      the third, which has healthCheck false and is never probed. No restart, no roll.
+    status: covered
+    scenarios: [peer-destinations]

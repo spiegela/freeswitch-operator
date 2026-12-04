@@ -447,6 +447,11 @@ func targetURIs(ts []dispatcherTarget) []string {
 	return out
 }
 
+// Targets lists the destinations Kamailio holds, by dispatcher set, with their state (targetLister).
+func (n *jsonrpcNotifier) Targets(ctx context.Context) (map[int32][]dispatcherTarget, error) {
+	return n.destinations(ctx)
+}
+
 // destinations lists the destinations Kamailio holds, by dispatcher set (dispatcher.list).
 func (n *jsonrpcNotifier) destinations(ctx context.Context) (map[int32][]dispatcherTarget, error) {
 	var res struct {

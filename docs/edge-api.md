@@ -2,7 +2,8 @@
 
 Built so far: the `Peer` resource by source address or DNS name, shared sources told apart by `spec.match`, with
 `parentRefs`, `status.parents` and `status.resolved`, and the table loop (#46;
-[peers](peers.md#recognising-a-peer)); `SIPRoute` with `FreeswitchCluster` backends and `kubectl sip route` (#31;
+[peers](peers.md#recognising-a-peer)); `destinations` with their health checks, `status.parents[].setID` and the
+`Available` condition (#49; [peers](peers.md#a-peers-destinations)); `SIPRoute` with `FreeswitchCluster` backends and `kubectl sip route` (#31;
 [routes](routes.md)). The rest is the design.
 
 Design for M5 ("Peers, outbound calls and transfers"): which resources users write, what the operator renders from

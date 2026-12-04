@@ -110,7 +110,9 @@ type Runner struct {
 	// targets holds each run's transfer target script, by run key.
 	targets sync.Map
 	tstore  *uas.Store
-	seq     atomic.Int64
+	// endpoints are the running scenario's peer destinations (scenarios with Peers run one at a time).
+	endpoints endpoints
+	seq       atomic.Int64
 	// hep and traces are the call tracer's way in and out, with Config.CallTracer.
 	hep    *netem.HEP
 	traces *callTraces
@@ -462,6 +464,11 @@ func (r *Runner) checkCalls(ctx context.Context, s *scenario.Scenario, results [
 			cr.Backend = calls
 		}
 		cr.Target = r.tstore.Calls(cr.BenchCall)
+		if want := c.Expect.Destination; want != "" {
+			if got := r.endpoints.reached(cr.BenchCall); !slices.Equal(got, []string{want}) {
+				failures = append(failures, fmt.Sprintf("call %s: reached peer endpoints %v, want %s alone", c.ID, got, want))
+			}
+		}
 		if c.Expect.LiveKit != nil && r.cfg.LKAgentURL != "" {
 			if err := r.apiDo(ctx, r.cfg.LKAgentURL, http.MethodGet, "/calls?benchCall="+url.QueryEscape(cr.BenchCall), nil, &cr.LiveKit); err != nil {
 				failures = append(failures, fmt.Sprintf("call %s: reading the LiveKit agent's records: %v", c.ID, err))

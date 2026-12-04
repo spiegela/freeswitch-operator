@@ -85,6 +85,29 @@ type Peer struct {
 	Sources []string `yaml:"sources"`
 	// Match is the Peer's spec.match, which tells it apart from Peers sharing its sources.
 	Match *PeerMatch `yaml:"match,omitempty"`
+	// Destinations are the Peer's spec.destinations, in failover order: endpoints the runner serves. A call to
+	// "peer+<name>+<user>" goes there, through FreeSWITCH (the bench's dialplan) and back out through Kamailio.
+	Destinations []PeerDestination `yaml:"destinations,omitempty"`
+}
+
+// PeerDestination is one of a Peer's destinations: a SIP endpoint the runner serves for the scenario, which answers
+// OPTIONS with 200, and an INVITE with 200 and an SDP offer of silence, and records the calls that reach it.
+type PeerDestination struct {
+	// Endpoint names it: a lower-case letter, a to z, on port PeerEndpointPort plus its place in the alphabet.
+	Endpoint string `yaml:"endpoint"`
+	// HealthCheck is the destination's healthCheck: false, and Kamailio must never probe it.
+	HealthCheck *bool `yaml:"healthCheck,omitempty"`
+}
+
+// PeerEndpointPort is where the runner serves peer endpoint a; b is on the next port, and so on.
+const PeerEndpointPort = 5091
+
+// PeerAvailable is a Peer's Available condition message to wait for.
+type PeerAvailable struct {
+	Peer    string `yaml:"peer"`
+	Message string `yaml:"message"`
+	// TimeoutMs bounds the wait; 90 s by default (two missed probes, 10 s apart, then the operator's next look).
+	TimeoutMs int `yaml:"timeoutMs,omitempty"`
 }
 
 // SIPRoute is a SIPRoute resource the scenario creates.
@@ -294,6 +317,8 @@ type Expect struct {
 	Status int `yaml:"status"`
 	// ReferStatus is the response to the REFER the caller sent (a refer step): 202, or the far end's refusal.
 	ReferStatus int `yaml:"referStatus,omitempty"`
+	// Destination is the peer endpoint the call reached (Peer destinations), and no other.
+	Destination string `yaml:"destination,omitempty"`
 	// ResponseHeaders must be on the final response. An empty value means present with any value.
 	ResponseHeaders map[string]string `yaml:"responseHeaders,omitempty"`
 	TonesHeard      []float64         `yaml:"tonesHeard,omitempty"`
@@ -538,6 +563,10 @@ type Action struct {
 	// permissions table that follows it (each Peer naming it, with the new addresses and none of the old), with no
 	// restart and no roll.
 	MoveName *Name `yaml:"moveName,omitempty"`
+	// DownDestination makes a peer endpoint stop answering anything, as a peer address that has gone dark.
+	DownDestination string `yaml:"downDestination,omitempty"`
+	// WaitPeerAvailable waits until a Peer's Available condition has the message on every KamailioCluster.
+	WaitPeerAvailable *PeerAvailable `yaml:"waitPeerAvailable,omitempty"`
 	// CrashFreeswitchOf crashes FreeSWITCH in the pod that carries the named call (fsctl crash), as a fault would:
 	// no drain, and its calls left in the shared recovery table. The action ends once the kubelet has restarted
 	// the container and it is ready again, on the same node with the same address.
@@ -766,6 +795,8 @@ func (a *Action) Kind() string {
 	add(a.FailOverOf != "", "failOverOf")
 	add(a.RemovePeers != nil, "removePeers")
 	add(a.MoveName != nil, "moveName")
+	add(a.DownDestination != "", "downDestination")
+	add(a.WaitPeerAvailable != nil, "waitPeerAvailable")
 	if len(kinds) != 1 {
 		return ""
 	}
@@ -1183,7 +1214,8 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 		if kind == "" {
 			return fmt.Errorf("%s: needs exactly one of drainNodeOf, uncordon, rollFleet, breakConfig, "+
 				"restoreConfig, waitMember, waitFleetCurrent, expectRollStuck, blackoutNodeOf, waitNode, hangup, "+
-				"crashFreeswitchOf, expectRecovered, moveFreeswitchOf, failOverOf, removePeers, moveName", label)
+				"crashFreeswitchOf, expectRecovered, moveFreeswitchOf, failOverOf, removePeers, moveName, downDestination, "+
+				"waitPeerAvailable", label)
 		}
 		if kind == "removePeers" && len(s.Peers) == 0 {
 			return fmt.Errorf("%s: removePeers with no peers", label)
@@ -1320,6 +1352,34 @@ func (s *Scenario) validatePeers() error {
 		}
 		if m := p.Match; m != nil && (m.Header != nil) == (len(m.CalledNumbers) > 0) {
 			return fmt.Errorf("peer %q: match needs exactly one of header and calledNumbers", p.Name)
+		}
+	}
+	return s.validateDestinations(names)
+}
+
+// validateDestinations checks the Peers' destinations name each endpoint once, and the actions and calls that name
+// endpoints and Peers name the scenario's.
+func (s *Scenario) validateDestinations(peers map[string]bool) error {
+	endpoints := map[string]bool{}
+	for _, p := range s.Peers {
+		for _, d := range p.Destinations {
+			if len(d.Endpoint) != 1 || d.Endpoint[0] < 'a' || d.Endpoint[0] > 'z' || endpoints[d.Endpoint] {
+				return fmt.Errorf("peer %q: endpoint %q is not a letter a to z that no other destination has", p.Name, d.Endpoint)
+			}
+			endpoints[d.Endpoint] = true
+		}
+	}
+	for i, a := range s.Actions {
+		if a.DownDestination != "" && !endpoints[a.DownDestination] {
+			return fmt.Errorf("action %d: downDestination names no endpoint %q", i+1, a.DownDestination)
+		}
+		if w := a.WaitPeerAvailable; w != nil && (!peers[w.Peer] || w.Message == "") {
+			return fmt.Errorf("action %d: waitPeerAvailable needs one of the scenario's peers and a message", i+1)
+		}
+	}
+	for _, c := range s.Calls {
+		if c.Expect.Destination != "" && !endpoints[c.Expect.Destination] {
+			return fmt.Errorf("call %s: expect.destination names no endpoint %q", c.ID, c.Expect.Destination)
 		}
 	}
 	return nil

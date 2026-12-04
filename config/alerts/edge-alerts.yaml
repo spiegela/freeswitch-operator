@@ -48,6 +48,30 @@ groups:
             Malformed requests keep arriving: usually a scanner, sometimes a peer with a broken stack. The Kamailio
             pods' logs name the sources.
 
+      # A destination's gauge exists only from its first change, and a removed one's stays until the pod restarts, so
+      # the down series are counted among the Peer's current destinations (the operator's
+      # freeswitch_operator_peer_destination) and compared with how many it has. A destination never probed
+      # (healthCheck: false) is never down, so a Peer with one never fires this.
+      - alert: PeerDestinationsAllDown
+        expr: |
+          count by (namespace, fleet, pod, peer) (
+            kamailio_peer_destination_up == 0
+            and on (namespace, fleet, peer, uri)
+              label_replace(freeswitch_operator_peer_destination{kind="KamailioCluster"}, "fleet", "$1", "name", "(.*)")
+          )
+          >= on (namespace, fleet, peer) group_left ()
+          count by (namespace, fleet, peer) (
+            label_replace(freeswitch_operator_peer_destination{kind="KamailioCluster"}, "fleet", "$1", "name", "(.*)")
+          )
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Every destination of Peer {{ $labels.namespace }}/{{ $labels.peer }} is down, as {{ $labels.pod }} sees it"
+          description: >
+            {{ $value | humanize }} of the Peer's destinations stopped answering {{ $labels.pod }}'s OPTIONS probes,
+            so calls to it fail with 503. The Peer's Available condition shows the count; check the peer's
+            addresses and whether it still allow-lists the edge's signaling addresses.
+
       - alert: KamailioMetricsDown
         expr: up{job="kamailio"} == 0
         for: 2m

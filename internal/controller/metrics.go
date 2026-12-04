@@ -84,6 +84,11 @@ var (
 		Name: "freeswitch_operator_dispatcher_list_updates_total",
 		Help: "Times the operator wrote a changed dispatcher list.",
 	}, fleetLabels)
+	peerDestination = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "freeswitch_operator_peer_destination",
+		Help: "1 for each destination of each Peer in a KamailioCluster's dispatcher, by peer and uri: what " +
+			"kamailio_peer_destination_up is compared with, to tell when all of a Peer's destinations are down.",
+	}, withLabels("peer", "uri"))
 	dispatcherDestinations = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "freeswitch_operator_dispatcher_destinations",
 		Help: "Destinations in the dispatcher list the operator last wrote, by dispatcher set.",
@@ -159,7 +164,7 @@ func init() {
 		fleetDesiredReplicas, fleetMembersGauge, fleetOutdatedMembers, fleetCondition, fleetPodReplacements,
 		fleetMaxDrainSeconds, fleetDrainStarted, fleetDrainDuration,
 		dispatcherListUpdates, dispatcherDestinations, dispatcherReloads, dispatcherSetInactive, dispatcherPendingReload,
-		memberHealth, memberSignal, memberFailoverHeld, failovers, failoverInProgressGauge, sipProbes,
+		peerDestination, memberHealth, memberSignal, memberFailoverHeld, failovers, failoverInProgressGauge, sipProbes,
 		poolAddresses, poolNodesWaiting, poolAwaitingAgent, poolProviderCalls, poolLastObserved,
 	)
 }
@@ -324,6 +329,16 @@ func recordFleet(f fleetRef, o fleetObservation) {
 }
 
 // recordDestinations replaces the fleet's per-set destination counts.
+// recordPeerDestinations replaces the fleet's freeswitch_operator_peer_destination series with sets' destinations.
+func recordPeerDestinations(f fleetRef, sets []peerSet) {
+	peerDestination.DeletePartialMatch(f.partial())
+	for _, s := range sets {
+		for _, d := range s.peer.Spec.Destinations {
+			peerDestination.WithLabelValues(append(f.labels(), s.peer.Name, d.URI)...).Set(1)
+		}
+	}
+}
+
 func recordDestinations(f fleetRef, bySet map[int32]int) {
 	dispatcherDestinations.DeletePartialMatch(f.partial())
 	for set, n := range bySet {
@@ -370,7 +385,7 @@ func forgetFleet(f fleetRef) {
 	}{
 		fleetDesiredReplicas, fleetMembersGauge, fleetOutdatedMembers, fleetCondition, fleetPodReplacements,
 		fleetMaxDrainSeconds, fleetDrainStarted, dispatcherListUpdates, dispatcherDestinations, dispatcherReloads,
-		fleetDrainDuration, dispatcherSetInactive, dispatcherPendingReload,
+		fleetDrainDuration, dispatcherSetInactive, dispatcherPendingReload, peerDestination,
 		memberHealth, memberSignal, memberFailoverHeld, failovers, failoverInProgressGauge, sipProbes,
 	} {
 		v.DeletePartialMatch(f.partial())

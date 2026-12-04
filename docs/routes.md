@@ -5,7 +5,7 @@ sketch in [the edge's user API](edge-api.md#siproute) and follows the pattern th
 typed resources rendered into Kamailio as `db_text` tables, reloaded over JSON-RPC by the table loop, with no route
 block written per route and no FreeSWITCH XML. Built (#31): the resource, its status and admission, the `route` and
 `dialplan` tables, `kubectl sip route`, and the sipbench scenarios, with `FreeswitchCluster` backends. `Peer` backends
-wait for #49 and #51, and per-route credentials for #48 (see [what later stories need](#what-later-stories-need-from-this)).
+wait for #51 (a Peer's destinations, #49, are built), and per-route credentials for #48 (see [what later stories need](#what-later-stories-need-from-this)).
 The [review's decisions](#decided-in-review) are recorded at the end.
 
 ## Decisions
@@ -51,7 +51,7 @@ spec:
     - {kind: FreeswitchCluster, name: edge-west}
   - name: ai-numbers
     matches: [{user: {exact: "+15550199"}, fromPeer: teamup}]
-    backendRefs: [{name: voice-ai}]          # a FreeswitchCluster; kind: Peer waits for #49/#51
+    backendRefs: [{name: voice-ai}]          # a FreeswitchCluster; kind: Peer waits for #51
   - name: barred
     matches: [{number: {prefix: "+1900"}}]
     filters: [{type: Reject, reject: {code: 403}}]
