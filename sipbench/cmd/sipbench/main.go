@@ -194,13 +194,9 @@ func run(args []string) (int, error) {
 		if fl, err = fleet.Connect(*fleetRef); err != nil {
 			return 2, err
 		}
-		if !capSet["fleet"] {
-			capSet["fleet"] = true
-			capList = append(capList, "fleet")
-		}
-		if *blackoutImage != "" && !capSet[scenario.BlackoutCapability] {
-			capSet[scenario.BlackoutCapability] = true
-			capList = append(capList, scenario.BlackoutCapability)
+		offer(capSet, &capList, "fleet")
+		if *blackoutImage != "" {
+			offer(capSet, &capList, scenario.BlackoutCapability)
 		}
 		// Crash and move scenarios check the fleet recovers its calls when FreeSWITCH starts: on a fleet that
 		// doesn't, they'd fail on what it can't do, so they're skipped instead.
@@ -210,22 +206,18 @@ func run(args []string) (int, error) {
 		if rerr != nil {
 			return 2, fmt.Errorf("reading whether the fleet recovers its calls: %w", rerr)
 		}
-		if recovers && !capSet[scenario.CallRecoveryCapability] {
-			capSet[scenario.CallRecoveryCapability] = true
-			capList = append(capList, scenario.CallRecoveryCapability)
+		if recovers {
+			offer(capSet, &capList, scenario.CallRecoveryCapability)
 		}
 	}
-	if *lkAgent != "" && !capSet[scenario.LiveKitCapability] {
-		capSet[scenario.LiveKitCapability] = true
-		capList = append(capList, scenario.LiveKitCapability)
+	if *lkAgent != "" {
+		offer(capSet, &capList, scenario.LiveKitCapability)
 	}
-	if *callTracer != "" && !capSet[scenario.CallTraceCapability] {
-		capSet[scenario.CallTraceCapability] = true
-		capList = append(capList, scenario.CallTraceCapability)
-	}
-	if *callTracer != "" && *cdrDSN != "" && !capSet[scenario.CDRCapability] {
-		capSet[scenario.CDRCapability] = true
-		capList = append(capList, scenario.CDRCapability)
+	if *callTracer != "" {
+		offer(capSet, &capList, scenario.CallTraceCapability)
+		if *cdrDSN != "" {
+			offer(capSet, &capList, scenario.CDRCapability)
+		}
 	}
 	slices.Sort(capList)
 
@@ -370,4 +362,12 @@ func runAll(ctx context.Context, r *runner.Runner, ss []*scenario.Scenario, para
 		}
 	}
 	return out
+}
+
+// offer adds a capability the run provides, unless -caps named it already.
+func offer(capSet map[string]bool, capList *[]string, c string) {
+	if !capSet[c] {
+		capSet[c] = true
+		*capList = append(*capList, c)
+	}
 }

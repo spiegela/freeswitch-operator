@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
-	"strings"
+	"reflect"
 	"testing"
 )
 
@@ -35,22 +35,17 @@ func eq(a, b *int64) bool { return (a == nil) == (b == nil) && (a == nil || *a =
 func TestRecordAnsweredCall(t *testing.T) {
 	b, recs := recordBench(t)
 	playCall(t, b)
-	r := one(t, *recs)
-	trace := TraceIDFor(a)
-	if r.Version != CDRVersion || r.TraceID != hex.EncodeToString(trace[:]) ||
-		strings.Join(r.CallIDs, ",") != a+","+leg || r.ConversationID != "conv-1" ||
-		r.Caller != "+15550199" || r.Callee != "+15550100" || r.Peer != "carrier-a" || r.Source != carrier.String() ||
-		r.KamailioCluster != "proxy" || r.FreeswitchCluster != "edge" || r.Node != fsIn.String() ||
-		r.Failovers != 1 || r.Outcome != "answered" || r.Hangup != "caller" || r.SIPStatus != 200 ||
-		r.Q850Cause != 16 || r.Room != "call-room" || !r.Complete || r.Closed != "ended" {
-		t.Errorf("record: %+v", r)
+	trace, answer := TraceIDFor(a), b.at(6008)
+	want := Record{
+		Version: CDRVersion, TraceID: hex.EncodeToString(trace[:]), CallIDs: []string{a, leg}, ConversationID: "conv-1",
+		Caller: "+15550199", Callee: "+15550100", Peer: "carrier-a", Source: carrier.String(),
+		KamailioCluster: "proxy", FreeswitchCluster: "edge", Node: fsIn.String(),
+		Start: b.at(0), Answer: &answer, End: b.at(60004), SetupMs: ptr(6008), TalkMs: ptr(53996),
+		Outcome: "answered", Hangup: "caller", SIPStatus: 200, Q850Cause: 16, Failovers: 1,
+		Legs: []Leg{{a, 200}, {leg, 200}}, Room: "call-room", AgentJoinMs: ptr(5500), Complete: true, Closed: "ended",
 	}
-	if !r.Start.Equal(b.at(0)) || r.Answer == nil || !r.Answer.Equal(b.at(6008)) || !r.End.Equal(b.at(60004)) ||
-		!eq(r.SetupMs, ptr(6008)) || !eq(r.TalkMs, ptr(53996)) || !eq(r.AgentJoinMs, ptr(5500)) {
-		t.Errorf("record times: %+v", r)
-	}
-	if len(r.Legs) != 2 || r.Legs[0] != (Leg{a, 200}) || r.Legs[1] != (Leg{leg, 200}) {
-		t.Errorf("legs: %+v", r.Legs)
+	if got := one(t, *recs); !reflect.DeepEqual(got, want) {
+		t.Errorf("record\n%+v\nwant\n%+v", got, want)
 	}
 }
 

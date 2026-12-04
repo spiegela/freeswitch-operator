@@ -83,7 +83,7 @@ func (t *Tracker) record(c *call, how string) Record {
 	r := Record{
 		Version: CDRVersion, TraceID: hex.EncodeToString(c.trace[:]), CallIDs: c.callIDs,
 		ConversationID: c.conversation, Caller: e164(c.fromUser), Callee: e164(c.toUser), Peer: c.peer,
-		Start: c.start.UTC(), End: c.last.UTC(), Closed: how, Outcome: "no_answer",
+		Start: c.start.UTC(), End: c.last.UTC(), Closed: how, Outcome: outcomeNoAnswer,
 	}
 	if !c.endAt.IsZero() {
 		r.End = c.endAt.UTC()
@@ -106,7 +106,7 @@ func (t *Tracker) record(c *call, how string) Record {
 		}
 	case f != nil && f.status != 0:
 		r.Outcome = outcomeOf(f.status)
-		if r.Outcome == "cancelled" {
+		if r.Outcome == outcomeCancelled {
 			r.Hangup = "caller"
 		}
 	}
@@ -130,9 +130,9 @@ func outcomeOf(status int) string {
 	case 486, 600:
 		return "busy"
 	case 408, 480:
-		return "no_answer"
+		return outcomeNoAnswer
 	case 487:
-		return "cancelled"
+		return outcomeCancelled
 	}
 	if status >= 500 && status < 600 {
 		return "failed"
