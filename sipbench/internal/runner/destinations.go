@@ -80,15 +80,25 @@ func (r *Runner) startEndpoints(s *scenario.Scenario) (endpoints, map[string]str
 // mockURI is the mock backend's SIP address (host:port) as a destination's URI, with the host resolved here:
 // Kamailio would resolve a short name in its own namespace, not the runner's.
 func mockURI(mockSIP string) (string, error) {
+	addr, port, err := mockAddr(mockSIP)
+	if err != nil {
+		return "", err
+	}
+	return "sip:" + net.JoinHostPort(addr, port), nil
+}
+
+// mockAddr is the mock backend's address and port: its name resolved (a headless Service: the pod's own address,
+// which the edge sees its requests come from).
+func mockAddr(mockSIP string) (addr, port string, err error) {
 	host, port, err := net.SplitHostPort(mockSIP)
 	if err != nil {
-		return "", fmt.Errorf("mock backend SIP address %q: %w", mockSIP, err)
+		return "", "", fmt.Errorf("mock backend SIP address %q: %w", mockSIP, err)
 	}
 	addrs, err := net.LookupHost(host)
 	if err != nil || len(addrs) == 0 {
-		return "", fmt.Errorf("resolving the mock backend %s: %w", host, err)
+		return "", "", fmt.Errorf("resolving the mock backend %s: %w", host, err)
 	}
-	return "sip:" + net.JoinHostPort(addrs[0], port), nil
+	return addrs[0], port, nil
 }
 
 // localHostToward is the runner's own address on the way to addr (host:port): where the edge reaches it.

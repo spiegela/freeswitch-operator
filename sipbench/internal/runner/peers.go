@@ -91,6 +91,16 @@ func (r *Runner) applyPeers(ctx context.Context, names []scenario.Name, peers []
 				}
 				a := netip.MustParseAddr(self[0])
 				s = netip.PrefixFrom(a, a.BitLen()).String()
+			case s == scenario.PeerEndpointMock:
+				addr, _, err := mockAddr(r.cfg.MockSIP)
+				if err != nil {
+					return set, "", err
+				}
+				a, err := netip.ParseAddr(addr)
+				if err != nil {
+					return set, "", fmt.Errorf("the mock backend's address %q: %w", addr, err)
+				}
+				s = netip.PrefixFrom(a, a.BitLen()).String()
 			case fqdns[s] != "":
 				for _, a := range set.names[s] {
 					present = append(present, p.Name+" "+a+"/32")

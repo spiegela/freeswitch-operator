@@ -6,14 +6,14 @@ description: >
   national numbers, calls it (FreeSWITCH back out through Kamailio to the mock, playing Zoom), which needs both
   hosts rewritten; it then refers the call to a 10-digit number. The edge makes it E.164, FreeSWITCH (seeing
   X-Edge-Refer: pass on Zoom's answer) passes the REFER on, and the mock, finding +1 on the Refer-To, calls the
-  runner's transfer target. No Kamailio restart or roll.
+  runner's transfer target: a request from Zoom, so the mock is one of its sources. No Kamailio restart or roll.
 requires: [proxy, fleet, mock]
 peers:
   - name: bench
     sources: [runner]
     numbers: {inbound: National, countryCode: "1"}
   - name: zoom
-    sources: [192.0.2.0/30]
+    sources: [192.0.2.0/30, mock]
     hosts: {requestURI: zoom.test}
     refer: Pass
     destinations:
