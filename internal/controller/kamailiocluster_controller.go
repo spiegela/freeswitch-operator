@@ -724,9 +724,11 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 		return 0, nil
 	}
 	if d := status.Tables[slices.IndexFunc(status.Tables, func(t sipv1alpha1.KamailioTable) bool { return t.Name == "dispatcher" })]; d.ReloadedHash != d.Hash {
+		// The fleets' nodes only: a Peer's destination admitted would skip the source check, untagged, and keep its
+		// X-Edge-* headers.
 		var uris []string
-		for _, id := range slices.Sorted(maps.Keys(want)) {
-			uris = append(uris, want[id]...)
+		for _, s := range sets {
+			uris = append(uris, want[s.setID]...)
 		}
 		// Best effort: the reload below covers these too, only later.
 		if err := notifier.Admit(ctx, dispatcherHosts(uris)); err != nil {

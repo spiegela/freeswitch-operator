@@ -456,6 +456,7 @@ var _ = Describe("KamailioCluster peers", func() {
 		reconcile1(r, ns)
 		Expect(notifier.peers).To(ConsistOf("dst::sip:sip1.carrier-a.example=carrier-a", "dst::sip:198.51.100.2:5080;transport=tcp=carrier-a", "set::carrier-a=100"))
 		Expect(notifier.loaded).To(HaveKeyWithValue(int32(100), []string{"sip:sip1.carrier-a.example", "sip:198.51.100.2:5080;transport=tcp"}))
+		Expect(notifier.admitted).NotTo(ContainElement("198.51.100.2"), "a Peer's destination isn't a node: not admitted past the source check")
 
 		By("Available follows the dispatcher's view: the unprobed destination counts as up")
 		available := func() *metav1.Condition {
