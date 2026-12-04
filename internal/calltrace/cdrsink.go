@@ -242,7 +242,7 @@ func (s *WebhookSink) Write(_ context.Context, recs []Record) error {
 		}
 		ts := strconv.FormatInt(s.Now().Unix(), 10)
 		errs = append(errs, post(s.Client, s.URL, body, http.Header{
-			"Content-Type": {"application/json"}, "X-CDR-Timestamp": {ts}, "X-CDR-Signature": {SignCDR(s.Secret, ts, body)},
+			contentType: {"application/json"}, "X-CDR-Timestamp": {ts}, "X-CDR-Signature": {SignCDR(s.Secret, ts, body)},
 		}))
 	}
 	return errors.Join(errs...)
@@ -264,7 +264,7 @@ func (s *OTLPLogSink) Write(_ context.Context, recs []Record) error {
 	if err != nil {
 		return err
 	}
-	return post(s.Client, s.URL, body, http.Header{"Content-Type": {"application/x-protobuf"}})
+	return post(s.Client, s.URL, body, http.Header{contentType: {protobuf}})
 }
 
 // CDRLogRequest builds the OTLP logs request for records, observed at now.

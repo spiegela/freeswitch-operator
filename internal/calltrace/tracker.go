@@ -70,6 +70,8 @@ const (
 	evRoomFinished      = "room_finished"
 	evTrackPublished    = "track_published"
 	attrRoomName        = "livekit.room.name"
+	outcomeNoAnswer     = "no_answer"
+	outcomeCancelled    = "cancelled"
 )
 
 // settle is how long a finished transaction waits before its span goes out, for the other end's copies of its
@@ -885,7 +887,7 @@ func (t *Tracker) rootSpan(c *call, how string, end time.Time) Span {
 			s.Attrs = append(s.Attrs, Attr{"sip.status_code", c.first.status})
 		}
 	}
-	outcome := "no_answer"
+	outcome := outcomeNoAnswer
 	switch {
 	case !c.answered.IsZero():
 		outcome = "answered"
@@ -899,7 +901,7 @@ func (t *Tracker) rootSpan(c *call, how string, end time.Time) Span {
 			s.Error, s.Status = true, "answer not acknowledged"
 		}
 	case c.first != nil && c.first.status == 487:
-		outcome = "cancelled"
+		outcome = outcomeCancelled
 	case c.first != nil && c.first.status >= 300:
 		outcome = "refused"
 		s.Error, s.Status = true, strconv.Itoa(c.first.status)+" "+c.first.phrase

@@ -10,6 +10,8 @@
 **/*_test.go
 # Templates the operator embeds (go:embed), such as internal/controller/kamailio.cfg.tmpl.
 !**/*.tmpl
+# Migrations the call tracer embeds, internal/calltrace/migrations/*.sql.
+!internal/calltrace/migrations/*.sql
 
 # Re-include Go module files
 !go.mod

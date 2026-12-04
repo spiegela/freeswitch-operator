@@ -100,12 +100,12 @@ func cdrCheck(got *CDR, x scenario.CDRExpect) []string {
 	if (got.TalkMs != nil) != x.Talked {
 		add("has a talk time %v, want %v", got.TalkMs != nil, x.Talked)
 	}
-	if x.MinSetupMs > 0 && (got.SetupMs == nil || *got.SetupMs < int64(x.MinSetupMs)) {
-		setup := "none"
-		if got.SetupMs != nil {
-			setup = fmt.Sprintf("%d ms", *got.SetupMs)
-		}
-		add("setup time %s, want at least %d ms", setup, x.MinSetupMs)
+	switch {
+	case x.MinSetupMs == 0:
+	case got.SetupMs == nil:
+		add("no setup time, want at least %d ms", x.MinSetupMs)
+	case *got.SetupMs < int64(x.MinSetupMs):
+		add("setup time %d ms, want at least %d ms", *got.SetupMs, x.MinSetupMs)
 	}
 	return fs
 }
