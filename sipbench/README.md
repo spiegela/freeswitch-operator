@@ -112,7 +112,13 @@ backend:
 port 5060) instead of the edge; in a raw message `{{edge}}` is then the mock's address, and `{{target}}` is the
 runner's transfer target, which answers any call. `at: node` on a raw message sends it straight to an Active
 FreeSWITCH member's own address (port 5060, or the message's `port`), past Kamailio, as anything else in the cluster
-could; it needs `requires: [fleet]`.
+could; it needs `requires: [fleet]`. With `from: node-pod` the runner sends it from a pod it starts on that member's
+node instead (`sipbench send`, from the `-blackout-image` image), for a message that must come from somewhere other
+than the runner; only `expect.status` is checked. `at: backend` on a call places it into an Active member's backend
+profile (5080), as the fleet's backends do: a call out through the edge ([outbound calls](../docs/outbound.md)). The
+runner is one of the kind fleet's `spec.backends`. A scenario's routes may carry `secrets:` (credentials kept in
+Secrets of those names while the route exists, for a backendRef's `authSecretRef`), and a `suspendRule` action sets
+a rule's kill switch. A `reject` step takes `q850:` for a carrier's `Reason: Q.850` header.
 
 ## Results
 
@@ -495,7 +501,12 @@ A minimal SBC, deliberately small enough to read in one sitting:
   ride the new leg.
 - **Admission.** `max-sessions` in `switch.conf.xml` (1000), changed live with `fsctl max_sessions N`; past it,
   new INVITEs get 503. Each bridged call uses two sessions.
-- **Calls from the backend** (`backend` context) are refused with 403 until outbound routing is designed.
+- **Calls from the backend** (`backend` context) go out through the Kamailio that dispatches to the fleet
+  (`kamailio_address`, from the operator; with none, 503), with the backend's `X-Edge-*` headers removed; a failed
+  call answers the backend with the peer's own status ([outbound calls](../docs/outbound.md)). The backend profile
+  admits the fleet's backends only (`bin/kamailio-acl.sh backend`).
+- **Inbound routes to a Peer**: a call Kamailio marks `X-Edge-To-Peer` is bridged back out through the Kamailio that
+  sent it, to the called number at that Peer (`to-peer` in `trunks.xml`).
 - **Barge-in detection** is the agent's (`livekit`, the default) or the edge's (`freeswitch`: echo cancellation and
   a voice detector on what the caller sends, another on what the backend sends, each detection sent to the backend
   as a SIP INFO by the exporter's relay; the backend leg sets `fs_send_unsupported_info` so FreeSWITCH sends them), set

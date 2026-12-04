@@ -194,6 +194,10 @@ type Fleet interface {
 	// StartBlackout starts a pod on node that takes the node off the network for d, BlackoutDelay after it
 	// starts (sipbench blackout, from image), and returns the pod's name.
 	StartBlackout(ctx context.Context, node string, d time.Duration, image string) (string, error)
+	// StartSender starts a pod on node, on the pod network, that sends message (a raw scenario's template) to to
+	// once (sipbench send, from image) and prints the start line of each answer; and returns the pod's name. Blackout
+	// reports on it, PodLog gives what it printed, and DeletePod removes it.
+	StartSender(ctx context.Context, node, image, to, message, bench string) (string, error)
 	// Blackout reports on a pod StartBlackout started.
 	Blackout(ctx context.Context, pod string) (BlackoutState, error)
 	// PodLog returns a pod's log.
@@ -1111,6 +1115,34 @@ func (k *kube) StartBlackout(ctx context.Context, node string, d time.Duration, 
 					RunAsNonRoot: ptr.To(false),
 					Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}},
 				},
+			}},
+		},
+	}
+	created, err := k.core.CoreV1().Pods(k.ns).Create(ctx, pod, metav1.CreateOptions{FieldManager: fieldManager})
+	if err != nil {
+		return "", err
+	}
+	return created.Name, nil
+}
+
+func (k *kube) StartSender(ctx context.Context, node, image, to, message, bench string) (string, error) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			GenerateName: "sipbench-send-",
+			Namespace:    k.ns,
+			Labels:       map[string]string{"app.kubernetes.io/name": "sipbench-send", partOfLabel: sipbenchName},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:                     node,
+			RestartPolicy:                corev1.RestartPolicyNever,
+			Tolerations:                  []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+			AutomountServiceAccountToken: ptr.To(false),
+			Containers: []corev1.Container{{
+				Name:            "send",
+				Image:           image,
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Args:            []string{"send", "-to", to, "-bench", bench},
+				Env:             []corev1.EnvVar{{Name: "SIPBENCH_SEND_MESSAGE", Value: message}},
 			}},
 		},
 	}

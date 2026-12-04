@@ -106,10 +106,12 @@ from, so the configuration can refuse everything else.
 - **The ACL guards new calls.** FreeSWITCH applies `apply-inbound-acl` to INVITE and REGISTER, not to every
   method. A request outside a dialog finds no call to act on, and a MESSAGE is dropped with chat off. A request
   inside a call from somewhere else would need that call's Call-ID and tags.
-- **The backend profile keeps the bench's private ranges for now.** It refuses every new call itself (its dialplan
-  answers `403 Outbound not configured`), so an ACL there would guard nothing yet. It becomes worth limiting with
-  outbound calls (#51), which decide where the backend's calls come from. On AWS's VPC CNI, nodes carry no pod
-  range to derive it from.
+- **The backend profile (5080) admits only the fleet's backends** (#51): `spec.backends` lists them (Services'
+  ready endpoints with their nodes' addresses, and CIDRs or DNS names), and the operator writes the addresses on
+  each pod (`sip.instruments.com/backend-sources`, `FS_BACKEND_SOURCES_FILE`, in `status.backendSources` too) for
+  the `backend` ACL, reloaded the same way. Unset admits only loopback. It writes beside it where the backends'
+  calls go out, the signaling address of the KamailioCluster that dispatches to the fleet
+  (`sip.instruments.com/kamailio-address`). See [the 5080 ACL](outbound.md#the-5080-acl).
 - **No NetworkPolicy.** FreeSWITCH runs on the host network, and most CNIs don't apply NetworkPolicy to host-network
   pods (Cilium's host firewall can, with a cluster-wide policy of its own). The ACL doesn't depend on the CNI.
 

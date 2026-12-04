@@ -1,0 +1,55 @@
+name: outbound-outcomes
+area: outbound
+description: >
+  A Peer's final answer reaches the backend unchanged, with its Q.850 cause: busy (486), no answer (480), a 404
+  and a 503 (the rule's only Peer, so nothing to fail over to). FreeSWITCH returns the Peer's own code rather
+  than its mapping of the hangup cause.
+requires: [proxy, fleet, mock]
+peers:
+  - name: carrier-a
+    sources: [192.0.2.11/32]
+    destinations:
+      - endpoint: mock
+        healthCheck: false
+routes:
+  - name: outcomes
+    rules:
+      - name: us
+        matches: [{number: {prefix: "+1555"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: carrier-a}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+backend:
+  routes:
+    "+15551230486":
+      steps: [{reject: {code: 486, q850: 17}}]
+    "+15551230480":
+      steps: [{reject: {code: 480, q850: 19}}]
+    "+15551230404":
+      steps: [{reject: {code: 404, q850: 1}}]
+    "+15551230503":
+      steps: [{reject: {code: 503, q850: 34}}]
+calls:
+  - id: busy
+    at: backend
+    to: "+15551230486"
+    from: "+15550100"
+    expect: {status: 486, responseHeaders: {Reason: ""}}
+  - id: no-answer
+    at: backend
+    to: "+15551230480"
+    from: "+15550100"
+    startMs: 1000
+    expect: {status: 480, responseHeaders: {Reason: ""}}
+  - id: not-found
+    at: backend
+    to: "+15551230404"
+    from: "+15550100"
+    startMs: 2000
+    expect: {status: 404, responseHeaders: {Reason: ""}}
+  - id: unavailable
+    at: backend
+    to: "+15551230503"
+    from: "+15550100"
+    startMs: 3000
+    expect: {status: 503, responseHeaders: {Reason: ""}}

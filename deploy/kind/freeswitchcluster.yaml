@@ -80,10 +80,18 @@ spec:
     # goes dark (docs/freeswitch-fleet.md, "How fast a lost node is failed over", gives what it costs).
     failAfterSeconds: 2
     sipProbe: {periodSeconds: 1, timeoutSeconds: 1, failureThreshold: 2}
+  # Who may place calls out through the fleet (the backend profile, 5080): sipbench's runner, which plays the backend
+  # (docs/outbound.md). The mock backend only answers calls, and isn't one.
+  backends:
+    serviceRefs:
+      - {name: sipbench}
   eventSocket:
     passwordSecretRef: {name: freeswitch-event-socket, key: password}
   dispatcher:
     setID: 1
     configMapName: edge-dispatcher
     transport: udp
+    # Calls out through the edge at once, fleet-wide (docs/outbound.md); sipbench's outbound-fleet-limit places a
+    # third.
+    maxOutboundCalls: 2
     # No jsonrpcURL: the KamailioCluster reads this list and drives its own pods.
