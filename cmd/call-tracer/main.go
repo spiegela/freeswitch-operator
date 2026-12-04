@@ -35,11 +35,11 @@ import (
 // options are the tracer's flags; secrets come from the environment.
 type options struct {
 	hepListen, httpListen, otlp, names, header string
-	grace, setup, maxAge                        time.Duration
-	maxCalls                                    int
-	clusters, conversationHeader                string
-	cdrWebhook, cdrOTLP                         string
-	cdrMigrate                                  bool
+	grace, setup, maxAge                       time.Duration
+	maxCalls                                   int
+	clusters, conversationHeader               string
+	cdrWebhook, cdrOTLP                        string
+	cdrMigrate                                 bool
 }
 
 func main() {
