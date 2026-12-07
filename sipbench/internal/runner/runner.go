@@ -317,6 +317,17 @@ func rtpStats(med *diago.DialogMedia) *RTPStats {
 	}
 }
 
+// withoutEdge is s without its Peers and routes when the run has no Kamailio (no proxy), which leaves nothing to
+// create them for: a scenario that runs either way (a transfer, which goes to TRANSFER_HOST without one) runs without.
+func (r *Runner) withoutEdge(s *scenario.Scenario) *scenario.Scenario {
+	if r.cfg.Caps["proxy"] || (len(s.Peers) == 0 && len(s.Routes) == 0) {
+		return s
+	}
+	cp := *s
+	cp.Peers, cp.Routes = nil, nil
+	return &cp
+}
+
 // Run runs one scenario.
 func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 	start := time.Now()
@@ -328,13 +339,7 @@ func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 		res.Reason = "needs " + strings.Join(missing, ", ")
 		return res
 	}
-	if !r.cfg.Caps["proxy"] && (len(s.Peers) > 0 || len(s.Routes) > 0) {
-		// Without Kamailio there is nothing to create a scenario's Peers and routes for: one that runs either way (a
-		// transfer, which goes to TRANSFER_HOST without one) leaves them out.
-		cp := *s
-		cp.Peers, cp.Routes = nil, nil
-		s = &cp
-	}
+	s = r.withoutEdge(s)
 	// Metric baselines before anything is sent, and outside the scenario's own deadline: settling one takes a
 	// scrape interval or more. The checks themselves come last.
 	if len(s.Metrics) > 0 {
