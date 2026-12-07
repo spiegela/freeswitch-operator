@@ -155,7 +155,8 @@ originating carrier does, and it gives full (A) attestation only when it knows t
   in the `route` htable (`r::<rule>::cid::<number>`), so checking costs one lookup.
 - **A number in the list goes out as is.** Any other number is replaced by `default`. With no `default`, the call
   is refused with `403 Caller ID Not Allowed`. Both outcomes are counted (`kamailio_caller_id_total{route,outcome}`:
-  `kept`, `replaced`, `refused`).
+  `kept`, `replaced`, `refused`, and `transfer` for a transfer leg sent with the caller's number,
+  [#52](transfers.md#caller-id-on-a-transfer)).
 - **An outbound rule must have `SetCallerID`.** CEL enforces this, so no call leaves with a number nobody chose.
 - **Where the peer takes it:** the From user, in the Peer's number format, with the Peer's From host (`hosts.from`).
   This is TeamUp's shape (#50: no `P-Asserted-Identity`), and every peer known today takes it there. A Peer field for

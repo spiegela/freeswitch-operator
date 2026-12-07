@@ -19,6 +19,10 @@
 #   bridge      an inbound route's call (X-Edge-Route: in/to-ai) reaches voice-ai with the caller's number and name
 #   suspended   out/stopped: 403 Route Suspended; lifted over JSON-RPC (htable.sets suspended), it goes through;
 #               out/us suspended the same way, the next +1 call is refused at once
+#   transfer    a transfer leg (X-Edge-Transfer: edge) from an unlisted caller reaches carrier-a with the caller's
+#               number, a Diversion from the rule's default, X-Conversation-Id and X-CID but no other X- header;
+#               under out/tenant (transfers: Rule) the caller ID check applies, with no Diversion; a ring-out
+#               (CANCEL with cause 19) and an unroutable target are counted
 #   limits      the pbx's one call ringing, a second gets 503 Peer Limit; east's one call ringing, a second gets
 #               503 Outbound Limit; the gauges show them, and the caller ID counter its outcomes
 #   hack/check-kamailio-outbound.sh <rendered config dir> <kamailio image>
@@ -170,6 +174,35 @@ has "carrier-a's INVITE" "$(got peer-a ob-lifted)" "INVITE sip:33155512300@172.3
 rpc htable.sets '["suspended","out/us","1"]' >/dev/null
 has "east's replies" "$(invite east ob-us-stopped "sip:+15551230000@$K" "<sip:+15550100@172.30.0.31>")" "SIP/2.0 403 Route Suspended"
 rpc htable.sets '["suspended","out/us","0"]' >/dev/null
+
+echo "transfer"
+r=$(invite east xf-busy "sip:+15551230000@$K" '"Jane Caller" <sip:+15557770000@172.30.0.31>' "X-Edge-Transfer: edge" \
+  "X-Conversation-Id: conv-1" "X-Junk: no" "X-CID: trace-1")
+has "carrier-a's transfer leg" "$(got peer-a xf-busy)" "INVITE sip:15551230000@172.30.0.41:5060 SIP/2.0" \
+  "From: <sip:15557770000@sbc.example.test>;tag=xf-busy" "Diversion: <sip:15550100@sbc.example.test>;reason=deflection" \
+  "X-Conversation-Id: conv-1" "X-CID: trace-1" "!X-Junk:.*" "!X-Edge-.*"
+has "east's replies" "$r" "SIP/2.0 486 Busy Here"
+invite west xf-rule "sip:700115551230000@$K" "<sip:15557777777@172.30.0.32>" "X-Edge-Transfer: edge" >/dev/null
+has "the pbx's transfer leg" "$(got peer-a xf-rule)" "From: <sip:\+15550170@172.30.0.32>;tag=xf-rule" "!Diversion:.*"
+has "east's replies" "$(invite east xf-none "sip:+815551230000@$K" "<sip:+15557770000@172.30.0.31>" "X-Edge-Transfer: edge")" \
+  "SIP/2.0 403 No Route"
+invite east xf-ring "sip:+15551230180@$K" "<sip:+15557770000@172.30.0.31>" "X-Edge-Transfer: edge" >/dev/null
+docker exec -i fso-east python3 /p.py send $K >/dev/null <<EOF
+CANCEL sip:+15551230180@$K SIP/2.0
+Via: SIP/2.0/UDP 172.30.0.31:5098;branch=z9hG4bK-xf-ring
+From: <sip:+15557770000@172.30.0.31>;tag=xf-ring
+To: <sip:+15551230180@$K>
+Call-ID: xf-ring
+CSeq: 1 CANCEL
+Reason: Q.850;cause=19;text="NO_ANSWER"
+Max-Forwards: 70
+EOF
+m=$(metrics)
+has "the metrics" "$m" 'kamailio_transfers_total\{peer="carrier-a", mode="edge", outcome="busy"\} 1( .*)?' \
+  'kamailio_transfers_total\{peer="pbx", mode="edge", outcome="busy"\} 1( .*)?' \
+  'kamailio_transfers_total\{peer="none", mode="edge", outcome="unroutable"\} 1( .*)?' \
+  'kamailio_transfers_total\{peer="carrier-a", mode="edge", outcome="no_answer"\} 1( .*)?' \
+  'kamailio_caller_id_total\{route="out/us", outcome="transfer"\} 2( .*)?'
 
 echo "limits"
 invite west ob-pbx1 "sip:700115551230180@$K" "<sip:15550170@172.30.0.32>" >/dev/null

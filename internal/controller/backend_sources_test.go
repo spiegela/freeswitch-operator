@@ -92,3 +92,19 @@ func TestBackendSources(t *testing.T) {
 		t.Errorf("no Kamailio: %q %v", a, err)
 	}
 }
+
+func TestTransfersInfo(t *testing.T) {
+	for _, tc := range []struct {
+		t    *sipv1alpha1.FleetTransfers
+		want string
+	}{
+		{nil, "ring=30\nnotify=10\nhosts="},
+		{&sipv1alpha1.FleetTransfers{Headers: []string{"X-A"}}, "ring=30\nnotify=10\nhosts="},
+		{&sipv1alpha1.FleetTransfers{RingSeconds: 45, NotifySeconds: 5, Hosts: []string{"sip.edge.example", "10.0.0.9"}},
+			"ring=45\nnotify=5\nhosts=sip.edge.example 10.0.0.9"},
+	} {
+		if got := transfersInfo(tc.t); got != tc.want {
+			t.Errorf("transfersInfo(%+v) = %q, want %q", tc.t, got, tc.want)
+		}
+	}
+}

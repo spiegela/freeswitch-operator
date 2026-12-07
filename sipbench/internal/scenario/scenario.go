@@ -111,8 +111,9 @@ type PeerAuth struct {
 // PeerDestination is one of a Peer's destinations: a SIP endpoint the runner serves for the scenario, which answers
 // OPTIONS with 200, and an INVITE with 200 and an SDP offer of silence, and records the calls that reach it.
 type PeerDestination struct {
-	// Endpoint names it: a lower-case letter, a to z, on port PeerEndpointPort plus its place in the alphabet; or
-	// PeerEndpointMock, the mock backend, which then plays the peer (its routes' require and challenge).
+	// Endpoint names it: a lower-case letter, a to z, on port PeerEndpointPort plus its place in the alphabet;
+	// PeerEndpointMock, the mock backend, which then plays the peer (its routes' require and challenge); or
+	// PeerEndpointTarget, the runner's transfer target.
 	Endpoint string `yaml:"endpoint"`
 	// HealthCheck is the destination's healthCheck: false, and Kamailio must never probe it.
 	HealthCheck *bool `yaml:"healthCheck,omitempty"`
@@ -123,6 +124,10 @@ const PeerEndpointPort = 5091
 
 // PeerEndpointMock as a destination's endpoint is the mock backend's SIP address: the scenario must require mock.
 const PeerEndpointMock = "mock"
+
+// PeerEndpointTarget as a destination's endpoint is the runner's transfer target (its expect.target), for a
+// transfer placed through Kamailio.
+const PeerEndpointTarget = "target"
 
 // PeerAvailable is a Peer's Available condition message to wait for.
 type PeerAvailable struct {
@@ -1503,6 +1508,9 @@ func (s *Scenario) validateDestinations(peers map[string]bool) error {
 				if !slices.Contains(s.Requires, "mock") {
 					return fmt.Errorf("peer %q: endpoint %s needs requires: [mock]", p.Name, PeerEndpointMock)
 				}
+				continue
+			}
+			if d.Endpoint == PeerEndpointTarget {
 				continue
 			}
 			if len(d.Endpoint) != 1 || d.Endpoint[0] < 'a' || d.Endpoint[0] > 'z' || endpoints[d.Endpoint] {
