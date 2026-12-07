@@ -3,8 +3,10 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -20,6 +22,8 @@ var kamailioConfigCases = map[string]kamailioConfigData{
 	"no-sets":  {Name: "edge", SIPPort: 5060, RPCPort: 5070, MetricsPort: 5071, DispatcherList: kamailioDispatcher, TablesDir: cfgTablesDir},
 	"capture": {Name: "edge", SIPPort: 5060, RPCPort: 5070, MetricsPort: 5071, DispatcherList: kamailioDispatcher, TablesDir: cfgTablesDir,
 		Sets: []int32{1}, Capture: &sipv1alpha1.SIPCaptureSpec{Address: "call-tracer.monitoring.svc.cluster.local:9060", CaptureID: 7}},
+	"tls": {Name: "edge", SIPPort: 5060, RPCPort: 5070, MetricsPort: 5071, DispatcherList: kamailioDispatcher, TablesDir: cfgTablesDir,
+		Sets: []int32{1}, TLS: &kamailioTLSConfig{Port: 5061, ServerName: "sbc.example.test"}},
 }
 
 // cfgTablesDir is where make check-kamailio-cfg mounts the tables TestKamailioConfigRenders writes: Kamailio loads
@@ -36,9 +40,9 @@ func writeTables(t *testing.T, dir string, claims []sourceClaim, routes []sipv1a
 	address, _ := addressTable(claims)
 	matches, _ := peerMatchTable(claims)
 	list, _ := combineDispatcherLists(nil)
-	peerList, _ := peerDispatcherList(peerSets)
+	peerList, _ := peerDispatcherList(peerSets, false)
 	list += peerList
-	peers, _ := peerTable(peerSets, b.entries)
+	peers, _ := peerTable(peerSets, b.entries, false)
 	cred, _ := b.credTable()
 	tags := make([]string, 0, len(claims))
 	for _, c := range claims {
@@ -129,6 +133,25 @@ func TestKamailioConfigRenders(t *testing.T) {
 		ob := renderPeerBehaviour(opeers, ofleets, nil)
 		ob.cred = ocred
 		writeTables(t, filepath.Join(out, "tables-outbound"), nil, routes, ofleets, ob, osets...)
+		// The tls case's listener and profiles, in the two tables every case is checked with: one TLS Peer with its
+		// own CA, one on the public roots.
+		later := testNow.Add(365 * 24 * time.Hour)
+		root, _ := newTestCert(t, "root", nil, true, nil, later)
+		leaf, key := newTestCert(t, "sbc", root, false, []string{"sbc.example.test"}, later)
+		tlsPeers := []*sipv1alpha1.Peer{
+			{ObjectMeta: metav1.ObjectMeta{Name: "pbx"}, Spec: sipv1alpha1.PeerSpec{Transport: ptr.To(sipv1alpha1.PeerTransportTLS),
+				TLS: &sipv1alpha1.PeerTLS{CASecretRef: &sipv1alpha1.PeerSecretRef{Name: "pbx-ca"}, Verify: sipv1alpha1.PeerTLSVerifyChainOnly}}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "carrier"}, Spec: sipv1alpha1.PeerSpec{Transport: ptr.To(sipv1alpha1.PeerTransportTLS)}},
+		}
+		tt := renderTLSTables(cfgTablesDir, &servedCertificate{cert: slices.Concat(leaf.pem, root.pem), key: key}, tlsPeers, map[string][]byte{"pbx": root.pem})
+		tt.files[tlsCertKey], tt.files[tlsKeyKey] = string(slices.Concat(leaf.pem, root.pem)), string(key)
+		for _, dir := range []string{"tables", "tables-open"} {
+			for name, body := range tt.files {
+				if err := os.WriteFile(filepath.Join(out, dir, name), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 	}
 	for name, d := range kamailioConfigCases {
 		cfg, err := renderKamailioConfig(d)
