@@ -8,6 +8,7 @@ name: Publish images
 #   ghcr.io/spiegela/freeswitch-base       FreeSWITCH 1.11.4 built from source, to build on (images/freeswitch-base)
 #   ghcr.io/spiegela/freeswitch            the edge's FreeSWITCH on that base, cut down (images/freeswitch)
 #   ghcr.io/spiegela/sipbench              the bench: sipbench, mockbackend, lkagent (sipbench/Dockerfile)
+#   ghcr.io/spiegela/kamailio              the edge's Kamailio: kamailio-ci 6.0 with verify_server_name (images/kamailio)
 #
 # Each is built for linux/amd64 and linux/arm64. A release (a push to main) is tagged `latest` and
 # `sha-<short commit>`; a `v*` tag adds its version (`1.2.3` and `1.2`). It runs only on the public GitHub
@@ -173,14 +174,18 @@ jobs:
             context: sipbench
             target: ""
             description: SIP test bench for the FreeSWITCH edge
+          - image: kamailio
+            context: images/kamailio
+            target: ""
+            description: Kamailio 6.0 for the FreeSWITCH edge, with the tls module's verify_server_name backported
     steps:
       - name: Clone the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # images/freeswitch compiles mod_speech_detect against the target's own headers, so its arm64 build runs
-      # emulated (one module; the base it builds on is native).
+      # images/freeswitch compiles mod_speech_detect, and images/kamailio the tls module, against the target's own
+      # headers, so their arm64 builds run emulated (one module each; FreeSWITCH's base is native).
       # The Go images cross-compile on the runner's own platform.
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0

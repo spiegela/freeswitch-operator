@@ -5,15 +5,14 @@
 # Drop this image, and go back to kamailio-ci itself, once a Kamailio release the edge can run includes
 # verify_server_name (upstream f9ef0ddd23, on master since 2026-10-23; not in 6.0.9 or 6.1.6).
 #
-#   docker build -t kamailio:dev images/kamailio
+#   docker build -t kamailio:dev images/kamailio      (make kamailio-image; published as ghcr.io/spiegela/kamailio)
 #
-# The build stage is the same Alpine release as the base, so tls.so links against the same libssl3 (3.5; the
-# headers may be a patch release ahead of the base's library, which OpenSSL keeps compatible), and it builds
+# The build stage is the same Alpine release as the base, so tls.so links against the same libssl3, and it builds
 # from the commit the base's version tag names, with CMake and Kamailio's default options, as upstream builds the
 # base: the core refuses a module whose version string (aarch64/Linux, from CMake) or build flags (kamailio -V)
 # differ from its own.
 
-ARG BASE=ghcr.io/kamailio/kamailio-ci:6.0-alpine@sha256:b3f60a1d3f3dd0602cb750859c2ac1458ae4159d0678ab31b22f6c598f8eca9f
+ARG KAMAILIO_BASE=ghcr.io/kamailio/kamailio-ci:6.0-alpine@sha256:b3f60a1d3f3dd0602cb750859c2ac1458ae4159d0678ab31b22f6c598f8eca9f
 
 FROM alpine:3.24.1@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b AS build
 ARG KAMAILIO_VERSION=6.0.8
@@ -29,5 +28,7 @@ RUN for p in /patches/*.patch; do git apply --verbose "$p"; done \
  && find build -name tls.so -exec cp {} /tls.so \; \
  && strip /tls.so
 
-FROM ${BASE}
+FROM ${KAMAILIO_BASE}
+# apk upgrade: security fixes Alpine has released since the base was built, libssl3 among them.
+RUN apk upgrade --no-cache
 COPY --from=build /tls.so /usr/lib/kamailio/modules/tls.so
