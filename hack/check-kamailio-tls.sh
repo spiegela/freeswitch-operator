@@ -1,31 +1,42 @@
 #!/usr/bin/env bash
-# What the TLS design (docs/tls-srtp.md, "What the build checks first") relies on, checked in the pinned Kamailio
-# image before the operator renders any of it (make check-kamailio-tls). Kamailio "edge" (.10) has a UDP listener
-# and a TLS one named public-tls; "pbx" (.20) is a peer with a TLS listener, that also sends to the edge over TLS
-# when a request reaches it over UDP with "X-Go: edge". A UDP client (.50) drives both; .40 records what the edge
+# What the TLS design (docs/tls-srtp.md, "What the build checks first") relies on, checked in the edge's Kamailio
+# image (images/kamailio: the pinned kamailio-ci with verify_server_name) before the operator renders any of it
+# (make check-kamailio-tls). Kamailio "edge" (.10) has a UDP listener and a TLS one named public-tls. "pbx-a" (.20)
+# and "pbx-b" (.21) are the two destinations of one peer, with TLS listeners; pbx-a also sends to the edge over TLS
+# when a request reaches it over UDP with "X-Go: edge". A UDP client (.50) drives them; .40 records what the edge
 # relays to a UDP backend, and .30 collects the edge's HEP copies. Certificates come from the host's openssl: CA a
-# (edge, pbx), CA b (nobody's).
-#   modules      tls.so and nathelper.so load, with tls_threads_mode 2, jsonrpcs, dispatcher probing and tcpops
+# (the edge, the peer), CA b (nobody's).
+#
+# Client profiles are [client:any] with a server_id (the Peer) and a placeholder server_name no SNI ever matches
+# (<peer>.peer.invalid), so the profile is picked by server_id alone; the real name goes in $xavp(tls=>server_name),
+# which is both the SNI sent and, with verify_server_name, the name the certificate must hold.
+#   modules      the edge starts: tls.so (with verify_server_name) and nathelper.so load, with tls_threads_mode 2,
+#                jsonrpcs, rtimer, uac and tcpops
 #   served       the listener serves edge certificate 1
-#   reload       tls.reload loads certificate 2 and a tls.cfg with a new client profile, live; the pbx's
+#   reload       tls.reload loads certificate 2 and a tls.cfg with a new client profile, live; pbx-a's
 #                connection to the edge is the same connection after it
 #   bad-file     tls.reload of a broken certificate fails, and certificate 2 stays served
-#   profile      $xavp(tls=>server_id) picks the client profile: pbx-a's CA reaches the pbx, CA b's doesn't
-#   name         with a certificate for another name from CA a, says whether verify_certificate checks the name
-#   probe        the dispatcher probes the pbx over TLS from public-tls (sockname), and the probe uses pbx-a's
-#                profile (set in event_route[tm:local-request]), so the destination is active
+#   profile      $xavp(tls=>server_id) picks the client profile: the peer's CA reaches pbx-a, CA b's doesn't, even
+#                with the same server name in the xavp
+#   name         pbx-a with a certificate for another name from CA a: refused by the Full profile
+#                (verify_server_name), taken by the ChainOnly one
 #   alias        set_contact_alias() on an INVITE that came over TLS, relayed to UDP; a request to that Contact
-#                comes back through handle_ruri_alias() over the pbx's own connection
-#   conn         a request to the pbx's latest connection (address and conid kept in an htable) goes over it;
-#                once that connection is gone (tcp_conid_alive), it goes to the pbx's listener instead
+#                comes back through handle_ruri_alias() over pbx-a's own connection
+#   conn         a request to pbx-a's latest connection (address and conid kept in an htable) goes over it;
+#                once that connection is gone (tcp_conid_alive), it goes to pbx-a's listener instead
+#   probe        the dispatcher doesn't ping the TLS destinations (flags 1: inactive, not probing); an rtimer route
+#                sends each an OPTIONS through the edge's own request route, which relays it with the Peer's
+#                profile, and the answer sets the destination's state with dispatcher.set_state: both go active
+#   failover     pbx-a stopped: its probes fail and it goes inactive, and a call to the set reaches pbx-b; pbx-a
+#                back: active again
 #   capture      siptrace's HEP copy of a request that came over TLS is in clear
-#   hack/check-kamailio-tls.sh <kamailio image>
+#   hack/check-kamailio-tls.sh <kamailio image>     (KEEP=1 keeps the containers and files)
 set -euo pipefail
 IMAGE="$1"
 net=fso-tls-test
 port=15061 # the edge's TLS listener on the host's loopback, for openssl s_client
 cleanup() {
-  docker rm -f fso-tls-edge fso-tls-pbx fso-tls-hep fso-tls-backend >/dev/null 2>&1 || true
+  docker rm -f fso-tls-edge fso-tls-pbx-a fso-tls-pbx-b fso-tls-hep fso-tls-backend >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   rm -rf "${work:-}"
 }
@@ -64,21 +75,10 @@ cp "$pki/pbx.key" "$work/pbx-good/pbx.key"
 cp "$pki/pbx-other.crt" "$work/pbx-name/pbx.crt"
 cp "$pki/pbx-other.key" "$work/pbx-name/pbx.key"
 
-# The edge's client profiles: CA b's from the start, pbx-a's only after the reload.
-profile_b='[client:any]
-server_id = pbx-wrongca
-server_name = pbx-a.example
-verify_certificate = yes
-require_certificate = yes
-ca_list = /edge/root-b.pem
-'
-profile_a='[client:any]
-server_id = pbx-a
-server_name = pbx-a.example
-verify_certificate = yes
-require_certificate = yes
-ca_list = /edge/root-a.pem
-'
+profile() { # server-id ca verify-server-name
+  printf '[client:any]\nserver_id = %s\nserver_name = %s.peer.invalid\nverify_certificate = yes\n' "$1" "$1"
+  printf 'require_certificate = yes\nverify_server_name = %s\nca_list = /edge/%s.pem\n\n' "$3" "$2"
+}
 edge_tls() { # extra client profiles
   cat <<EOF
 [server:default]
@@ -92,12 +92,16 @@ verify_certificate = yes
 require_certificate = yes
 ca_list = /etc/ssl/certs/ca-certificates.crt
 
-$profile_b
+$(profile pbx-wrongca root-b yes)
 $1
 EOF
 }
-edge_tls "" >"$work/edge/tls.cfg"
-printf '100 sip:172.29.0.20:5061;transport=tls 0 0 sockname=public-tls\n' >"$work/edge/dispatcher.list"
+# The peer's Full profile comes with the reload; its ChainOnly twin is there from the start.
+edge_tls "$(profile pbx-a-chain root-a no)" >"$work/edge/tls.cfg"
+cat >"$work/edge/dispatcher.list" <<'EOF'
+100 sip:172.29.0.20:5061;transport=tls 1 2 sockname=public-tls
+100 sip:172.29.0.21:5061;transport=tls 1 1 sockname=public-tls
+EOF
 
 cat >"$work/edge/edge.cfg" <<'EOF'
 #!KAMAILIO
@@ -106,7 +110,7 @@ log_stderror=yes
 children=2
 tcp_children=2
 enable_tls=yes
-# OpenSSL 3 with processes that start threads (JSON-RPC over HTTP, the dispatcher's timer): a core setting in 6.0.
+# OpenSSL 3 with processes that start threads (JSON-RPC over HTTP, timers): a core setting in 6.0.
 tls_threads_mode=2
 tcp_accept_no_cl=yes
 # Longer than the longest call the design expects (4 h 10 min), so a quiet peer's connection outlives its calls.
@@ -134,6 +138,9 @@ loadmodule "corex.so"
 loadmodule "xhttp.so"
 loadmodule "jsonrpcs.so"
 loadmodule "siptrace.so"
+loadmodule "rtimer.so"
+loadmodule "rr.so"
+loadmodule "uac.so"
 
 modparam("tls", "config", "/edge/tls.cfg")
 modparam("tls", "xavp_cfg", "tls")
@@ -141,24 +148,39 @@ modparam("tls", "connection_timeout", 15000)
 modparam("ctl", "binrpc", "unix:/tmp/kamailio_ctl")
 modparam("jsonrpcs", "transport", 1)
 modparam("htable", "htable", "conn=>size=4;")
+modparam("htable", "htable", "peer=>size=4;")
 modparam("dispatcher", "list_file", "/edge/dispatcher.list")
+# UDP destinations would still be pinged (flag 8); the TLS ones have their own probe below.
 modparam("dispatcher", "ds_ping_interval", 2)
-modparam("dispatcher", "ds_probing_mode", 1)
-modparam("dispatcher", "ds_probing_threshold", 1)
-modparam("dispatcher", "ds_inactive_threshold", 1)
-modparam("dispatcher", "ds_ping_from", "sip:edge@172.29.0.10")
+modparam("dispatcher", "ds_probing_mode", 0)
 modparam("siptrace", "duplicate_uri", "sip:172.29.0.30:9060")
 modparam("siptrace", "hep_mode_on", 1)
 modparam("siptrace", "hep_version", 3)
 modparam("siptrace", "trace_to_database", 0)
 modparam("siptrace", "trace_on", 1)
 modparam("siptrace", "trace_mode", 1)
+modparam("rtimer", "timer", "name=tlsprobe;interval=2;mode=1;")
+modparam("rtimer", "exec", "timer=tlsprobe;route=TLS_PROBE")
+
+# What the operator's peer table would hold, keyed by host:port: each TLS destination's set and Peer, and each
+# Peer's name. "probing" is the check's switch, so the probes don't open connections the earlier checks rule out.
+event_route[htable:mod-init] {
+	$sht(peer=>tlsdst::172.29.0.20:5061) = 100;
+	$sht(peer=>tlsdst::172.29.0.21:5061) = 100;
+	$sht(peer=>tlspeer::172.29.0.20:5061) = "pbx-a";
+	$sht(peer=>tlspeer::172.29.0.21:5061) = "pbx-a";
+	$sht(peer=>tlsname::pbx-a) = "pbx-a.example";
+	$sht(peer=>probing) = 0;
+}
 
 request_route {
 	xlog("L_ERR", "in $rm $ru from $si:$sp proto $pr conid $conid callid $ci\n");
 	if (is_method("ACK")) {
 		t_relay();
 		exit;
+	}
+	if ($si == "172.29.0.10" && $hdr(X-Probe-Dst) != $null) {
+		route(PROBE);
 	}
 	if ($pr == "tls") {
 		if (is_method("OPTIONS")) {
@@ -186,10 +208,20 @@ request_route {
 			xlog("L_ERR", "conn: over $du\n");
 		} else {
 			$du = "sip:172.29.0.20:5061;transport=tls";
-			$xavp(tls=>server_id) = "pbx-a";
-			$xavp(tls[0]=>server_name) = "pbx-a.example";
+			route(PEER_TLS);
 			xlog("L_ERR", "conn: gone, to $du\n");
 		}
+		t_relay();
+		exit;
+	}
+	if ($hdr(X-Mode) == "set") {
+		if (!ds_select_dst("100", "8")) {
+			sl_send_reply("503", "No Destination");
+			exit;
+		}
+		xlog("L_ERR", "set: to $du\n");
+		route(PEER_TLS);
+		t_on_failure("NEXT");
 		t_relay();
 		exit;
 	}
@@ -203,13 +235,66 @@ request_route {
 	sl_send_reply("404", "No Mode");
 }
 
-# The dispatcher's probes are local requests: pick the peer's client profile here.
-event_route[tm:local-request] {
-	xlog("L_ERR", "local-request $rm $ru\n");
-	if ($ru =~ "172\.29\.0\.20:5061") {
-		$xavp(tls=>server_id) = "pbx-a";
-		$xavp(tls[0]=>server_name) = "pbx-a.example";
+# The Peer's client profile and name for a TLS destination in $du.
+route[PEER_TLS] {
+	$var(peer) = $sht(peer=>tlspeer::$(du{uri.host}):$(du{uri.port}));
+	if ($var(peer) == $null) return;
+	$xavp(tls=>server_id) = $var(peer);
+	$xavp(tls[0]=>server_name) = $sht(peer=>tlsname::$var(peer));
+}
+
+# One TLS destination's probe, which the timer sent the edge itself: relayed like a call, with the Peer's profile.
+route[PROBE] {
+	$avp(probe) = $hdr(X-Probe-Dst);
+	$avp(probeset) = $sht(peer=>tlsdst::$avp(probe));
+	remove_hf("X-Probe-Dst");
+	$ru = "sip:" + $avp(probe) + ";transport=tls";
+	$du = $ru;
+	route(PEER_TLS);
+	t_set_fr(3000, 3000);
+	t_on_reply("PROBE_REPLY");
+	t_on_failure("PROBE_FAILED");
+	t_relay();
+	exit;
+}
+
+onreply_route[PROBE_REPLY] {
+	if ($rs =~ "^2") {
+		jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["a",$avp(probeset),"sip:$avp(probe);transport=tls"],"id":1}');
 	}
+}
+
+failure_route[PROBE_FAILED] {
+	xlog("L_ERR", "probe: $avp(probe) failed\n");
+	jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["i",$avp(probeset),"sip:$avp(probe);transport=tls"],"id":1}');
+}
+
+failure_route[NEXT] {
+	if (t_check_status("480")) exit;
+	if (ds_next_dst()) {
+		xlog("L_ERR", "set: next $du\n");
+		route(PEER_TLS);
+		t_on_failure("NEXT");
+		t_relay();
+	}
+}
+
+# Every TLS destination the peer table names gets an OPTIONS, through the edge's own request route.
+route[TLS_PROBE] {
+	if ($sht(peer=>probing) != 1) return;
+	sht_iterator_start("it", "peer");
+	while (sht_iterator_next("it")) {
+		if ($shtitkey(it) =~ "^tlsdst::") {
+			$uac_req(all) = $null;
+			$uac_req(method) = "OPTIONS";
+			$uac_req(ruri) = "sip:172.29.0.10:5060";
+			$uac_req(furi) = "sip:probe@172.29.0.10";
+			$uac_req(turi) = "sip:probe@172.29.0.10";
+			$uac_req(hdrs) = "X-Probe-Dst: " + $(shtitkey(it){s.substr,8,0}) + "\r\n";
+			uac_req_send();
+		}
+	}
+	sht_iterator_end("it");
 }
 
 event_route[xhttp:request] {
@@ -225,8 +310,8 @@ children=1
 tcp_children=1
 enable_tls=yes
 tls_threads_mode=2
-listen=udp:172.29.0.20:5060
-listen=tls:172.29.0.20:5061
+listen=udp:0.0.0.0:5060
+listen=tls:0.0.0.0:5061
 loadmodule "tls.so"
 loadmodule "sl.so"
 loadmodule "tm.so"
@@ -246,7 +331,7 @@ request_route {
 		sl_send_reply("200", "OK");
 		exit;
 	}
-	sl_send_reply("480", "pbx-a");
+	sl_send_reply("480", "$env(PBX)");
 }
 EOF
 cat >"$work/pbx-tls.cfg" <<'EOF'
@@ -262,17 +347,20 @@ require_certificate = yes
 ca_list = /pbx/root-a.pem
 EOF
 
-pbx() { # good|name
-  docker rm -f fso-tls-pbx >/dev/null 2>&1 || true
-  docker run -d --name fso-tls-pbx --network "$net" --ip 172.29.0.20 -v "$work/pbx-$1:/pbx:ro" \
-    -v "$work/pbx.cfg:/pbx.cfg:ro" -v "$work/pbx-tls.cfg:/pbx-tls.cfg:ro" "$IMAGE" -m 64 -M 8 -f /pbx.cfg >/dev/null
+pbx() { # a|b good|name
+  local ip=20
+  [[ $1 == b ]] && ip=21
+  docker rm -f "fso-tls-pbx-$1" >/dev/null 2>&1 || true
+  docker run -d --name "fso-tls-pbx-$1" --network "$net" --ip "172.29.0.$ip" -e "PBX=pbx-$1" \
+    -v "$work/pbx-$2:/pbx:ro" -v "$work/pbx.cfg:/pbx.cfg:ro" -v "$work/pbx-tls.cfg:/pbx-tls.cfg:ro" \
+    "$IMAGE" -m 64 -M 8 -f /pbx.cfg >/dev/null
   sleep 2
 }
 docker run -d --name fso-tls-hep --network "$net" --ip 172.29.0.30 -v "$work/out:/out" busybox:1.37 \
   sh -c 'nc -lu -p 9060 > /out/hep.bin' >/dev/null
 docker run -d --name fso-tls-backend --network "$net" --ip 172.29.0.40 -v "$work/out:/out" busybox:1.37 \
   sh -c 'nc -lu -p 5060 > /out/backend.txt' >/dev/null
-pbx good
+pbx a good
 docker run -d --name fso-tls-edge --network "$net" --ip 172.29.0.10 -p "127.0.0.1:$port:5061" \
   -v "$work/edge:/edge" "$IMAGE" -m 128 -M 16 -f /edge/edge.cfg >/dev/null
 sleep 3
@@ -286,17 +374,30 @@ served() { # the SHA-256 fingerprint of the certificate the edge's listener serv
 }
 send() { # to-ip message: the first final reply (not 100), or nothing
   docker run --rm --network "$net" --ip 172.29.0.50 busybox:1.37 \
-    sh -c "printf '$2' | nc -u -w 6 -p 5060 $1 5060" 2>/dev/null | tr -d '\r' | grep '^SIP/2.0' |
+    sh -c "printf '$2' | nc -u -w 8 -p 5060 $1 5060" 2>/dev/null | tr -d '\r' | grep '^SIP/2.0' |
     grep -v '^SIP/2.0 100' | head -1 || true
 }
 request() { # method call-id extra-headers [request-uri]
   printf '%s %s SIP/2.0\\r\\nVia: SIP/2.0/UDP 172.29.0.50:5060;branch=z9hG4bK-%s\\r\\nFrom: <sip:t@172.29.0.50>;tag=1\\r\\nTo: <sip:pbx@pbx-a.example>\\r\\nCall-ID: %s\\r\\nCSeq: 1 %s\\r\\nContact: <sip:t@172.29.0.50:5060>\\r\\nMax-Forwards: 70\\r\\n%sContent-Length: 0\\r\\n\\r\\n' \
     "$1" "${4:-sip:pbx@pbx-a.example}" "$2" "$2" "$1" "$3"
 }
-pbx_got() { docker logs fso-tls-pbx 2>&1 | grep "pbx got $1" || true; }
+pbx_got() { docker logs "fso-tls-pbx-${2:-a}" 2>&1 | grep "pbx got $1" || true; }
 edge_conid() { # call-id: the edge's connection id for that request
   docker logs fso-tls-edge 2>&1 | grep "callid $1\$" | sed -n 's/.* conid \([0-9-]*\) .*/\1/p' | tail -1
 }
+state() { # host:port: the TLS destination's dispatcher flags (AX active, IX inactive)
+  kamcmd dispatcher.list 2>/dev/null | tr -d ' \n\t' | grep -o "URI:sip:$1;transport=tlsFLAGS:[A-Z][A-Z]" |
+    sed 's/.*FLAGS://' || true
+}
+wait_state() { # host:port flags
+  for _ in $(seq 20); do
+    [[ $(state "$1") == "$2" ]] && return 0
+    sleep 1
+  done
+  return 1
+}
+a=172.29.0.20:5061
+b=172.29.0.21:5061
 
 # modules
 if [[ $(docker inspect -f '{{.State.Running}}' fso-tls-edge) != true ]]; then
@@ -304,23 +405,22 @@ if [[ $(docker inspect -f '{{.State.Running}}' fso-tls-edge) != true ]]; then
   echo "tls check: FAILED (the edge didn't start)"
   exit 1
 fi
-# Probing waits for its own check, so no probe opens a connection to the pbx before the profile checks.
-kamcmd dispatcher.ping_active 0 >/dev/null
-echo "modules: the edge runs tls, nathelper, tcpops, dispatcher probing and jsonrpcs with tls_threads_mode 2"
+echo "modules: the edge runs tls (verify_server_name), nathelper, tcpops, rtimer, uac, dispatcher and jsonrpcs"
 
 # served
 got=$(served)
 echo "served: $got"
 [[ $got == "$(fingerprint "$pki/edge1.crt")" ]] || fail "the listener doesn't serve certificate 1"
 
-# reload: the pbx connects first, so there is a connection to keep.
+# reload: pbx-a connects first, so there is a connection to keep.
 r=$(send 172.29.0.20 "$(request OPTIONS tls-before 'X-Go: edge\r\n')")
-echo "reload: the pbx's OPTIONS before: ${r:-<none>}"
-[[ $r == "SIP/2.0 200 OK" ]] || fail "the pbx's OPTIONS over TLS wasn't answered"
+echo "reload: pbx-a's OPTIONS before: ${r:-<none>}"
+[[ $r == "SIP/2.0 200 OK" ]] || fail "pbx-a's OPTIONS over TLS wasn't answered"
 before=$(edge_conid tls-before)
 cp "$pki/edge2.crt" "$work/edge/edge.crt"
 cp "$pki/edge2.key" "$work/edge/edge.key"
-edge_tls "$profile_a" >"$work/edge/tls.cfg"
+edge_tls "$(profile pbx-a-chain root-a no)
+$(profile pbx-a root-a yes)" >"$work/edge/tls.cfg"
 out=$(kamcmd tls.reload 2>&1) || true
 [[ $out != error:* ]] || fail "tls.reload failed: $out"
 echo "reload: tls.reload says: $out"
@@ -329,10 +429,10 @@ echo "reload: served $got"
 [[ $got == "$(fingerprint "$pki/edge2.crt")" ]] || fail "certificate 2 isn't served after tls.reload"
 r=$(send 172.29.0.20 "$(request OPTIONS tls-after 'X-Go: edge\r\n')")
 after=$(edge_conid tls-after)
-echo "reload: the pbx's connection before ${before:-?}, after ${after:-?} (${r:-<none>})"
-[[ -n $before && $before == "$after" ]] || fail "the pbx's connection didn't survive tls.reload"
+echo "reload: pbx-a's connection before ${before:-?}, after ${after:-?} (${r:-<none>})"
+[[ -n $before && $before == "$after" ]] || fail "pbx-a's connection didn't survive tls.reload"
 
-# bad-file
+# bad-file (kamcmd exits 0 on an RPC error: read the reply)
 printf 'not a certificate\n' >"$work/edge/edge.crt"
 out=$(kamcmd tls.reload 2>&1) || true
 if [[ $out != error:* ]]; then
@@ -344,73 +444,86 @@ got=$(served)
 [[ $got == "$(fingerprint "$pki/edge2.crt")" ]] || fail "certificate 2 isn't served after a failed reload: $got"
 cp "$pki/edge2.crt" "$work/edge/edge.crt"
 
-# profile
+# profile: CA b's first, while no connection to pbx-a's listener exists to be reused.
 r=$(send 172.29.0.10 "$(request INFO tls-profile-b 'X-Profile: pbx-wrongca\r\n')")
-echo "profile: CA b: ${r:-<none>}"
-[[ $r != "SIP/2.0 480 pbx-a" ]] || fail "CA b's profile reached the pbx"
+echo "profile: CA b, with pbx-a.example in the xavp: ${r:-<none>}"
+[[ $r != "SIP/2.0 480 pbx-a" ]] || fail "CA b's profile reached pbx-a"
 r=$(send 172.29.0.10 "$(request INFO tls-profile-a 'X-Profile: pbx-a\r\n')")
-echo "profile: pbx-a's CA: ${r:-<none>}"
-[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "pbx-a's profile didn't reach the pbx"
+echo "profile: the peer's CA: ${r:-<none>}"
+[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "the peer's profile didn't reach pbx-a"
 
-# name
-pbx name
-r=$(send 172.29.0.10 "$(request INFO tls-name 'X-Profile: pbx-a\r\n')")
-if [[ $r == "SIP/2.0 480 pbx-a" ]]; then
-  name_checked=no
-else
-  name_checked=yes
-fi
-echo "name: a certificate for other.example, from pbx-a's CA, with server_name pbx-a.example: ${r:-<none>}" \
-  "(verify_certificate checks the name: $name_checked)"
-pbx good
+# name: a fresh pbx-a, and Full before ChainOnly, which would leave a connection behind.
+pbx a name
+r=$(send 172.29.0.10 "$(request INFO tls-name-full 'X-Profile: pbx-a\r\n')")
+echo "name: other.example's certificate, Full: ${r:-<none>}"
+[[ $r != "SIP/2.0 480 pbx-a" ]] || fail "the Full profile took a certificate for another name"
+docker logs fso-tls-edge 2>&1 | sed -n '/callid tls-name-full$/,$p' | grep -q 'certificate verify failed (sni: pbx-a.example)' ||
+  fail "the Full profile's refusal wasn't the certificate check"
+r=$(send 172.29.0.10 "$(request INFO tls-name-chain 'X-Profile: pbx-a-chain\r\n')")
+echo "name: other.example's certificate, ChainOnly: ${r:-<none>}"
+[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "the ChainOnly profile refused a certificate from the peer's CA"
+pbx a good
 
-# probe
-kamcmd dispatcher.ping_active 1 >/dev/null
-active=""
-for _ in $(seq 20); do
-  list=$(kamcmd dispatcher.list 2>/dev/null | tr -d ' \n\t')
-  [[ $list == *'URI:sip:172.29.0.20:5061;transport=tls'*'FLAGS:AP'* ]] && { active=yes; break; }
-  sleep 1
-done
-probes=$(pbx_got "OPTIONS .* proto tls" | grep -c . || true)
-echo "probe: the pbx got $probes OPTIONS over TLS; active: ${active:-no}"
-[[ $active == yes && $probes -ge 1 ]] || fail "the dispatcher's TLS probes didn't make the destination active: $list"
-
-# alias: an INVITE from the pbx over TLS, relayed to the UDP backend with the alias in its Contact.
+# alias: an INVITE from pbx-a over TLS, relayed to the UDP backend with the alias in its Contact.
 send 172.29.0.20 "$(request INVITE tls-alias 'X-Go: edge\r\n')" >/dev/null
 contact=$(tr -d '\r' <"$work/out/backend.txt" | grep -i '^Contact:' | head -1 | sed 's/^[^<]*<\([^>]*\)>.*/\1/')
 echo "alias: the backend got Contact $contact"
 [[ $contact == *';alias=172.29.0.20~'*'~3' ]] || fail "set_contact_alias() didn't add a TLS alias"
 r=$(send 172.29.0.10 "$(request INFO tls-alias-back 'X-Mode: alias\r\n' "$contact")")
 echo "alias: a request to it: ${r:-<none>}"
-[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "a request to the aliased Contact didn't reach the pbx"
-[[ -n $(pbx_got "INFO sip:t@172.29.0.50:5060 proto tls") ]] || fail "the pbx didn't get it over TLS"
+[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "a request to the aliased Contact didn't reach pbx-a"
+[[ -n $(pbx_got "INFO sip:t@172.29.0.50:5060 proto tls") ]] || fail "pbx-a didn't get it over TLS"
 
-# conn: refresh the pbx's latest connection, then use it.
+# conn: refresh pbx-a's latest connection, then use it.
 send 172.29.0.20 "$(request OPTIONS tls-conn-refresh 'X-Go: edge\r\n')" >/dev/null
 r=$(send 172.29.0.10 "$(request INFO tls-conn-1 'X-Mode: conn\r\n')")
-echo "conn: over the pbx's connection: ${r:-<none>} ($(docker logs fso-tls-edge 2>&1 | grep 'conn: ' | tail -1))"
-[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "a request over the pbx's latest connection didn't reach it"
+echo "conn: over pbx-a's connection: ${r:-<none>}"
+[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "a request over pbx-a's latest connection didn't reach it"
 docker logs fso-tls-edge 2>&1 | grep 'conn: ' | tail -1 | grep -q 'conn: over sip:172.29.0.20:' ||
-  fail "the request didn't go over the pbx's connection"
-pbx good
+  fail "the request didn't go over pbx-a's connection"
+pbx a good
 r=$(send 172.29.0.10 "$(request INFO tls-conn-2 'X-Mode: conn\r\n')")
-echo "conn: once it's gone: ${r:-<none>} ($(docker logs fso-tls-edge 2>&1 | grep 'conn: ' | tail -1))"
-[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "with the connection gone, the request didn't reach the pbx's listener"
+echo "conn: once it's gone: ${r:-<none>}"
+[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "with the connection gone, the request didn't reach pbx-a's listener"
 docker logs fso-tls-edge 2>&1 | grep 'conn: ' | tail -1 | grep -q 'conn: gone' ||
   fail "a gone connection was still taken as alive"
+
+# probe: both start inactive, unpinged; the probes make them active.
+pbx b good
+echo "probe: before the probes: a $(state "$a"), b $(state "$b")"
+[[ $(state "$a") == IX && $(state "$b") == IX ]] || fail "the TLS destinations didn't start inactive and unpinged"
+kamcmd htable.seti peer probing 1 >/dev/null
+if ! { wait_state "$a" AX && wait_state "$b" AX; }; then
+  fail "the TLS destinations didn't go active: a $(state "$a"), b $(state "$b")"
+fi
+probes=$(pbx_got "OPTIONS sip:$b;transport=tls proto tls" b | wc -l | tr -d ' ')
+echo "probe: a $(state "$a"), b $(state "$b"); pbx-b got $probes OPTIONS over TLS"
+[[ $probes -ge 1 ]] || fail "pbx-b got no probe over TLS"
+
+# failover
+r=$(send 172.29.0.10 "$(request INVITE tls-set-1 'X-Mode: set\r\n')")
+echo "failover: a call to the set: ${r:-<none>}"
+[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "the call didn't reach pbx-a, the first destination"
+docker rm -f fso-tls-pbx-a >/dev/null
+wait_state "$a" IX || fail "pbx-a didn't go inactive once stopped: $(state "$a")"
+r=$(send 172.29.0.10 "$(request INVITE tls-set-2 'X-Mode: set\r\n')")
+echo "failover: pbx-a stopped ($(state "$a")): ${r:-<none>}"
+[[ $r == "SIP/2.0 480 pbx-b" ]] || fail "with pbx-a down, the call didn't reach pbx-b"
+pbx a good
+wait_state "$a" AX || fail "pbx-a didn't come back active: $(state "$a")"
+echo "failover: pbx-a back: $(state "$a")"
 
 # capture
 docker rm -f fso-tls-hep >/dev/null
 copies=$(grep -ac 'OPTIONS sip:pbx@pbx-a.example SIP/2.0' "$work/out/hep.bin" || true)
-echo "capture: HEP copies with the pbx's OPTIONS in clear: $copies"
+echo "capture: HEP copies with pbx-a's OPTIONS in clear: $copies"
 [[ $copies -ge 1 ]] || fail "siptrace didn't copy a request that came over TLS in clear"
 
 [[ $(docker inspect -f '{{.RestartCount}} {{.State.Running}}' fso-tls-edge) == "0 true" ]] || fail "the edge restarted"
 if [[ $rc == 0 ]]; then
-  echo "tls check: ok (verify_certificate checks the name: $name_checked)"
+  echo "tls check: ok"
 else
-  docker logs fso-tls-edge 2>&1 | tail -40
+  docker logs fso-tls-edge 2>&1 | grep -v "tcp_log_action\|quick connect" | tail -40
   echo "tls check: FAILED"
 fi
 exit $rc

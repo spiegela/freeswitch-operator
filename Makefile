@@ -200,6 +200,11 @@ check-kamailio-routes: check-kamailio-cfg ## Run Kamailio with SIPRoute tables a
 check-kamailio-trust: check-kamailio-cfg ## Run Kamailio with a permissions address table and check who gets an answer (needs docker)
 	hack/check-kamailio-trust.sh "$(KAMAILIO_CFG_DIR)" "$(KAMAILIO_IMAGE)"
 
+.PHONY: check-kamailio-tls
+check-kamailio-tls: ## Build images/kamailio and check what the TLS design relies on in it: names, reloads, profiles, probes (needs docker)
+	docker build -t freeswitch-operator-kamailio:check images/kamailio
+	hack/check-kamailio-tls.sh freeswitch-operator-kamailio:check
+
 .PHONY: check-kamailio-peers
 check-kamailio-peers: check-kamailio-cfg ## Run Kamailio with a Peer's destinations and check calls fail over and the probes' gauge follows (needs docker)
 	hack/check-kamailio-peers.sh "$(abspath $(KAMAILIO_CFG_DIR))" "$(KAMAILIO_IMAGE)"
