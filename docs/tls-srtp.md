@@ -222,7 +222,7 @@ metadata: {name: pbx-a}
 spec:
   parentRefs: [{name: edge}]
   sources: [198.51.100.20/32]
-  transport: TLS                            # UDP (the default) | TCP | TLS
+  transport: TLS                            # UDP | TCP | TLS; unset, each destination's URI decides
   destinations: [{uri: "sip:sbc.pbx-a.example:5061"}]   # the transport comes from spec.transport
   tls:
     serverName: sbc.pbx-a.example           # SNI, and the name checked; default each destination's host
@@ -234,9 +234,11 @@ spec:
 ```
 
 - **`transport`** applies to the Peer's destinations: a destination URI without a `transport` parameter gets it, and
-  CEL refuses one that says otherwise. With `TLS`, requests from the Peer's sources that don't arrive over TLS are
-  refused (`403 TLS Required`, counted as `rejected_requests_total{reason="transport"}`). That stops a downgrade to
-  plain SIP. A peer moving from UDP to TLS changes `transport` once it has moved.
+  CEL refuses one that says otherwise. Unset, nothing changes from today: each destination's URI picks its
+  transport, UDP when it names none, and no request is refused for its transport. With `TLS`, requests from the
+  Peer's sources that don't arrive over TLS are refused (`403 TLS Required`, counted as
+  `rejected_requests_total{reason="transport"}`). That stops a downgrade to plain SIP. A peer
+  moving from UDP to TLS changes `transport` once it has moved.
 - **Each TLS Peer is a client profile in `tls.cfg`** (`[client:any]` with `server_id = <peer>`). The branch toward the
   Peer selects it by setting `$xavp(tls=>server_id)` before the relay, and sets `$xavp(tls=>server_name)` to
   `serverName` (or the destination's host): that is both the SNI and the name checked. The profile holds the CA list,
