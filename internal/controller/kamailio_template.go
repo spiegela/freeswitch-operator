@@ -30,6 +30,15 @@ type kamailioConfigData struct {
 	Sets []int32
 	// Capture is spec.capture: where HEP copies of every SIP message go. Nil sends none.
 	Capture *sipv1alpha1.SIPCaptureSpec
+	// TLS is spec.tls's listener, once a certificate is served: Kamailio doesn't start with a TLS listener and no
+	// certificate. Nil: no TLS. tls.cfg itself, the Peers' profiles and the certificate are tables (TablesDir).
+	TLS *kamailioTLSConfig
+}
+
+// kamailioTLSConfig is the TLS listener: its port, and the name it is advertised by.
+type kamailioTLSConfig struct {
+	Port       int32
+	ServerName string
 }
 
 // CaptureID is the capture's HEP capture ID, 1 when unset.

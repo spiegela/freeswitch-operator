@@ -32,6 +32,9 @@
 #!define SIP_PORT {{.SIPPort}}
 #!define RPC_PORT {{.RPCPort}}
 #!define METRICS_PORT {{.MetricsPort}}
+{{- if .TLS}}
+#!define TLS_PORT {{.TLS.Port}}
+{{- end}}
 # How long a FreeSWITCH node has to answer anything (it sends 100 Trying to an INVITE at once): after this a new
 # call fails over to the next node, and a dispatcher probe counts as failed. It is tm's fr_timer, which the probes
 # use (dispatcher has no timeout of its own).
@@ -64,11 +67,27 @@ user_agent_header="User-Agent: edge"
 alias=PRIVATE_NAME:SIP_PORT
 #!endif
 
+{{- if .TLS}}
+# SIP over TLS on the peer side (spec.tls); toward FreeSWITCH it stays UDP. tls_threads_mode 2: OpenSSL 3 with
+# processes that start threads (the timers).
+enable_tls=yes
+tls_threads_mode=2
+# A TLS or TCP connection lasts 4 h 10 min with no traffic, longer than the longest call (the dialog timeout, 4 h),
+# so a BYE after a quiet call finds it; keepalives notice a peer gone without closing it.
+tcp_connection_lifetime=15000
+tcp_keepalive=yes
+# The name peers are given, in Record-Route and Via toward them, and the certificate's.
+alias={{.TLS.ServerName}}:TLS_PORT
+{{- end}}
+
 #!ifdef BIND_ADDR
 # Peers on the pool's address, FreeSWITCH on the pod's own. Listening on both (not 0.0.0.0) makes replies leave
 # from the address the request came to, and the cloud translates only the pool's.
 listen=udp:BIND_ADDR:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT name "public"
 listen=tcp:BIND_ADDR:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT
+{{- if .TLS}}
+listen=tls:BIND_ADDR:TLS_PORT advertise {{.TLS.ServerName}}:TLS_PORT name "public-tls"
+{{- end}}
 #!ifdef BIND_NAME
 # FreeSWITCH reaches us by the bind address's name, which follows the address: to this pod's replacement wherever
 # it runs, or to a standby that takes the address over. The operator keeps the name at its last pod's address while
@@ -83,12 +102,18 @@ listen=tcp:PRIVATE_ADDR:SIP_PORT
 #!else
 listen=udp:0.0.0.0:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT name "public"
 listen=tcp:0.0.0.0:SIP_PORT advertise PUBLIC_ADDR:SIP_PORT
+{{- if .TLS}}
+listen=tls:0.0.0.0:TLS_PORT advertise {{.TLS.ServerName}}:TLS_PORT name "public-tls"
+{{- end}}
 #!endif
 # JSON-RPC for the operator, on the pod's own address only; every request needs the bearer token.
 listen=tcp:PRIVATE_ADDR:RPC_PORT
 # Prometheus metrics (GET /metrics), on the pod's own address only. Read-only, so no token.
 listen=tcp:PRIVATE_ADDR:METRICS_PORT
 
+{{- if .TLS}}
+loadmodule "tls.so"
+{{- end}}
 loadmodule "kex.so"
 loadmodule "corex.so"
 loadmodule "tm.so"
@@ -120,6 +145,15 @@ loadmodule "uac.so"
 loadmodule "dialog.so"
 {{- if .Capture}}
 loadmodule "siptrace.so"
+{{- end}}
+{{- if .TLS}}
+# TLS: nathelper writes a peer's connection into its Contact (set_contact_alias), tcpops checks and closes
+# connections, rtimer runs route[TLS_PROBE], and cfg_rpc lets the operator point the tls module at the tls.cfg it
+# has it reload.
+loadmodule "nathelper.so"
+loadmodule "tcpops.so"
+loadmodule "rtimer.so"
+loadmodule "cfg_rpc.so"
 {{- end}}
 
 # Set to 1 over JSON-RPC by the pod's drain: new calls from peers then get 503 and go to another Kamailio.
@@ -213,7 +247,7 @@ modparam("tm", "remap_503_500", 0)
 #   kamailio_rejected_requests_total{reason}  requests refused before any node saw them: display_name (400 here),
 #                                             sanity (sanity's own 4xx), uri_scheme (416), untrusted_source
 #                                             (dropped unanswered: not a peer or one of our nodes),
-#                                             unmatched_peer (403), route (a SIPRoute's Reject, or 503 when none of
+#                                             unmatched_peer (403), transport (403: a TLS Peer over plain SIP), route (a SIPRoute's Reject, or 503 when none of
 #                                             its backends resolves), suspended (a rule's kill switch, 403); and a
 #                                             node's new requests: no_route (403: no outbound rule, or not an INVITE
 #                                             or a Peer's OPTIONS), caller_id (403), fleet_limit (503),
@@ -267,6 +301,22 @@ modparam("siptrace", "trace_mode", 1)
 modparam("jsonrpcs", "pretty_format", 1)
 # HTTP only (via xhttp). The default leaves HTTP off, and jsonrpc_dispatch() then drops each request unanswered.
 modparam("jsonrpcs", "transport", 1)
+{{- if .TLS}}
+
+# tls.cfg is one of the tables: the listener's certificate, and a client profile per TLS Peer. To reload it, the
+# operator points the module at a copy named for its content (cfg.set_now_string tls config), which a pod the
+# kubelet hasn't caught up yet fails to load, then calls tls.reload. Profiles are picked by $xavp(tls=>server_id).
+modparam("tls", "config", "{{.TablesDir}}/tls.cfg")
+modparam("tls", "xavp_cfg", "tls")
+modparam("tls", "connection_timeout", 15000)
+# Each address's latest TLS connection from a peer (conn=><ip>::uri and ::id), for requests back to a peer whose
+# ;alias connection has gone (a restart, a failover).
+modparam("htable", "htable", "conn=>size=8;autoexpire=15000;")
+# route[TLS_PROBE]'s failures in a row per destination, and connections the operator asked to close.
+modparam("htable", "htable", "tlsprobe=>size=6;")
+modparam("rtimer", "timer", "name=tlsprobe;interval=10;mode=1;")
+modparam("rtimer", "exec", "timer=tlsprobe;route=TLS_PROBE")
+{{- end}}
 
 request_route {
 	# Only peers (the address table) and our own nodes get anything from us, an error included: a request from
@@ -281,6 +331,12 @@ request_route {
 			exit;
 		}
 		remove_hf_re("^X-Edge-");
+		route(PEER_TRANSPORT);
+{{- if .TLS}}
+		if ($pr == "tls") {
+			route(TLS_CONN);
+		}
+{{- end}}
 	}
 	# Adds Max-Forwards: 70 when missing (RFC 3261's recommended value), decrements it otherwise.
 	if (!mf_process_maxfwd_header("70")) {
@@ -412,6 +468,7 @@ request_route {
 		sl_send_reply("403", "Unknown Peer");
 		exit;
 	}
+	route(PEER_TRANSPORT);
 	# The peer's tag, for FreeSWITCH (none when every source is taken, untagged), and its numbers made E.164.
 	$avp(fu) = $fU;
 	$avp(tu) = $tU;
@@ -814,6 +871,7 @@ route[NEXT_PEER] {
 			if (ds_select_dst("$var(set)", "8")) {
 				$avp(topeer) = $var(peer);
 				$avp(authed) = $null;
+				route(PEER_TLS);
 				return 1;
 			}
 		}
@@ -1021,6 +1079,7 @@ route[PEER_SET] {
 	} else if (!ds_select_domain("$var(set)", "8")) {
 		route(NO_PEER_DESTINATION);
 	}
+	route(PEER_TLS);
 	route(PEER_RR);
 	t_set_fr(FR_INV_TIMER, DS_FR_TIMER);
 	t_on_failure("PEER_FAILOVER");
@@ -1264,6 +1323,9 @@ route[IN_DIALOG] {
 			$avp(rule) = $avp(drule);
 		}
 		route(TOWARD_PEER);
+{{- if .TLS}}
+		route(TLS_BACK);
+{{- end}}
 		t_on_failure("PEER_AUTH");
 		if ($sht(peer=>f::$var(nodeset)::dpfrom) != $null) {
 			$var(dpa) = $(sht(peer=>f::$var(nodeset)::dpfrom){s.int});
@@ -1336,6 +1398,12 @@ onreply_route[NODE_REPLY] {
 
 # A peer's answer to a call from a node: X-Edge-Refer, so FreeSWITCH knows who carries out a transfer in the call.
 onreply_route[PEER_REPLY] {
+{{- if .TLS}}
+	# The connection the answer came on, written into its Contact, as for a request (route(TLS_CONN)).
+	if ($pr == "tls" && is_present_hf("Contact")) {
+		set_contact_alias();
+	}
+{{- end}}
 	if (status =~ "^(18[0-9]|2[0-9][0-9])$") {
 		remove_hf_re("^X-Edge-");
 		$var(refer) = "edge";
@@ -1388,6 +1456,7 @@ failure_route[PEER_FAILOVER] {
 		if ($avp(rule) != $null) {
 			# A rule's Peers: the Peer's next destination, then the next Peer, moved in the dialog's peer profile.
 			if (ds_next_dst()) {
+				route(PEER_TLS);
 				t_on_failure("PEER_FAILOVER");
 				t_on_branch("TO_PEER");
 				route(RELAY);
@@ -1404,10 +1473,12 @@ failure_route[PEER_FAILOVER] {
 			}
 		} else if ($sht(peer=>p::$avp(topeer)::ruri) != $null) {
 			if (ds_next_dst()) {
+				route(PEER_TLS);
 				t_on_failure("PEER_FAILOVER");
 				route(RELAY);
 			}
 		} else if (ds_next_domain()) {
+			route(PEER_TLS);
 			t_on_failure("PEER_FAILOVER");
 			route(RELAY);
 		}
@@ -1459,6 +1530,145 @@ route[ANSWER_CHALLENGE] {
 
 # A Peer's destination stopped answering the probes (dst-down) or answered again (dst-up). Only the URI is known
 # here: the peer htable names its Peer. FreeSWITCH nodes go up and down too, with no entry there.
+# A request from a TLS Peer (spec.transport TLS) that didn't come over TLS is refused, so the peer can't be
+# downgraded to plain SIP. A source Peers share is checked once its Peer is known (after route(SHARED_PEER)).
+route[PEER_TRANSPORT] {
+	if ($avp(peer) == $null || $avp(peer) =~ "^~" || $sht(peer=>p::$avp(peer)::tls) == $null || $pr == "tls") {
+		return;
+	}
+	prom_counter_inc("rejected_requests_total", "1", "transport");
+	xlog("L_INFO", "refused $rm from Peer $avp(peer) at $si:$sp over $pr: the Peer is on TLS (Call-ID $ci)\n");
+	if (!is_method("ACK")) {
+		sl_send_reply("403", "TLS Required");
+	}
+	exit;
+}
+
+# The branch toward a TLS Peer ($avp(topeer)) connects with its client profile, picked by server_id, and checks and
+# sends (SNI) its serverName, or the destination's host. Nothing for any other Peer.
+route[PEER_TLS] {
+	if ($sht(peer=>p::$avp(topeer)::tls) == $null) {
+		return;
+	}
+	$xavp(tls=>server_id) = $avp(topeer);
+	if ($sht(peer=>p::$avp(topeer)::tlsname) != $null) {
+		$xavp(tls[0]=>server_name) = $sht(peer=>p::$avp(topeer)::tlsname);
+	} else if ($du != $null) {
+		$xavp(tls[0]=>server_name) = $(du{uri.host});
+	} else {
+		$xavp(tls[0]=>server_name) = $rd;
+	}
+}
+{{- if .TLS}}
+
+# A request from a peer over TLS: the connection it came on is written into its Contact (;alias=<ip>~<port>~3), which
+# FreeSWITCH keeps as the dialog's remote target, and kept as its address's latest (conn), for after a restart.
+route[TLS_CONN] {
+	if (is_present_hf("Contact")) {
+		set_contact_alias();
+	}
+	$sht(conn=>$si::uri) = $su + ";transport=tls";
+	$sht(conn=>$si::id) = $conid;
+}
+
+# An in-dialog request from a node toward a peer whose Contact carries the ;alias route(TLS_CONN) wrote: over that
+# connection while it is up; else over the latest from the peer's address (a restart or failover lost the one the
+# dialog began on, and the peer has connected again); else to the Peer's destinations, with its profile.
+# shortcut: conn is keyed by IPv4 address as $si gives it; key IPv6 by $(du{uri.host}) without brackets if a TLS
+# peer uses IPv6.
+route[TLS_BACK] {
+	if ($(ru{uri.param,alias}) == "") {
+		return;
+	}
+	handle_ruri_alias();
+	if ($(du{uri.transport}) != "tls") {
+		return;
+	}
+	route(PEER_TLS);
+	if (tcp_get_conid("$(du{uri.host}):$(du{uri.port})", "$var(cid)") && tcp_conid_alive("$var(cid)")) {
+		return;
+	}
+	$var(h) = $(du{uri.host});
+	if ($sht(conn=>$var(h)::uri) != $null && tcp_conid_alive("$sht(conn=>$var(h)::id)")) {
+		$du = $sht(conn=>$var(h)::uri);
+		return;
+	}
+	if ($sht(peer=>set::$avp(topeer)) != $null && ds_select_dst("$sht(peer=>set::$avp(topeer))", "8")) {
+		route(PEER_TLS);
+		return;
+	}
+	xlog("L_WARN", "Peer $avp(topeer) has no connection from $var(h) and no destination up for $rm (Call-ID $ci)\n");
+}
+
+# Every 10 s: each TLS destination (tlsp::<uri> in the peer htable) gets an OPTIONS with its Peer's profile, which
+# the dispatcher's own probes can't carry, and event_route[uac:reply] sets its state from the answer. First, the
+# connections the operator asked to close (a Peer's profile changed): tls.kill can't close one a TCP reader holds.
+# shortcut: one connection per address and run; a second to the same address stays until it closes on its own.
+route[TLS_PROBE] {
+	sht_iterator_start("c", "tlsprobe");
+	while (sht_iterator_next("c")) {
+		if ($shtitkey(c) =~ "^close::" && tcp_get_conid("$(shtitkey(c){s.substr,7,0})", "$var(cid)")) {
+			xlog("L_NOTICE", "closing the TLS connection to $(shtitkey(c){s.substr,7,0}): its Peer's profile changed\n");
+			tcp_close_connection("$var(cid)");
+		}
+	}
+	sht_iterator_end("c");
+	sht_rm_name_re("tlsprobe=>^close::");
+	sht_iterator_start("it", "peer");
+	while (sht_iterator_next("it")) {
+		if ($shtitkey(it) =~ "^tlsp::") {
+			$var(uri) = $(shtitkey(it){s.substr,6,0});
+			$var(peer) = $shtitval(it);
+			$xavp(tls=>server_id) = $var(peer);
+			if ($sht(peer=>p::$var(peer)::tlsname) != $null) {
+				$xavp(tls[0]=>server_name) = $sht(peer=>p::$var(peer)::tlsname);
+			} else {
+				$xavp(tls[0]=>server_name) = $(var(uri){uri.host});
+			}
+			$uac_req(all) = $null;
+			$uac_req(method) = "OPTIONS";
+			$uac_req(ruri) = $var(uri);
+			$uac_req(furi) = "sip:edge@{{.TLS.ServerName}}";
+			$uac_req(turi) = $var(uri);
+			$uac_req(evroute) = 1;
+			$uac_req(evparam) = $var(uri);
+			uac_req_send();
+			$xavp(tls) = $null;
+		}
+	}
+	sht_iterator_end("it");
+}
+
+# A TLS probe's answer, or its timeout (evtype 2). An answer the dispatcher's probes count as up (ds_ping_reply_codes)
+# makes the destination active; two failures in a row, as ds_probing_threshold, inactive. The gauge follows.
+event_route[uac:reply] {
+	$var(uri) = $uac_req(evparam);
+	$var(peer) = $sht(peer=>tlsp::$var(uri));
+	if ($var(peer) == $null) {
+		return;
+	}
+	$var(set) = $sht(peer=>set::$var(peer));
+	if ($uac_req(evtype) == 1 && $uac_req(evcode) =~ "^(2[0-9][0-9]|403|404|405)$") {
+		if ($sht(tlsprobe=>fail::$var(uri)) >= 2) {
+			xlog("L_NOTICE", "Peer $var(peer) destination $var(uri) is up\n");
+		}
+		$sht(tlsprobe=>fail::$var(uri)) = 0;
+		prom_gauge_set("peer_destination_up", "1", "$var(peer)", "$var(uri)");
+		jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["a",$var(set),"$var(uri)"],"id":1}');
+		return;
+	}
+	$var(n) = $shtinc(tlsprobe=>fail::$var(uri));
+	if ($var(n) < 2) {
+		return;
+	}
+	if ($var(n) == 2) {
+		xlog("L_WARN", "Peer $var(peer) destination $var(uri) is down: $uac_req(evcode)\n");
+	}
+	prom_gauge_set("peer_destination_up", "0", "$var(peer)", "$var(uri)");
+	jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["i",$var(set),"$var(uri)"],"id":1}');
+}
+{{- end}}
+
 event_route[dispatcher:dst-down] {
 	if ($sht(peer=>dst::$ru) != $null) {
 		xlog("L_WARN", "Peer $sht(peer=>dst::$ru) destination $ru is down\n");

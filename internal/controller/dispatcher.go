@@ -215,6 +215,13 @@ type DispatcherNotifier interface {
 	// holds exactly its rules, each as dialplanRow gives it (dialplan.dump). If one doesn't, the error wraps
 	// errListNotLoaded, as for Reload.
 	ReloadDialplan(ctx context.Context, want []string) error
+	// ReloadTLS sets the tls module's config to path (cfg.set_now_string), a tls.cfg named for its content, and has
+	// Kamailio load it (tls.reload). One the kubelet hasn't written into the pod yet fails to load, and the error
+	// wraps errListNotLoaded, as for Reload; the pod keeps what it had.
+	ReloadTLS(ctx context.Context, path string) error
+	// CloseTLS has Kamailio close its TLS connections to these addresses (ip:port), at route[TLS_PROBE]'s next run:
+	// a Peer's next request then connects with its new profile.
+	CloseTLS(ctx context.Context, addrs []string) error
 	// Suspend turns rules' kill switches on (true) or off at once (htable.seti on kamailioSuspendedTable), ahead of
 	// the route table the kubelet takes a minute or more to update in the pod.
 	Suspend(ctx context.Context, rules map[string]bool) error
@@ -227,6 +234,10 @@ const kamailioAdmittedTable = "admitted"
 // kamailioSuspendedTable is the htable of rules' kill switches the operator sets (Suspend): 1 or 0 for a rule,
 // overriding the route table's r::<rule>::suspended until that has caught up; entries expire on their own.
 const kamailioSuspendedTable = "suspended"
+
+// kamailioTLSProbeTable is the memory htable of route[TLS_PROBE]: each TLS destination's failed probes in a row
+// (fail::<uri>), and connections the operator asked to close (close::<ip:port>).
+const kamailioTLSProbeTable = "tlsprobe"
 
 // errListNotLoaded means Kamailio reloaded but still holds another table than the one the operator wrote.
 var errListNotLoaded = errors.New("kamailio has not loaded the current table")
@@ -267,6 +278,33 @@ func (n *jsonrpcNotifier) Admit(ctx context.Context, addrs []string) error {
 	errs := make([]error, 0, len(addrs))
 	for _, a := range addrs {
 		err := n.call(ctx, "htable.seti", []any{kamailioAdmittedTable, a, 1}, nil)
+		errs = append(errs, err)
+		if re := (*rpcError)(nil); err != nil && !errors.As(err, &re) {
+			break
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (n *jsonrpcNotifier) ReloadTLS(ctx context.Context, path string) error {
+	if err := n.call(ctx, "cfg.set_now_string", []any{"tls", "config", path}, nil); err != nil {
+		return err
+	}
+	if err := n.call(ctx, "tls.reload", nil, nil); err != nil {
+		if re := (*rpcError)(nil); errors.As(err, &re) {
+			return fmt.Errorf("%w: tls.reload of %s: %v", errListNotLoaded, path, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// CloseTLS stops at the first failure that isn't Kamailio's own answer, as Admit does. tls.kill can't be used: it
+// leaves open a connection a TCP reader process holds, and tcpops' tcp_close_connection is only for the script.
+func (n *jsonrpcNotifier) CloseTLS(ctx context.Context, addrs []string) error {
+	errs := make([]error, 0, len(addrs))
+	for _, a := range addrs {
+		err := n.call(ctx, "htable.seti", []any{kamailioTLSProbeTable, "close::" + a, 1}, nil)
 		errs = append(errs, err)
 		if re := (*rpcError)(nil); err != nil && !errors.As(err, &re) {
 			break

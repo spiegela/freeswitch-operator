@@ -62,6 +62,8 @@ type fakeNotifier struct {
 	cred      []string                     // the cred htable entries (password digests) the last reload asked for
 	targets   map[int32][]dispatcherTarget // what dispatcher.list answers (Targets)
 	suspended map[string]bool              // the kill switches set at once (Suspend)
+	tls       string                       // the tls.cfg path the last TLS reload loaded
+	closed    []string                     // the TLS connections asked to close (CloseTLS)
 }
 
 func (f *fakeNotifier) Targets(context.Context) (map[int32][]dispatcherTarget, error) {
@@ -100,6 +102,20 @@ func (f *fakeNotifier) ReloadDialplan(_ context.Context, want []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dialplan = want
+	return nil
+}
+
+func (f *fakeNotifier) ReloadTLS(_ context.Context, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tls = path
+	return nil
+}
+
+func (f *fakeNotifier) CloseTLS(_ context.Context, addrs []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = append(f.closed, addrs...)
 	return nil
 }
 

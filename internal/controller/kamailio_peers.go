@@ -68,8 +68,7 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 	if err != nil {
 		return nil, nil, peerBehaviour{}, 0, err
 	}
-	// shortcut: the CA bundles only feed ResolvedRefs until tls.cfg renders them (#53).
-	_, caUnresolved, err := r.peerCAsOf(ctx, accepted)
+	cas, caUnresolved, err := r.peerCAsOf(ctx, accepted)
 	if err != nil {
 		return nil, nil, peerBehaviour{}, 0, err
 	}
@@ -83,9 +82,10 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 	if slices.ContainsFunc(accepted, func(p *sipv1alpha1.Peer) bool { return len(peerSecretRefs(p)) > 0 }) {
 		next = minPositive(next, credentialsEvery)
 	}
+	shared := tlsSharedDestinations(sets)
 	for i := range list.Items {
 		p := &list.Items[i]
-		if err := r.writePeerStatus(ctx, p, kc.Name, conflicts, setIDOf(sets, p.Name), resolved, resolveErrs, unresolved); err != nil {
+		if err := r.writePeerStatus(ctx, p, kc.Name, conflicts, setIDOf(sets, p.Name), resolved, resolveErrs, unresolved, shared); err != nil {
 			return nil, nil, peerBehaviour{}, 0, err
 		}
 	}
@@ -98,7 +98,9 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 	} else {
 		meta.RemoveStatusCondition(&status.Conditions, conditionDeprecated)
 	}
-	return claims, sets, renderPeerBehaviour(accepted, fleets, creds), next, nil
+	behaviour := renderPeerBehaviour(accepted, fleets, creds)
+	behaviour.cas = cas
+	return claims, sets, behaviour, next, nil
 }
 
 // defaultResolver resolves Peers' DNS names when the reconciler has no Resolver.
@@ -111,8 +113,9 @@ func namesParent(p *sipv1alpha1.Peer, kc string) bool {
 // writePeerStatus brings the Peer's status up to date: its status.parents entry for the fleet (Accepted, or not for
 // the reason in conflicts, while the Peer names the fleet, and no entry once it doesn't), and, while it names the
 // fleet, its resolved names and Resolved condition. setID is its destinations' dispatcher set, if it has one: without
-// one it has no Available condition either. unresolved says why a Peer's authSecretRef gives no credentials.
-func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts map[string]string, setID *int32, resolved map[string][]netip.Addr, errs map[string]error, unresolved map[string][]string) error {
+// one it has no Available condition either. unresolved says why a Peer's authSecretRef gives no credentials, and
+// shared which TLS Peers' destinations share an address (TLSConnectionShared).
+func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts map[string]string, setID *int32, resolved map[string][]netip.Addr, errs map[string]error, unresolved map[string][]string, shared map[string]string) error {
 	want := p.Status.DeepCopy()
 	i := slices.IndexFunc(want.Parents, func(s sipv1alpha1.PeerParentStatus) bool { return s.ParentRef.Name == kc })
 	switch {
@@ -137,6 +140,12 @@ func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv
 			meta.RemoveStatusCondition(&want.Parents[i].Conditions, sipv1alpha1.PeerAvailable)
 		}
 		setRefsResolved(&want.Parents[i], p, unresolved)
+		if why, ok := shared[p.Name]; ok {
+			meta.SetStatusCondition(&want.Parents[i].Conditions, metav1.Condition{Type: sipv1alpha1.PeerTLSConnectionShared, Status: metav1.ConditionTrue,
+				Reason: sipv1alpha1.PeerReasonSharedDestination, Message: why, ObservedGeneration: p.Generation})
+		} else {
+			meta.RemoveStatusCondition(&want.Parents[i].Conditions, sipv1alpha1.PeerTLSConnectionShared)
+		}
 		setResolved(want, p, resolved, errs)
 		setTLSVerification(want, p)
 	}

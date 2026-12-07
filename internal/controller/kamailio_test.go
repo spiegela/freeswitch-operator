@@ -162,6 +162,22 @@ func (n recordingNotifier) Suspend(context.Context, map[string]bool) error {
 	return nil
 }
 
+func (n recordingNotifier) ReloadTLS(context.Context, string) error {
+	*n.calls = append(*n.calls, n.url+" reload tls")
+	if n.fail {
+		return errors.New("down")
+	}
+	return nil
+}
+
+func (n recordingNotifier) CloseTLS(context.Context, []string) error {
+	*n.calls = append(*n.calls, n.url+" close tls")
+	if n.fail {
+		return errors.New("down")
+	}
+	return nil
+}
+
 func (n recordingNotifier) ReloadDialplan(context.Context, []string) error {
 	*n.calls = append(*n.calls, n.url+" reload dialplan")
 	if n.fail {

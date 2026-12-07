@@ -64,6 +64,14 @@ const (
 	// PeerReasonVerificationOff: spec.tls.verify is None.
 	PeerReasonVerificationOff = "VerificationOff"
 
+	// PeerTLSConnectionShared, in a status.parents entry, is True when another TLS Peer of the parent has a
+	// destination at the same address and port. Kamailio keeps one connection per address, opened with the profile
+	// (CA, verify, ciphers) of whichever Peer connected first, so the other Peer's settings may not apply. Only such
+	// a Peer has it.
+	PeerTLSConnectionShared = "TLSConnectionShared"
+	// PeerReasonSharedDestination: a destination's address and port are another TLS Peer's too.
+	PeerReasonSharedDestination = "SharedDestination"
+
 	// PeerSetIDMin is the first dispatcher set ID a Peer's destinations take; fleets keep 1-99.
 	PeerSetIDMin = 100
 )

@@ -70,6 +70,7 @@ type peerBehaviour struct {
 	entries map[string]string // peer htable keys
 	rules   []numberRule      // dialplan rules, by dpid
 	cred    map[string]string // cred htable keys
+	cas     map[string][]byte // TLS Peers' CA bundles (caSecretRef's ca.crt), by Peer
 }
 
 // peerCredentials are a Peer's credentials from its authSecretRef.
@@ -84,6 +85,8 @@ type peerCredentials struct{ username, password, realm string }
 //	p::<peer>::ruri     the Request-URI and To host toward the peer
 //	p::<peer>::refer    edge or pass: X-Edge-Refer
 //	p::<peer>::max      spec.maxCalls
+//	p::<peer>::tls      1 for a TLS Peer: its requests must come over TLS, and the edge connects with its profile
+//	p::<peer>::tlsname  spec.tls.serverName (unset: each destination's host)
 //	p::<peer>::ad       1 when spec.allowedDestinations is set, with p::<peer>::ad::<prefix> 1 (allowed) or 0 (except)
 //	f::<set>::dpfrom, f::<set>::dpto   the same for a fleet's numbers, by its dispatcher set
 //	f::<set>::name      the fleet's name, for the outbound gauge
@@ -122,6 +125,12 @@ func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds 
 			}
 			for _, pre := range ad.Except {
 				b.entries[k+"ad::"+pre] = "0"
+			}
+		}
+		if isTLSPeer(p) {
+			b.entries[k+"tls"] = "1"
+			if p.Spec.TLS != nil && p.Spec.TLS.ServerName != "" {
+				b.entries[k+"tlsname"] = p.Spec.TLS.ServerName
 			}
 		}
 		b.entries[k+"refer"] = "edge"
