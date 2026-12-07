@@ -99,7 +99,9 @@ from, so the configuration can refuse everything else.
   pod as `FS_KAMAILIO_SOURCES_FILE`. Labelling or replacing a proxy node changes it.
 - **Readiness keeps FreeSWITCH on it.** A pod is unready until the list is there. When the list changes,
   readiness runs `reloadacl reloadxml` before the pod counts as ready again, so the change reaches running pods
-  without a roll. On kind, a node labelled for Kamailio is admitted 5 s later.
+  without a roll. FreeSWITCH runs the reload in the background and keeps how it went, so a reload slower than a
+  probe lands over a few probes instead of being issued again by each. On kind, a node labelled for Kamailio is
+  admitted 5 s later.
 - **The configuration builds the ACL from it.** sipbench's does (`bin/kamailio-acl.sh` writes the `kamailio` list
   in `acl.conf.xml`, which its `trunks` profile applies): Kamailio's addresses, the node itself and loopback. A
   direct INVITE from anywhere else gets 403. In compose, with no list, it admits the bench network.
