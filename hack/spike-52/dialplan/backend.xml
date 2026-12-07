@@ -1,0 +1,11 @@
+<include>
+  <!-- THROWAWAY (#52 spike). A backend's own call (the consultation call) goes straight to the target. -->
+  <context name="backend">
+    <extension name="consult">
+      <condition field="destination_number" expression="^(.+)$">
+        <action application="set" data="hangup_after_bridge=true"/>
+        <action application="bridge" data="sofia/trunks/$1@$${transfer_host}"/>
+      </condition>
+    </extension>
+  </context>
+</include>
