@@ -68,7 +68,10 @@ const (
 	certificateEvery = time.Minute
 )
 
-var certificateGVK = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
+// certManagerGroup is cert-manager's API group, its Certificates' and its issuers'.
+const certManagerGroup = "cert-manager.io"
+
+var certificateGVK = schema.GroupVersionKind{Group: certManagerGroup, Version: "v1", Kind: "Certificate"}
 
 // The cert-manager.io/* annotations the operator honours, as cert-manager's shims read them.
 const (
@@ -112,9 +115,9 @@ func issuerAnnotations(ann map[string]string, names []string) (spec issuerSpec, 
 	case isIssuer && isCluster:
 		bad(annClusterIssuer, "set only one of "+annIssuer+" and "+annClusterIssuer)
 	case isIssuer:
-		spec.name, spec.kind, spec.group = issuer, "Issuer", "cert-manager.io"
+		spec.name, spec.kind, spec.group = issuer, "Issuer", certManagerGroup
 	case isCluster:
-		spec.name, spec.kind, spec.group = clusterIssuer, "ClusterIssuer", "cert-manager.io"
+		spec.name, spec.kind, spec.group = clusterIssuer, "ClusterIssuer", certManagerGroup
 	}
 	has = isIssuer || isCluster
 	for _, k := range []string{annIssuer, annClusterIssuer} {
@@ -216,8 +219,9 @@ func buildCertificate(kc *sipv1alpha1.KamailioCluster, spec issuerSpec, secretNa
 	u.SetName(kamailioCertificateName(kc))
 	u.SetNamespace(kc.Namespace)
 	u.SetLabels(kamailioLabels(kc))
-	names := []any{}
-	for _, n := range certificateNames(kc.Spec.TLS) {
+	certNames := certificateNames(kc.Spec.TLS)
+	names := make([]any, 0, len(certNames))
+	for _, n := range certNames {
 		names = append(names, n)
 	}
 	secretLabels := map[string]any{}
@@ -227,7 +231,7 @@ func buildCertificate(kc *sipv1alpha1.KamailioCluster, spec issuerSpec, secretNa
 	s := map[string]any{
 		"secretName": secretName,
 		"dnsNames":   names,
-		"issuerRef":  map[string]any{"name": spec.name, "kind": spec.kind, "group": spec.group},
+		"issuerRef":  map[string]any{"name": spec.name, kindLabel: spec.kind, "group": spec.group},
 		"privateKey": map[string]any{"algorithm": "RSA", "size": int64(2048), "rotationPolicy": "Always"},
 		"secretTemplate": map[string]any{
 			"labels": secretLabels,

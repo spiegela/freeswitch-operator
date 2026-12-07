@@ -34,7 +34,10 @@ const (
 	reloadError     = "error"
 )
 
-var fleetLabels = []string{"kind", "namespace", "name"}
+// kindLabel is the label (and, elsewhere, the field) that names a kind.
+const kindLabel = "kind"
+
+var fleetLabels = []string{kindLabel, "namespace", "name"}
 
 // poolLabel names a SIPAddressPool in its series.
 const poolLabel = "pool"
@@ -186,7 +189,7 @@ func (f fleetRef) labels(extra ...string) []string {
 }
 
 func (f fleetRef) partial() prometheus.Labels {
-	return prometheus.Labels{"kind": f.kind, "namespace": f.namespace, "name": f.name}
+	return prometheus.Labels{kindLabel: f.kind, "namespace": f.namespace, "name": f.name}
 }
 
 // fleetObservation is what one reconcile saw of a fleet.
