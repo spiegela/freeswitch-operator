@@ -388,7 +388,7 @@ func (r *Runner) rawFromNodePod(ctx context.Context, x scenario.Raw, res RawResu
 	}
 	for l := range strings.SplitSeq(strings.TrimSpace(log), "\n") {
 		var code int
-		if _, err := fmt.Sscanf(l, "SIP/2.0 %d", &code); err != nil {
+		if _, err := fmt.Sscanf(l, "%d", &code); err != nil { // "<code> <reason>"; a request line doesn't scan
 			continue
 		}
 		res.Responses = append(res.Responses, l)

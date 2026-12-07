@@ -162,7 +162,8 @@ originating carrier does, and it gives full (A) attestation only when it knows t
   PAI comes with the first peer that needs it ([decision 2](#decided-in-review)).
 - **What the backend can't send:** Kamailio removes `P-Asserted-Identity`, `P-Preferred-Identity`, `Remote-Party-ID`,
   `Privacy`, `Identity` and `Diversion` from a backend's call. These could otherwise carry another number past the
-  check.
+  check. FreeSWITCH would take a backend's `P-Asserted-Identity` number as the caller ID, so the `backend` context sets
+  it from the From user: the number checked is the one the backend put in From.
 - **The display name** is removed toward the peer. Carriers show a name from their CNAM lookup of the number, not
   ours, and a free-text name is one more thing a backend could put on a call.
 - **No anonymous calls in #51.** Withholding the number (`Privacy: id`) needs PAI toward the carrier, and no
