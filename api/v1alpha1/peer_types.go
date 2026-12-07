@@ -49,13 +49,20 @@ const (
 	PeerReasonDestinationsDown = "DestinationsDown"
 
 	// PeerResolvedRefs, in a status.parents entry, is False when spec.authSecretRef names a Secret that doesn't
-	// exist or lacks username or password: the peer's challenges are then passed back to the caller. Only a Peer
-	// with an authSecretRef has it.
+	// exist or lacks username or password (the peer's challenges are then passed back to the caller), or when
+	// spec.tls.caSecretRef names one that doesn't exist or has no certificates in ca.crt (TLS connections to the peer
+	// then fail). Only a Peer with either has it.
 	PeerResolvedRefs = "ResolvedRefs"
 	// PeerReasonResolvedRefs: the Secret holds the credentials.
 	PeerReasonResolvedRefs = "ResolvedRefs"
 	// PeerReasonRefNotResolved: the Secret is missing, or lacks a key.
 	PeerReasonRefNotResolved = "RefNotResolved"
+
+	// PeerTLSVerification is False while spec.tls.verify is None: the certificate the peer presents isn't checked.
+	// Only such a Peer has it.
+	PeerTLSVerification = "TLSVerification"
+	// PeerReasonVerificationOff: spec.tls.verify is None.
+	PeerReasonVerificationOff = "VerificationOff"
 
 	// PeerSetIDMin is the first dispatcher set ID a Peer's destinations take; fleets keep 1-99.
 	PeerSetIDMin = 100
