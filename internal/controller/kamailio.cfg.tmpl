@@ -98,6 +98,8 @@ loadmodule "rr.so"
 loadmodule "pv.so"
 loadmodule "maxfwd.so"
 loadmodule "textops.so"
+# hf_iterator: a transfer leg's X- headers, kept by name (route[TRANSFER_HEADERS]).
+loadmodule "textopsx.so"
 loadmodule "siputils.so"
 loadmodule "xlog.so"
 loadmodule "sanity.so"
@@ -174,6 +176,9 @@ modparam("htable", "htable", "cred=>size=8;dbtable=cred;")
 # Rules' kill switches the operator sets over JSON-RPC (htable.sets, "1" or "0") as soon as a route changes, ahead of
 # the route table's r::<rule>::suspended, which the kubelet takes a minute or more to update; by when they expire.
 modparam("htable", "htable", "suspended=>size=4;autoexpire=3600;")
+# Transfer legs FreeSWITCH cancelled because the target rang out (the CANCEL's Reason, Q.850 cause 19), by Call-ID:
+# a ring-out and a caller's hang-up both end the leg with 487.
+modparam("htable", "htable", "xna=>size=4;autoexpire=120;")
 # A RewriteNumber filter's regex and replacement, one dialplan ID per rule, named by the rule's route htable entry;
 # and each number format's rule each way (IDs below 1000), named by the peer htable's p::<peer>::dpfrom and ::dpto
 # and f::<set>::dpfrom and ::dpto.
@@ -216,7 +221,12 @@ modparam("tm", "remap_503_500", 0)
 #                                             peer_limit (503: every Peer left was at its maxCalls), no_destination
 #                                             (503: no Peer had a destination up)
 #   kamailio_caller_id_total{route,outcome}   outbound calls' caller IDs: kept (in the rule's list), replaced (by
-#                                             its default), refused
+#                                             its default), refused, transfer (a transfer leg's caller, with
+#                                             Diversion)
+#   kamailio_transfers_total{peer,mode,outcome}   a backend's transfers placed at the edge (mode edge), each once its
+#                                             outcome is known (docs/transfers.md): completed, busy, no_answer,
+#                                             declined, refused, failed, cancelled from the Peer's answer (peer the
+#                                             Peer); unroutable, limited, failed when the edge refused it (peer none)
 #   kamailio_node_silent_timeouts_total       a node didn't answer a request within DS_FR_TIMER
 #   kamailio_silent_drops_total{cause}        every node tried stayed silent and the caller got 408: cause request
 #                                             when a node answered another call meanwhile (the nodes are up and
@@ -232,6 +242,7 @@ modparam("xhttp_prom", "prom_counter", "name=silent_drops_total; label=cause")
 #                                             changed (or is never probed) has no series
 modparam("xhttp_prom", "prom_gauge", "name=peer_destination_up; label=peer:uri")
 modparam("xhttp_prom", "prom_counter", "name=caller_id_total; label=route:outcome")
+modparam("xhttp_prom", "prom_counter", "name=transfers_total; label=peer:mode:outcome")
 #   kamailio_outbound_route_calls{route}      calls up (or being set up) by an outbound rule, or an inbound rule to a
 #   kamailio_outbound_fleet_calls{fleet}      Peer; by the fleet whose backends placed them; by the Peer they went to.
 #   kamailio_outbound_peer_calls{peer}        Set from the dialog profiles as calls start and end.
@@ -327,6 +338,9 @@ request_route {
 	# A CANCEL follows its INVITE to the node that has it. One that matches nothing is answered, not forwarded:
 	# without the INVITE there is no node to send it to.
 	if (is_method("CANCEL")) {
+		if (route(FROM_NODE) && $hdr(Reason) =~ "cause=19([^0-9]|$)") {
+			$sht(xna=>$ci) = 1;
+		}
 		if (t_check_trans()) {
 			route(RELAY);
 		}
@@ -553,6 +567,9 @@ route[FROM_NODE_INVITE] {
 	} else {
 		route(OUTBOUND);
 	}
+	if ($avp(xfer) != $null) {
+		route(TRANSFER_HEADERS);
+	}
 	$avp(pi) = 0;
 	$avp(lim) = $null;
 	$avp(dst) = $null;
@@ -568,6 +585,9 @@ route[FROM_NODE_INVITE] {
 	}
 	$dlg_var(peer) = $avp(topeer);
 	set_dlg_profile("peer_out", "$avp(topeer)");
+	if ($avp(xfer) != $null) {
+		$dlg_var(xfer) = $avp(xfer);
+	}
 	route(GAUGES);
 	t_set_fr(FR_INV_TIMER, DS_FR_TIMER);
 	t_on_branch("TO_PEER");
@@ -580,7 +600,9 @@ route[FROM_NODE_INVITE] {
 # A call a backend placed: its dial code taken off and its numbers made E.164 (from the fleet's format), the outbound
 # rule it takes into $avp(rule), checked (Reject, the kill switch), and its caller ID (the rule's SetCallerID) and the
 # fleet's outbound limit. Refuses the call when any says no. The backend can't send another number past the check in
-# P-Asserted-Identity and the like: they go.
+# P-Asserted-Identity and the like: they go. A transfer a backend asked for (X-Edge-Transfer: edge, which only a node
+# can send) is such a call, its caller ID the rule's transfers policy: the caller's own number with a Diversion from
+# ours (Caller, cidv), or the backend's check (Rule).
 route[OUTBOUND] {
 	remove_hf("P-Asserted-Identity");
 	remove_hf("P-Preferred-Identity");
@@ -588,6 +610,11 @@ route[OUTBOUND] {
 	remove_hf("Privacy");
 	remove_hf("Identity");
 	remove_hf("Diversion");
+	$avp(xfer) = $null;
+	$avp(div) = $null;
+	if ($hdr(X-Edge-Transfer) == "edge") {
+		$avp(xfer) = "edge";
+	}
 	$var(code) = "";
 	if ($rU != $null) {
 		$var(n) = $(rU{s.len});
@@ -639,7 +666,10 @@ route[OUTBOUND] {
 		$var(dpid) = $(sht(route=>r::$var(rule)::dp){s.int});
 		dp_translate("$var(dpid)", "$rU/$rU");
 	}
-	if ($sht(route=>r::$var(rule)::cid::$var(cid)) != $null) {
+	if ($avp(xfer) != $null && $sht(route=>r::$var(rule)::cidv) != $null && $var(cid) =~ "^[+][1-9][0-9]+$") {
+		$var(outcome) = "transfer";
+		$avp(div) = $sht(route=>r::$var(rule)::cidv);
+	} else if ($sht(route=>r::$var(rule)::cid::$var(cid)) != $null) {
 		$var(outcome) = "kept";
 	} else if ($sht(route=>r::$var(rule)::cidd) != $null) {
 		$var(outcome) = "replaced";
@@ -710,10 +740,54 @@ route[OUT_RULE] {
 # Refuses a node's request with $var(code) $var(reason), a Reason header with both, counted as $var(why).
 route[REFUSE] {
 	prom_counter_inc("rejected_requests_total", "1", "$var(why)");
+	if ($avp(xfer) != $null) {
+		$var(xo) = "unroutable";
+		if ($var(why) =~ "^(fleet_limit|peer_limit|destination)$") {
+			$var(xo) = "limited";
+		} else if ($var(why) == "no_destination") {
+			$var(xo) = "failed";
+		}
+		prom_counter_inc("transfers_total", "1", "none", "$avp(xfer)", "$var(xo)");
+	}
 	xlog("L_INFO", "refused $rm from node $si to $rU: $var(reason) (Call-ID $ci)\n");
 	append_to_reply("Reason: SIP;cause=$var(code);text=\"$var(reason)\"\r\n");
 	sl_send_reply("$var(code)", "$var(reason)");
 	exit;
+}
+
+# A transfer leg's X- headers: those spec.transfers.headers names for the node's fleet stay (f::<set>::xh::<name>),
+# with X-CID (the call tracer's) and X-Edge-* (the edge's own, gone toward the peer anyway); the rest go.
+route[TRANSFER_HEADERS] {
+	hf_iterator_start("x");
+	while (hf_iterator_next("x")) {
+		$var(h) = $(hfitname(x){s.tolower});
+		if ($var(h) =~ "^x-" && $var(h) != "x-cid" && !($var(h) =~ "^x-edge-") && $sht(peer=>f::$var(nodeset)::xh::$var(h)) == $null) {
+			hf_iterator_rm("x");
+		}
+	}
+	hf_iterator_end("x");
+}
+
+# A transfer leg's final failure, counted by the status that ended it ($T_reply_code): cancelled when the caller
+# hung up, no_answer when FreeSWITCH gave up on the ring (xna).
+route[TRANSFER_FAILED] {
+	$var(xo) = "refused";
+	if (t_is_canceled()) {
+		$var(xo) = "cancelled";
+		if ($sht(xna=>$ci) != $null) {
+			$var(xo) = "no_answer";
+			$sht(xna=>$ci) = $null;
+		}
+	} else if ($T_reply_code == 486 || $T_reply_code == 600) {
+		$var(xo) = "busy";
+	} else if ($T_reply_code == 480 || $T_reply_code == 408) {
+		$var(xo) = "no_answer";
+	} else if ($T_reply_code == 603) {
+		$var(xo) = "declined";
+	} else if ($T_reply_code >= 500 && $T_reply_code < 600) {
+		$var(xo) = "failed";
+	}
+	prom_counter_inc("transfers_total", "1", "$avp(topeer)", "$avp(xfer)", "$var(xo)");
 }
 
 # The next of the rule's Peers ($avp(rule)'s, from index $avp(pi)) that can take the call: its destination limits
@@ -804,6 +878,12 @@ route[GAUGES] {
 	if ($dlg_var(peer) != $null) {
 		get_profile_size("peer_out", "$dlg_var(peer)", "$var(size)");
 		prom_gauge_set("outbound_peer_calls", "$var(size)", "$dlg_var(peer)");
+	}
+}
+
+event_route[dialog:start] {
+	if ($dlg_var(xfer) != $null) {
+		prom_counter_inc("transfers_total", "1", "$dlg_var(peer)", "$dlg_var(xfer)", "completed");
 	}
 }
 
@@ -1097,6 +1177,12 @@ branch_route[TO_PEER] {
 	$avp(host) = $sht(peer=>p::$avp(topeer)::from);
 	$var(uri) = $fu;
 	route(URI);
+	if ($avp(div) != $null) {
+		# A transfer leg's Diversion (Caller): our number in the Peer's format, at the From host toward it.
+		$var(n) = $avp(div);
+		route(NUMBER);
+		append_hf("Diversion: <sip:$var(n)@$(var(uri){uri.host})>;reason=deflection\r\n");
+	}
 	if ($avp(inbound) == $null) {
 		uac_replace_from("", "$var(uri)");
 	} else if ($var(uri) != $fu) {
@@ -1284,6 +1370,9 @@ failure_route[DS_FAILOVER] {
 
 failure_route[PEER_FAILOVER] {
 	if (t_is_canceled()) {
+		if ($avp(xfer) != $null) {
+			route(TRANSFER_FAILED);
+		}
 		exit;
 	}
 	route(ANSWER_CHALLENGE);
@@ -1315,6 +1404,9 @@ failure_route[PEER_FAILOVER] {
 			t_on_failure("PEER_FAILOVER");
 			route(RELAY);
 		}
+	}
+	if ($avp(xfer) != $null) {
+		route(TRANSFER_FAILED);
 	}
 }
 

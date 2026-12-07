@@ -189,6 +189,16 @@ spec:
                                 minItems: 1
                                 type: array
                                 x-kubernetes-list-type: set
+                              transfers:
+                                default: Caller
+                                description: |-
+                                  transfers is the caller ID of a transfer leg (a backend's REFER placed at the edge): Caller sends the original
+                                  caller's number with a Diversion from default (or the first of numbers); Rule checks it as the backend's own
+                                  call. An anonymous caller gets Rule.
+                                enum:
+                                - Caller
+                                - Rule
+                                type: string
                             required:
                             - numbers
                             type: object

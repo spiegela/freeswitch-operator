@@ -535,6 +535,7 @@ type dispatchSet struct {
 	pool     string   // the fleet's SIPAddressPool, if it draws from one
 	numbers  *sipv1alpha1.FleetNumbers
 	maxOut   *int32 // spec.dispatcher.maxOutboundCalls
+	xfer     *sipv1alpha1.FleetTransfers
 }
 
 // loadSets reads each fleet in spec.dispatch, in order. A fleet that can't be used is left out and described in
@@ -561,7 +562,7 @@ func (r *KamailioClusterReconciler) loadSets(ctx context.Context, kc *sipv1alpha
 			continue
 		}
 		byID[id] = d.FreeswitchCluster
-		s := dispatchSet{cluster: d.FreeswitchCluster, setID: id, pool: addressPoolName(fsc.Spec.ExternalAddress), numbers: fsc.Spec.Dispatcher.Numbers, maxOut: fsc.Spec.Dispatcher.MaxOutboundCalls}
+		s := dispatchSet{cluster: d.FreeswitchCluster, setID: id, pool: addressPoolName(fsc.Spec.ExternalAddress), numbers: fsc.Spec.Dispatcher.Numbers, maxOut: fsc.Spec.Dispatcher.MaxOutboundCalls, xfer: fsc.Spec.Transfers}
 		var cm corev1.ConfigMap
 		if err := r.Get(ctx, types.NamespacedName{Namespace: kc.Namespace, Name: fsc.Spec.Dispatcher.ConfigMapName}, &cm); err == nil {
 			// Only the FreeswitchCluster's own list: a ConfigMap of that name it doesn't control isn't its.
