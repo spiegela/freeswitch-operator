@@ -273,7 +273,8 @@ func buildStatefulSet(fsc *sipv1alpha1.FreeswitchCluster, conf configLayout) *ap
 
 	podInfo := podInfoItems(cfg.addressSource)
 	for _, f := range [][2]string{{"kamailio-sources", sipv1alpha1.KamailioSourcesAnnotation},
-		{"backend-sources", sipv1alpha1.BackendSourcesAnnotation}, {"kamailio-address", sipv1alpha1.KamailioAddressAnnotation}} {
+		{"backend-sources", sipv1alpha1.BackendSourcesAnnotation}, {"kamailio-address", sipv1alpha1.KamailioAddressAnnotation},
+		{"transfers", sipv1alpha1.TransfersAnnotation}} {
 		podInfo = append(podInfo, corev1.DownwardAPIVolumeFile{Path: f[0],
 			FieldRef: &corev1.ObjectFieldSelector{FieldPath: fmt.Sprintf("metadata.annotations['%s']", f[1])}})
 	}

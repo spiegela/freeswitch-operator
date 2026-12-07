@@ -88,6 +88,7 @@ type peerCredentials struct{ username, password, realm string }
 //	f::<set>::dpfrom, f::<set>::dpto   the same for a fleet's numbers, by its dispatcher set
 //	f::<set>::name      the fleet's name, for the outbound gauge
 //	f::<set>::maxout    spec.dispatcher.maxOutboundCalls
+//	f::<set>::xh::<x-header, lower case>   1 for each of spec.transfers.headers: kept on the fleet's transfer legs
 //	cred <peer>::user, ::pass, ::realm
 func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds map[string]peerCredentials) peerBehaviour {
 	b := peerBehaviour{entries: map[string]string{}, cred: map[string]string{}}
@@ -139,6 +140,11 @@ func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds 
 		b.entries[k+"name"] = s.cluster
 		if s.maxOut != nil {
 			b.entries[k+"maxout"] = strconv.Itoa(int(*s.maxOut))
+		}
+		if s.xfer != nil {
+			for _, h := range s.xfer.Headers {
+				b.entries[k+"xh::"+strings.ToLower(h)] = "1"
+			}
 		}
 		if s.numbers != nil {
 			use(k+"dpfrom", "from", s.numbers.Format, s.numbers.CountryCode)

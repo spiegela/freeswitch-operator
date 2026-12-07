@@ -46,6 +46,10 @@ const (
 	// backends place, the signaling address of the KamailioCluster dispatching to it (the address the active proxy
 	// holds), or "none". The pod reads it from its downward-API volume.
 	KamailioAddressAnnotation = "sip.instruments.com/kamailio-address"
+	// TransfersAnnotation is set by the operator on each FreeSWITCH pod: spec.transfers as lines of name=value
+	// (ring, notify, hosts). The pod reads it from its downward-API volume at the readiness reload, so a change
+	// doesn't roll the fleet.
+	TransfersAnnotation = "sip.instruments.com/transfers"
 	// AgentBindAddressesAnnotation is set by the address agent on its own pod: the pools' bind addresses its node
 	// has on an interface, comma-separated and sorted.
 	AgentBindAddressesAnnotation = "sip.instruments.com/bind-addresses"
@@ -590,6 +594,43 @@ type FreeswitchClusterSpec struct {
 	// loopback can place a call; calls in are unaffected.
 	// +optional
 	Backends *FleetBackends `json:"backends,omitempty"`
+
+	// transfers shape the transfers a backend asks for with a REFER (docs/transfers.md): what the transfer leg
+	// carries, how long its target rings, and how long a REFER passed to a peer waits for the outcome.
+	// +optional
+	Transfers *FleetTransfers `json:"transfers,omitempty"`
+}
+
+// FleetTransfers are a fleet's settings for transfers.
+type FleetTransfers struct {
+	// headers are the X- headers a transfer leg carries toward the peer, from the REFER or else the caller's
+	// original INVITE. Kamailio removes any other X- header from the leg; X-CID and User-to-User always stay.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:Pattern=`^[Xx]-[A-Za-z0-9-]{1,62}$`
+	// +listType=set
+	// +optional
+	Headers []string `json:"headers,omitempty"`
+	// ringSeconds is how long a transfer's target rings before the caller goes back to the backend.
+	// +kubebuilder:validation:Minimum=5
+	// +kubebuilder:validation:Maximum=300
+	// +kubebuilder:default=30
+	// +optional
+	RingSeconds int32 `json:"ringSeconds,omitempty"`
+	// notifySeconds is how long a REFER passed to a peer waits for the peer's final NOTIFY before the caller goes
+	// back to the backend.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=60
+	// +kubebuilder:default=10
+	// +optional
+	NotifySeconds int32 `json:"notifySeconds,omitempty"`
+	// hosts are Refer-To hosts the edge takes as its own, beyond the node's addresses and the Kamailio it sends to:
+	// a Refer-To to any other host is refused (404). DNS names or addresses.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9.:-]+$`
+	// +listType=set
+	// +optional
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // FleetBackends are the sources of the calls a fleet's backends place.

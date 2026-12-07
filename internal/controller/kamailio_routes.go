@@ -329,6 +329,14 @@ func ruleSettings(id string, rule sipv1alpha1.SIPRouteRule, setOf map[string]int
 			if f.SetCallerID.Default != "" {
 				entries[siproute.RuleKey(id, "cidd")] = f.SetCallerID.Default
 			}
+			// A transfer leg's Diversion number (Caller), or the backend's own check (Rule).
+			if f.SetCallerID.Transfers == sipv1alpha1.SIPRouteTransferCallerIDRule {
+				entries[siproute.RuleKey(id, "cidx")] = "Rule"
+			} else if f.SetCallerID.Default != "" {
+				entries[siproute.RuleKey(id, "cidv")] = f.SetCallerID.Default
+			} else if len(f.SetCallerID.Numbers) > 0 {
+				entries[siproute.RuleKey(id, "cidv")] = f.SetCallerID.Numbers[0]
+			}
 		}
 	}
 	if rule.Suspended {

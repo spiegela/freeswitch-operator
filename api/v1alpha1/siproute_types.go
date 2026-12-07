@@ -221,7 +221,22 @@ type SIPRouteSetCallerID struct {
 	// +kubebuilder:validation:Pattern=`^\+[1-9][0-9]{1,14}$`
 	// +optional
 	Default string `json:"default,omitempty"`
+	// transfers is the caller ID of a transfer leg (a backend's REFER placed at the edge): Caller sends the original
+	// caller's number with a Diversion from default (or the first of numbers); Rule checks it as the backend's own
+	// call. An anonymous caller gets Rule.
+	// +kubebuilder:validation:Enum=Caller;Rule
+	// +kubebuilder:default=Caller
+	// +optional
+	Transfers SIPRouteTransferCallerID `json:"transfers,omitempty"`
 }
+
+// SIPRouteTransferCallerID is a transfer leg's caller ID policy.
+type SIPRouteTransferCallerID string
+
+const (
+	SIPRouteTransferCallerIDCaller SIPRouteTransferCallerID = "Caller"
+	SIPRouteTransferCallerIDRule   SIPRouteTransferCallerID = "Rule"
+)
 
 // SIPRouteRewriteNumber replaces the called number by a regular expression, as Kamailio's dialplan module does: a
 // number the expression matches becomes the replacement; one it doesn't passes unchanged.

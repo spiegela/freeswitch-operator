@@ -35,3 +35,4 @@ configMapGenerator:
       - conf/bin/kamailio-acl.sh
       - conf/bin/podinfo.sh
       - conf/bin/profile-name.sh
+      - conf/bin/transfers.sh

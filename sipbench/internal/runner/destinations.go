@@ -62,6 +62,15 @@ func (r *Runner) startEndpoints(s *scenario.Scenario) (endpoints, map[string]str
 				}
 				host = h
 			}
+			if d.Endpoint == scenario.PeerEndpointTarget {
+				_, tport, err := net.SplitHostPort(r.cfg.TargetListen)
+				if err != nil {
+					eps.stop()
+					return nil, nil, fmt.Errorf("peer endpoint %s: no transfer target: %w", d.Endpoint, err)
+				}
+				uris[d.Endpoint] = "sip:" + net.JoinHostPort(host, tport)
+				continue
+			}
 			port := scenario.PeerEndpointPort + int(d.Endpoint[0]-'a')
 			conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: port})
 			if err != nil {

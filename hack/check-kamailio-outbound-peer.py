@@ -1,8 +1,9 @@
 # The peers and the nodes for hack/check-kamailio-outbound.sh. Serving (no arguments), it prints each request it gets
 # (then "--") and answers an INVITE by its Request-URI user: ...0503 gets 503, ...0404 gets 404, ...0180 rings for
 # ever (180, no final answer), support-agent gets 407 until it carries Proxy-Authorization, anything else 180 then 486;
-# each failure with a Q.850 Reason. Anything else gets 200. "send <host>" sends the message on stdin (headers, a
-# blank line and any body; Content-Length is added) there from port 5098, and prints each reply for 2 s (then "--").
+# each failure with a Q.850 Reason. A CANCEL gets 200 and its INVITE 487; anything else gets 200. "send <host>"
+# sends the message on stdin (headers, a blank line and any body; Content-Length is added) there from port 5098, and
+# prints each reply for 2 s (then "--").
 import socket
 import sys
 import time
@@ -37,6 +38,11 @@ while True:
     if method.startswith("SIP/2.0") or method == "ACK":
         continue
     print(req.replace("\r\n", "\n").rstrip("\n") + "\n--", flush=True)
+    if method == "CANCEL":
+        # 200 for the CANCEL, then 487 for the INVITE it ends.
+        sock.sendto(reply(req, 200, "OK").encode(), addr)
+        sock.sendto(reply(req.replace(" CANCEL\r\n", " INVITE\r\n"), 487, "Request Terminated").encode(), addr)
+        continue
     if method != "INVITE":
         sock.sendto(reply(req, 200, "OK").encode(), addr)
         continue

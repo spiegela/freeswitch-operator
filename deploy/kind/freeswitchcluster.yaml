@@ -98,4 +98,7 @@ spec:
     # Calls out through the edge at once, fleet-wide (docs/outbound.md); sipbench's outbound-fleet-limit places a
     # third.
     maxOutboundCalls: 2
+  # A transfer leg keeps the caller's conversation ID (sipbench's blind-transfer); other X- headers stay home.
+  transfers:
+    headers: [X-Conversation-Id]
     # No jsonrpcURL: the KamailioCluster reads this list and drives its own pods.

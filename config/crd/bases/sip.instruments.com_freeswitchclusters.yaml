@@ -855,6 +855,50 @@ spec:
                       type: string
                   type: object
                 type: array
+              transfers:
+                description: |-
+                  transfers shape the transfers a backend asks for with a REFER (docs/transfers.md): what the transfer leg
+                  carries, how long its target rings, and how long a REFER passed to a peer waits for the outcome.
+                properties:
+                  headers:
+                    description: |-
+                      headers are the X- headers a transfer leg carries toward the peer, from the REFER or else the caller's
+                      original INVITE. Kamailio removes any other X- header from the leg; X-CID and User-to-User always stay.
+                    items:
+                      pattern: ^[Xx]-[A-Za-z0-9-]{1,62}$
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: set
+                  hosts:
+                    description: |-
+                      hosts are Refer-To hosts the edge takes as its own, beyond the node's addresses and the Kamailio it sends to:
+                      a Refer-To to any other host is refused (404). DNS names or addresses.
+                    items:
+                      maxLength: 253
+                      pattern: ^[A-Za-z0-9.:-]+$
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: set
+                  notifySeconds:
+                    default: 10
+                    description: |-
+                      notifySeconds is how long a REFER passed to a peer waits for the peer's final NOTIFY before the caller goes
+                      back to the backend.
+                    format: int32
+                    maximum: 60
+                    minimum: 1
+                    type: integer
+                  ringSeconds:
+                    default: 30
+                    description: ringSeconds is how long a transfer's target rings
+                      before the caller goes back to the backend.
+                    format: int32
+                    maximum: 300
+                    minimum: 5
+                    type: integer
+                type: object
             required:
             - image
             type: object

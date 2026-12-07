@@ -31,9 +31,10 @@ func callerID(def string, numbers ...string) sipv1alpha1.SIPRouteFilter {
 // checkOutbound is check-kamailio-outbound's edge. Fleets: east (set 1, E.164, at most 1 outbound call) and west (set
 // 2, E.164 without +). Peers: carrier-a (set 100, at .41, takes E.164 without +, from sbc.example.test), carrier-b
 // (101, at .42), pbx (102, at .41, a cap of 1 call and +1 but not +1900) and voice-ai (103, at .41, reached as
-// ai.example.test, challenging support-agent's calls). Routes, outbound: out/us (+1 from any fleet, caller IDs
+// ai.example.test, challenging support-agent's calls). East's transfer legs keep X-Conversation-Id. Routes, outbound: out/us (+1 from any fleet, caller IDs
 // +15550100 and +15550101, default +15550100, to carrier-a then carrier-b), out/premium (+1900, refused), out/strict
-// (+44, +15550100 only, no default), out/tenant (west's +1 after code 7001, to the pbx), out/agent (support-agent,
+// (+44, +15550100 only, no default), out/tenant (west's +1 after code 7001, to the pbx, transfers under its caller ID
+// check), out/agent (support-agent,
 // to voice-ai with the route's own credentials), out/stopped (+33, suspended); inbound: in/to-ai (+15550191 to
 // voice-ai, through a fleet).
 func checkOutbound() (routes []sipv1alpha1.SIPRoute, peers []*sipv1alpha1.Peer, fleets []dispatchSet, sets []peerSet, cred map[string]string) {
@@ -56,10 +57,12 @@ func checkOutbound() (routes []sipv1alpha1.SIPRoute, peers []*sipv1alpha1.Peer, 
 	for i, p := range peers {
 		sets = append(sets, peerSet{peer: p, setID: int32(100 + i)})
 	}
-	fleets = []dispatchSet{{cluster: "east", setID: 1, maxOut: ptr.To[int32](1)},
+	fleets = []dispatchSet{{cluster: "east", setID: 1, maxOut: ptr.To[int32](1), xfer: &sipv1alpha1.FleetTransfers{Headers: []string{"X-Conversation-Id"}}},
 		{cluster: "west", setID: 2, numbers: &sipv1alpha1.FleetNumbers{Format: sipv1alpha1.NumberFormatE164NoPlus}}}
 	reject := sipv1alpha1.SIPRouteFilter{Type: sipv1alpha1.SIPRouteFilterReject, Reject: &sipv1alpha1.SIPRouteReject{Code: 403}}
 	agent := sipv1alpha1.SIPRouteMatch{User: &sipv1alpha1.SIPRouteUserMatch{Exact: "support-agent"}, FromBackend: &sipv1alpha1.SIPRouteFromBackend{}}
+	tenantID := callerID("+15550170", "+15550170")
+	tenantID.SetCallerID.Transfers = sipv1alpha1.SIPRouteTransferCallerIDRule
 	withCreds := toPeers("voice-ai")
 	withCreds[0].AuthSecretRef = &sipv1alpha1.PeerSecretRef{Name: "agent-creds"}
 	routes = []sipv1alpha1.SIPRoute{
@@ -70,7 +73,7 @@ func checkOutbound() (routes []sipv1alpha1.SIPRoute, peers []*sipv1alpha1.Peer, 
 			sipv1alpha1.SIPRouteRule{Name: "strict", Matches: []sipv1alpha1.SIPRouteMatch{outMatch("+44", "", "")},
 				Filters: []sipv1alpha1.SIPRouteFilter{callerID("", "+15550100")}, BackendRefs: toPeers("carrier-a")},
 			sipv1alpha1.SIPRouteRule{Name: "tenant", Matches: []sipv1alpha1.SIPRouteMatch{outMatch("+1", "west", "7001")},
-				Filters: []sipv1alpha1.SIPRouteFilter{callerID("+15550170", "+15550170")}, BackendRefs: toPeers("pbx")},
+				Filters: []sipv1alpha1.SIPRouteFilter{tenantID}, BackendRefs: toPeers("pbx")},
 			sipv1alpha1.SIPRouteRule{Name: "agent", Matches: []sipv1alpha1.SIPRouteMatch{agent},
 				Filters: []sipv1alpha1.SIPRouteFilter{callerID("+15550100", "+15550100")}, BackendRefs: withCreds},
 			sipv1alpha1.SIPRouteRule{Name: "stopped", Matches: []sipv1alpha1.SIPRouteMatch{outMatch("+33", "", "")}, Suspended: true,
@@ -115,6 +118,11 @@ func TestRenderOutbound(t *testing.T) {
 		siproute.RuleKey("out/us", "cid::+15550101"):    "1",
 		siproute.RuleKey("out/us", "cidd"):              "+15550100",
 		siproute.RuleKey("out/strict", "cidd"):          "",
+		siproute.RuleKey("out/us", "cidv"):              "+15550100", // a transfer's Diversion: the default
+		siproute.RuleKey("out/strict", "cidv"):          "+15550100", // or the first number
+		siproute.RuleKey("out/tenant", "cidv"):          "",
+		siproute.RuleKey("out/tenant", "cidx"):          "Rule",
+		siproute.RuleKey("out/us", "cidx"):              "",
 		siproute.RuleKey("out/stopped", "suspended"):    "1",
 		siproute.RuleKey("in/to-ai", "p::0"):            "voice-ai",
 		siproute.RuleKey("in/to-ai", "ds"):              "",
@@ -125,6 +133,9 @@ func TestRenderOutbound(t *testing.T) {
 		if table[k] != want {
 			t.Errorf("%s = %q, want %q", k, table[k], want)
 		}
+	}
+	if b := renderPeerBehaviour(nil, fleets, nil); b.entries["f::1::xh::x-conversation-id"] != "1" || b.entries["f::2::xh::x-conversation-id"] != "" {
+		t.Errorf("east's transfer headers: %v", b.entries)
 	}
 	if !slices.Equal(rt.suspended, []string{"out/stopped"}) {
 		t.Errorf("suspended %v", rt.suspended)

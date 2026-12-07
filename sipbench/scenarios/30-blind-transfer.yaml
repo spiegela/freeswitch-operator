@@ -1,10 +1,26 @@
 name: blind-transfer
 area: transfers
 description: >
-  The backend asks for a blind transfer with a REFER. The edge ends the REFER itself (202, NOTIFY, releases
-  the backend) and places the transfer to the runner's target, carrying the caller's X- headers. The caller
-  hears the backend, then the target; the target hears the caller.
+  The backend asks for a blind transfer with a REFER. The edge carries it out itself (202, then NOTIFY 200 once the
+  target answers, which releases the backend) and places the transfer to the runner's target, carrying the caller's
+  X-Conversation-Id. The caller hears the backend, then the target; the target hears the caller. Behind Kamailio
+  the transfer leg goes out through it, by an outbound rule to a Peer that is the runner's target; without one
+  (compose), straight to TRANSFER_HOST.
 requires: [mock]
+peers:
+  - name: transfer-target
+    sources: [192.0.2.30/32]
+    destinations:
+      - endpoint: target
+        healthCheck: false
+routes:
+  - name: transfer
+    rules:
+      - name: target
+        matches: [{user: {exact: target}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: transfer-target}]
+    expect: {Accepted: "True", ResolvedRefs: "True", Conflicted: "False"}
 calls:
   - id: a
     to: transfer
