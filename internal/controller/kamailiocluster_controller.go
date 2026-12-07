@@ -667,7 +667,7 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	log := logf.FromContext(ctx)
 	dispatcher, want := combineDispatcherLists(sets)
 	// The TLS listener is in the config once a certificate is served (Kamailio won't start without one).
-	tlsOn := kc.Spec.TLS != nil && served != nil
+	tlsOn := tlsConfigOf(kc, cfg, served) != nil
 	peerList, peerWant := peerDispatcherList(peerSets, tlsOn)
 	dispatcher += peerList
 	maps.Copy(want, peerWant)
@@ -710,35 +710,8 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 		}},
 	}
 	data := map[string]string{versionTableKey: versionTable()}
-	prev := &corev1.ConfigMap{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: kc.Namespace, Name: kamailioDispatcherName(kc)}, prev); client.IgnoreNotFound(err) != nil {
-		return 0, err
-	}
-	tlsClose := prev.Annotations[tlsCloseAnnotation]
-	if tlsOn {
-		tt := renderTLSTables(kamailioDispatcherDir, served, peerSetPeers(peerSets), behaviour.cas)
-		if _, same := prev.Data[tt.reloadKey]; !same {
-			changed := changedTLSPeers(tlsProfilesOf(prev.Data[tlsConfigKey], prev.Data), tt.profiles)
-			tlsClose = strings.Join(tlsDestinations(peerSets, changed), ",")
-		}
-		closeNow := tlsClose
-		for k, v := range tt.files {
-			if k != tt.reloadKey {
-				data[k] = v
-			}
-		}
-		// After the peer htable, whose tlsp:: keys name the Peers the probes connect to with these profiles.
-		tables = append(tables, kamailioTable{name: tlsTableName, key: tt.reloadKey, content: tt.files[tt.reloadKey], after: peerTableKey,
-			reload: func(ctx context.Context, n DispatcherNotifier) error {
-				if err := n.ReloadTLS(ctx, kamailioDispatcherDir+"/"+tt.reloadKey); err != nil || closeNow == "" {
-					return err
-				}
-				return n.CloseTLS(ctx, resolveHostPorts(ctx, strings.Split(closeNow, ",")))
-			}})
-		setLegacyCiphers(status, kc.Generation, tt.legacy, served)
-	} else {
-		meta.RemoveStatusCondition(&status.Conditions, conditionTLSLegacyCiphers)
-	}
+	tlsTable, tlsClose := r.tlsTable(ctx, kc, tlsOn, served, peerSets, behaviour.cas, data, status)
+	tables = append(tables, tlsTable...)
 	secretData := map[string]string{}
 	if served != nil {
 		// The edge's certificate, checked (syncTLS), beside the credentials: never in the ConfigMap.
@@ -840,6 +813,40 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 		}
 	}
 	return reloadTables(ctx, fleet, tables, status, notifier), nil
+}
+
+// tlsTable renders tls.cfg into data, with the CA bundles, and gives the table that reloads it (none with tlsOn
+// false), and the addresses whose connections the reload closes (the tls-close annotation): those of the Peers whose
+// profile differs from the ConfigMap's, worked out when tls.cfg changes and kept until the next change.
+func (r *KamailioClusterReconciler) tlsTable(ctx context.Context, kc *sipv1alpha1.KamailioCluster, tlsOn bool, served *servedCertificate, peerSets []peerSet, cas map[string][]byte, data map[string]string, status *sipv1alpha1.KamailioClusterStatus) ([]kamailioTable, string) {
+	prev := &corev1.ConfigMap{}
+	// An error leaves prev empty, so nothing is closed; writeTables then fails on the same Get.
+	_ = r.Get(ctx, types.NamespacedName{Namespace: kc.Namespace, Name: kamailioDispatcherName(kc)}, prev)
+	tlsClose := prev.Annotations[tlsCloseAnnotation]
+	if !tlsOn {
+		meta.RemoveStatusCondition(&status.Conditions, conditionTLSLegacyCiphers)
+		return nil, tlsClose
+	}
+	tt := renderTLSTables(kamailioDispatcherDir, served, peerSetPeers(peerSets), cas)
+	if _, same := prev.Data[tt.reloadKey]; !same {
+		changed := changedTLSPeers(tlsProfilesOf(prev.Data[tlsConfigKey], prev.Data), tt.profiles)
+		tlsClose = strings.Join(tlsDestinations(peerSets, changed), ",")
+	}
+	closeNow := tlsClose
+	for k, v := range tt.files {
+		if k != tt.reloadKey {
+			data[k] = v
+		}
+	}
+	setLegacyCiphers(status, kc.Generation, tt.legacy, served)
+	// After the peer htable, whose tlsp:: keys name the Peers the probes connect to with these profiles.
+	return []kamailioTable{{name: tlsTableName, key: tt.reloadKey, content: tt.files[tt.reloadKey], after: peerTableKey,
+		reload: func(ctx context.Context, n DispatcherNotifier) error {
+			if err := n.ReloadTLS(ctx, kamailioDispatcherDir+"/"+tt.reloadKey); err != nil || closeNow == "" {
+				return err
+			}
+			return n.CloseTLS(ctx, resolveHostPorts(ctx, strings.Split(closeNow, ",")))
+		}}}, tlsClose
 }
 
 // tableHash is a table's hash in status.tables: its content's, keyed for a secret table. tls.cfg's is its reload
