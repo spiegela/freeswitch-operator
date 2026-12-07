@@ -60,7 +60,7 @@ func TestShareable(t *testing.T) {
 	for name, want := range map[string]bool{
 		"basic-two-way":            true,
 		"raw-unknown-version":      true,
-		"blind-transfer":           true,
+		"blind-transfer":           false, // its Peer and route (the transfer through Kamailio)
 		"drain-mid-call":           false, // fleet actions
 		"netem-media-baseline":     false, // impairs the runner's own traffic
 		"rolling-update-live-call": false,
