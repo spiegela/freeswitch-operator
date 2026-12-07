@@ -231,7 +231,7 @@ func buildCertificate(kc *sipv1alpha1.KamailioCluster, spec issuerSpec, secretNa
 	s := map[string]any{
 		"secretName": secretName,
 		"dnsNames":   names,
-		"issuerRef":  map[string]any{"name": spec.name, kindLabel: spec.kind, "group": spec.group},
+		"issuerRef":  map[string]any{nameLabel: spec.name, kindLabel: spec.kind, "group": spec.group},
 		"privateKey": map[string]any{"algorithm": "RSA", "size": int64(2048), "rotationPolicy": "Always"},
 		"secretTemplate": map[string]any{
 			"labels": secretLabels,

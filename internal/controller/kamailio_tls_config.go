@@ -167,12 +167,12 @@ func changedTLSPeers(was, now map[string]string) []string {
 // what was served before this render.
 func tlsProfilesOf(cfg string, files map[string]string) map[string]string {
 	out := map[string]string{}
-	for _, block := range strings.Split(cfg, "\n\n") {
+	for block := range strings.SplitSeq(cfg, "\n\n") {
 		if !strings.HasPrefix(block, "[client:any]\n") {
 			continue
 		}
 		var name, ca string
-		for _, line := range strings.Split(block, "\n") {
+		for line := range strings.SplitSeq(block, "\n") {
 			if v, ok := strings.CutPrefix(line, "server_id = "); ok {
 				name = v
 			}
@@ -251,7 +251,7 @@ func setLegacyCiphers(status *sipv1alpha1.KamailioClusterStatus, gen int64, lega
 	c := metav1.Condition{Type: conditionTLSLegacyCiphers, Status: metav1.ConditionFalse, Reason: "DefaultsOnly", ObservedGeneration: gen,
 		Message: "the listener accepts TLS 1.3 and the default TLS 1.2 suites (" + tlsDefaultCiphers + ") only"}
 	if len(legacy) > 0 {
-		var parts []string
+		parts := make([]string, 0, len(legacy))
 		for _, s := range slices.Sorted(maps.Keys(legacy)) {
 			parts = append(parts, s+" for "+strings.Join(legacy[s], ", "))
 		}
