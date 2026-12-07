@@ -155,12 +155,14 @@ report-card-run: ## Run both benches, save their reports and write the report ca
 	$(MAKE) report-card || exit 1; \
 	exit $$status
 
-# The Kamailio image the KamailioCluster config template is checked against (and deploy/kind runs).
-KAMAILIO_IMAGE ?= ghcr.io/kamailio/kamailio-ci:6.0-alpine@sha256:b3f60a1d3f3dd0602cb750859c2ac1458ae4159d0678ab31b22f6c598f8eca9f
+# The Kamailio image the KamailioCluster config template is checked against (and deploy/kind runs): by default
+# images/kamailio, built here (make kamailio-image), which is what publish.yml pushes as ghcr.io/spiegela/kamailio.
+KAMAILIO_LOCAL_IMAGE := freeswitch-operator-kamailio:check
+KAMAILIO_IMAGE ?= $(KAMAILIO_LOCAL_IMAGE)
 KAMAILIO_CFG_DIR ?= $(LOCALBIN)/kamailio-cfg
 
 .PHONY: check-kamailio-cfg
-check-kamailio-cfg: ## Render the KamailioCluster config template's test cases and check each with kamailio -c (needs docker)
+check-kamailio-cfg: kamailio-image ## Render the KamailioCluster config template's test cases and check each with kamailio -c (needs docker)
 	mkdir -p "$(KAMAILIO_CFG_DIR)"
 	KAMAILIO_CFG_OUT="$(KAMAILIO_CFG_DIR)" go test ./internal/controller -run '^TestKamailioConfigRenders$$' -count=1
 	for name in no-sets one-set two-sets capture; do \
@@ -200,10 +202,13 @@ check-kamailio-routes: check-kamailio-cfg ## Run Kamailio with SIPRoute tables a
 check-kamailio-trust: check-kamailio-cfg ## Run Kamailio with a permissions address table and check who gets an answer (needs docker)
 	hack/check-kamailio-trust.sh "$(KAMAILIO_CFG_DIR)" "$(KAMAILIO_IMAGE)"
 
+.PHONY: kamailio-image
+kamailio-image: ## Build images/kamailio as KAMAILIO_IMAGE, unless KAMAILIO_IMAGE names another image (needs docker)
+	@if [ "$(KAMAILIO_IMAGE)" = "$(KAMAILIO_LOCAL_IMAGE)" ]; then docker build -q -t "$(KAMAILIO_IMAGE)" images/kamailio; fi
+
 .PHONY: check-kamailio-tls
-check-kamailio-tls: ## Build images/kamailio and check what the TLS design relies on in it: names, reloads, profiles, probes (needs docker)
-	docker build -t freeswitch-operator-kamailio:check images/kamailio
-	hack/check-kamailio-tls.sh freeswitch-operator-kamailio:check
+check-kamailio-tls: kamailio-image ## Check what the TLS design relies on in Kamailio: names, reloads, profiles, probes (needs docker)
+	hack/check-kamailio-tls.sh "$(KAMAILIO_IMAGE)"
 
 .PHONY: check-kamailio-peers
 check-kamailio-peers: check-kamailio-cfg ## Run Kamailio with a Peer's destinations and check calls fail over and the probes' gauge follows (needs docker)

@@ -13,11 +13,16 @@
 #   modules      the edge starts: tls.so (with verify_server_name) and nathelper.so load, with tls_threads_mode 2,
 #                jsonrpcs, rtimer, uac and tcpops
 #   served       the listener serves edge certificate 1
-#   reload       tls.reload loads certificate 2 and a tls.cfg with a new client profile, live; pbx-a's
-#                connection to the edge is the same connection after it
+#   reload       as the operator reloads: a copy of tls.cfg named for its content, set as the module's config
+#                (cfg.set_now_string), then tls.reload. Before the kubelet writes it, the reload fails and nothing
+#                changes; once there, it loads certificate 2 and new client profiles, live, tls.options names it,
+#                and pbx-a's connection to the edge is the same connection after it
 #   bad-file     tls.reload of a broken certificate fails, and certificate 2 stays served
-#   profile      $xavp(tls=>server_id) picks the client profile: the peer's CA reaches pbx-a, CA b's doesn't, even
-#                with the same server name in the xavp
+#   profile      $xavp(tls=>server_id) picks the client profile: the peer's CA reaches pbx-a; CA b's doesn't, even
+#                with the same server name in the xavp, and nor does one with no CA list (a CA Secret not found)
+#   close        a close:: mark in the tlsprobe htable has the probe timer close the edge's connection to pbx-a
+#                (tcp_close_connection: tls.kill leaves one a TCP reader holds open), and the next request connects
+#                again
 #   name         pbx-a with a certificate for another name from CA a: refused by the Full profile
 #                (verify_server_name), taken by the ChainOnly one
 #   alias        set_contact_alias() on an INVITE that came over TLS, relayed to UDP; a request to that Contact
@@ -25,8 +30,8 @@
 #   conn         a request to pbx-a's latest connection (address and conid kept in an htable) goes over it;
 #                once that connection is gone (tcp_conid_alive), it goes to pbx-a's listener instead
 #   probe        the dispatcher doesn't ping the TLS destinations (flags 1: inactive, not probing); an rtimer route
-#                sends each an OPTIONS through the edge's own request route, which relays it with the Peer's
-#                profile, and the answer sets the destination's state with dispatcher.set_state: both go active
+#                sends each an OPTIONS (uac_req_send) with the Peer's profile in the xavp, and the answer, or its
+#                timeout, sets the destination's state with dispatcher.set_state: both go active
 #   failover     pbx-a stopped: its probes fail and it goes inactive, and a call to the set reaches pbx-b; pbx-a
 #                back: active again
 #   capture      siptrace's HEP copy of a request that came over TLS is in clear
@@ -134,6 +139,7 @@ loadmodule "tcpops.so"
 loadmodule "dispatcher.so"
 loadmodule "ctl.so"
 loadmodule "kex.so"
+loadmodule "cfg_rpc.so"
 loadmodule "corex.so"
 loadmodule "xhttp.so"
 loadmodule "jsonrpcs.so"
@@ -149,6 +155,7 @@ modparam("ctl", "binrpc", "unix:/tmp/kamailio_ctl")
 modparam("jsonrpcs", "transport", 1)
 modparam("htable", "htable", "conn=>size=4;")
 modparam("htable", "htable", "peer=>size=4;")
+modparam("htable", "htable", "tlsprobe=>size=4;")
 modparam("dispatcher", "list_file", "/edge/dispatcher.list")
 # UDP destinations would still be pinged (flag 8); the TLS ones have their own probe below.
 modparam("dispatcher", "ds_ping_interval", 2)
@@ -159,6 +166,7 @@ modparam("siptrace", "hep_version", 3)
 modparam("siptrace", "trace_to_database", 0)
 modparam("siptrace", "trace_on", 1)
 modparam("siptrace", "trace_mode", 1)
+modparam("tm", "fr_timer", 3000)
 modparam("rtimer", "timer", "name=tlsprobe;interval=2;mode=1;")
 modparam("rtimer", "exec", "timer=tlsprobe;route=TLS_PROBE")
 
@@ -179,14 +187,11 @@ request_route {
 		t_relay();
 		exit;
 	}
-	if ($si == "172.29.0.10" && $hdr(X-Probe-Dst) != $null) {
-		route(PROBE);
-	}
 	if ($pr == "tls") {
 		if (is_method("OPTIONS")) {
 			# The peer's latest connection, for requests back to a peer that only connects.
-			$sht(conn=>pbx-a::uri) = "sip:" + $si + ":" + $sp + ";transport=tls";
-			$sht(conn=>pbx-a::id) = $conid;
+			$sht(conn=>$si::uri) = "sip:" + $si + ":" + $sp + ";transport=tls";
+			$sht(conn=>$si::id) = $conid;
 			sl_send_reply("200", "OK");
 			exit;
 		}
@@ -198,13 +203,13 @@ request_route {
 	}
 	if ($hdr(X-Mode) == "alias") {
 		handle_ruri_alias();
-		xlog("L_ERR", "alias: du $du\n");
+		route(TLS_BACK);
 		t_relay();
 		exit;
 	}
 	if ($hdr(X-Mode) == "conn") {
-		if ($sht(conn=>pbx-a::uri) != $null && tcp_conid_alive("$sht(conn=>pbx-a::id)")) {
-			$du = $sht(conn=>pbx-a::uri);
+		if ($sht(conn=>172.29.0.20::uri) != $null && tcp_conid_alive("$sht(conn=>172.29.0.20::id)")) {
+			$du = $sht(conn=>172.29.0.20::uri);
 			xlog("L_ERR", "conn: over $du\n");
 		} else {
 			$du = "sip:172.29.0.20:5061;transport=tls";
@@ -235,6 +240,25 @@ request_route {
 	sl_send_reply("404", "No Mode");
 }
 
+# A request back to a peer over TLS ($du from handle_ruri_alias): over the connection the alias names while it is
+# up, else over the latest connection from that address (conn), else to the Peer's destinations.
+route[TLS_BACK] {
+	if ($(du{uri.transport}) != "tls") return;
+	if (tcp_get_conid("$(du{uri.host}):$(du{uri.port})", "$var(cid)") && tcp_conid_alive("$var(cid)")) {
+		xlog("L_ERR", "alias: over $du (conid $var(cid))\n");
+		return;
+	}
+	$var(h) = $(du{uri.host});
+	if ($sht(conn=>$var(h)::uri) != $null && tcp_conid_alive("$sht(conn=>$var(h)::id)")) {
+		$du = $sht(conn=>$var(h)::uri);
+		xlog("L_ERR", "alias: over the latest, $du\n");
+		return;
+	}
+	$du = "sip:172.29.0.20:5061;transport=tls";
+	route(PEER_TLS);
+	xlog("L_ERR", "alias: to the destination, $du\n");
+}
+
 # The Peer's client profile and name for a TLS destination in $du.
 route[PEER_TLS] {
 	$var(peer) = $sht(peer=>tlspeer::$(du{uri.host}):$(du{uri.port}));
@@ -243,30 +267,15 @@ route[PEER_TLS] {
 	$xavp(tls[0]=>server_name) = $sht(peer=>tlsname::$var(peer));
 }
 
-# One TLS destination's probe, which the timer sent the edge itself: relayed like a call, with the Peer's profile.
-route[PROBE] {
-	$avp(probe) = $hdr(X-Probe-Dst);
-	$avp(probeset) = $sht(peer=>tlsdst::$avp(probe));
-	remove_hf("X-Probe-Dst");
-	$ru = "sip:" + $avp(probe) + ";transport=tls";
-	$du = $ru;
-	route(PEER_TLS);
-	t_set_fr(3000, 3000);
-	t_on_reply("PROBE_REPLY");
-	t_on_failure("PROBE_FAILED");
-	t_relay();
-	exit;
-}
-
-onreply_route[PROBE_REPLY] {
-	if ($rs =~ "^2") {
-		jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["a",$avp(probeset),"sip:$avp(probe);transport=tls"],"id":1}');
+# A probe's answer, or its timeout (evtype 2): the destination's state follows it.
+event_route[uac:reply] {
+	$var(hp) = $uac_req(evparam);
+	$var(state) = "i";
+	if ($uac_req(evtype) == 1 && $uac_req(evcode) =~ "^2") {
+		$var(state) = "a";
 	}
-}
-
-failure_route[PROBE_FAILED] {
-	xlog("L_ERR", "probe: $avp(probe) failed\n");
-	jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["i",$avp(probeset),"sip:$avp(probe);transport=tls"],"id":1}');
+	xlog("L_ERR", "probe: $var(hp) answered $uac_req(evcode) (type $uac_req(evtype)): $var(state)\n");
+	jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["$var(state)",$sht(peer=>tlsdst::$var(hp)),"sip:$var(hp);transport=tls"],"id":1}');
 }
 
 failure_route[NEXT] {
@@ -279,19 +288,36 @@ failure_route[NEXT] {
 	}
 }
 
-# Every TLS destination the peer table names gets an OPTIONS, through the edge's own request route.
+# Every TLS destination the peer table names gets an OPTIONS, sent with its Peer's client profile.
 route[TLS_PROBE] {
+	# Connections the operator asked to close (a Peer's profile changed): tls.kill can't close one a TCP reader holds.
+	sht_iterator_start("c", "tlsprobe");
+	while (sht_iterator_next("c")) {
+		if ($shtitkey(c) =~ "^close::" && tcp_get_conid("$(shtitkey(c){s.substr,7,0})", "$var(cid)")) {
+			xlog("L_ERR", "closing $(shtitkey(c){s.substr,7,0}) (conid $var(cid))\n");
+			tcp_close_connection("$var(cid)");
+		}
+	}
+	sht_iterator_end("c");
+	sht_rm_name_re("tlsprobe=>^close::");
 	if ($sht(peer=>probing) != 1) return;
 	sht_iterator_start("it", "peer");
 	while (sht_iterator_next("it")) {
 		if ($shtitkey(it) =~ "^tlsdst::") {
+			$var(hp) = $(shtitkey(it){s.substr,8,0});
+			$var(peer) = $sht(peer=>tlspeer::$var(hp));
+			$xavp(tls=>server_id) = $var(peer);
+			$xavp(tls[0]=>server_name) = $sht(peer=>tlsname::$var(peer));
 			$uac_req(all) = $null;
 			$uac_req(method) = "OPTIONS";
-			$uac_req(ruri) = "sip:172.29.0.10:5060";
-			$uac_req(furi) = "sip:probe@172.29.0.10";
-			$uac_req(turi) = "sip:probe@172.29.0.10";
-			$uac_req(hdrs) = "X-Probe-Dst: " + $(shtitkey(it){s.substr,8,0}) + "\r\n";
+			$uac_req(ruri) = "sip:" + $var(hp) + ";transport=tls";
+			$uac_req(furi) = "sip:edge@edge.example";
+			$uac_req(turi) = $uac_req(ruri);
+			$uac_req(sock) = "tls:172.29.0.10:5061";
+			$uac_req(evroute) = 1;
+			$uac_req(evparam) = $var(hp);
 			uac_req_send();
+			$xavp(tls) = $null;
 		}
 	}
 	sht_iterator_end("it");
@@ -419,11 +445,24 @@ echo "reload: pbx-a's OPTIONS before: ${r:-<none>}"
 before=$(edge_conid tls-before)
 cp "$pki/edge2.crt" "$work/edge/edge.crt"
 cp "$pki/edge2.key" "$work/edge/edge.key"
+# As the operator does: tls.cfg's copy named for its content, set as the module's config, then tls.reload. A name
+# the kubelet hasn't written yet fails to load, and the pod keeps what it had.
+out=$(kamcmd cfg.set_now_string tls config /edge/tls-2.cfg 2>&1) || true
+[[ $out != error:* ]] || fail "cfg.set_now_string tls config failed: $out"
+out=$(kamcmd tls.reload 2>&1) || true
+echo "reload: before the file is there: $out"
+[[ $out == error:* ]] || fail "tls.reload of a file not there yet succeeded: $out"
+[[ $(served) == "$(fingerprint "$pki/edge1.crt")" ]] || fail "certificate 1 isn't served after the failed reload"
+# pbx-noca: a profile with no CA list trusts nothing (a Peer whose caSecretRef didn't resolve).
 edge_tls "$(profile pbx-a-chain root-a no)
-$(profile pbx-a root-a yes)" >"$work/edge/tls.cfg"
+$(profile pbx-a root-a yes)
+$(profile pbx-noca root-a yes | grep -v ca_list)" >"$work/edge/tls-2.cfg"
 out=$(kamcmd tls.reload 2>&1) || true
 [[ $out != error:* ]] || fail "tls.reload failed: $out"
 echo "reload: tls.reload says: $out"
+config=$(kamcmd tls.options 2>&1 | tr -d " \t" | sed -n "s/^config://p")
+echo "reload: the pod's tls config is $config"
+[[ $config == /edge/tls-2.cfg ]] || fail "tls.options doesn't name the file loaded: $config"
 got=$(served)
 echo "reload: served $got"
 [[ $got == "$(fingerprint "$pki/edge2.crt")" ]] || fail "certificate 2 isn't served after tls.reload"
@@ -444,13 +483,31 @@ got=$(served)
 [[ $got == "$(fingerprint "$pki/edge2.crt")" ]] || fail "certificate 2 isn't served after a failed reload: $got"
 cp "$pki/edge2.crt" "$work/edge/edge.crt"
 
-# profile: CA b's first, while no connection to pbx-a's listener exists to be reused.
+# profile: CA b's first, and no CA list's, while no connection to pbx-a's listener exists to be reused.
 r=$(send 172.29.0.10 "$(request INFO tls-profile-b 'X-Profile: pbx-wrongca\r\n')")
 echo "profile: CA b, with pbx-a.example in the xavp: ${r:-<none>}"
 [[ $r != "SIP/2.0 480 pbx-a" ]] || fail "CA b's profile reached pbx-a"
+r=$(send 172.29.0.10 "$(request INFO tls-profile-noca 'X-Profile: pbx-noca\r\n')")
+echo "profile: no CA list: ${r:-<none>}"
+[[ $r != "SIP/2.0 480 pbx-a" ]] || fail "a profile with no CA list reached pbx-a"
 r=$(send 172.29.0.10 "$(request INFO tls-profile-a 'X-Profile: pbx-a\r\n')")
 echo "profile: the peer's CA: ${r:-<none>}"
 [[ $r == "SIP/2.0 480 pbx-a" ]] || fail "the peer's profile didn't reach pbx-a"
+
+# close: the operator closes the edge's connections to a Peer whose profile changed (a close:: mark the probe timer
+# acts on), so the next request connects again with the new one.
+id=$(kamcmd tls.list 2>&1 | tr -d ' \t' | awk -F: '/^id:/{id=$2} /^src_ip:172.29.0.20$/{ip=1} /^src_port:5061$/{if(ip)print id; ip=0}' | head -1)
+echo "close: the edge's connection to pbx-a:5061 is ${id:-<none>}"
+if [[ -z $id ]]; then
+  fail "tls.list doesn't show the edge's connection to pbx-a:5061 by its src_ip and src_port"
+else
+  out=$(kamcmd htable.seti tlsprobe close::172.29.0.20:5061 1 2>&1) || true
+  sleep 3 # the timer runs every 2 s
+  r=$(send 172.29.0.10 "$(request INFO tls-after-kill 'X-Profile: pbx-a\r\n')")
+  again=$(kamcmd tls.list 2>&1 | tr -d ' \t' | awk -F: '/^id:/{id=$2} /^src_ip:172.29.0.20$/{ip=1} /^src_port:5061$/{if(ip)print id; ip=0}' | tail -1)
+  echo "close: the mark says ${out:-ok}; then ${r:-<none>} over connection ${again:-<none>}"
+  [[ $r == "SIP/2.0 480 pbx-a" && -n $again && $again != "$id" ]] || fail "after the close mark, the next request didn't connect again"
+fi
 
 # name: a fresh pbx-a, and Full before ChainOnly, which would leave a connection behind.
 pbx a name
@@ -487,6 +544,21 @@ echo "conn: once it's gone: ${r:-<none>}"
 [[ $r == "SIP/2.0 480 pbx-a" ]] || fail "with the connection gone, the request didn't reach pbx-a's listener"
 docker logs fso-tls-edge 2>&1 | grep 'conn: ' | tail -1 | grep -q 'conn: gone' ||
   fail "a gone connection was still taken as alive"
+
+# alias after a restart: the alias's connection is gone, so the destination; once pbx-a has connected again, its
+# latest connection.
+r=$(send 172.29.0.10 "$(request INFO tls-alias-gone 'X-Mode: alias\r\n' "$contact")")
+echo "alias: with pbx-a restarted: ${r:-<none>}"
+docker logs fso-tls-edge 2>&1 | grep 'alias: ' | tail -1 | grep -q 'alias: to the destination' ||
+  fail "a request to a gone alias didn't go to the destination: $(docker logs fso-tls-edge 2>&1 | grep 'alias: ' | tail -1)"
+send 172.29.0.20 "$(request OPTIONS tls-alias-refresh 'X-Go: edge\r\n')" >/dev/null
+r=$(send 172.29.0.10 "$(request INFO tls-alias-latest 'X-Mode: alias\r\n' "$contact")")
+echo "alias: once pbx-a connected again: ${r:-<none>}"
+[[ $r == "SIP/2.0 480 pbx-a" ]] || fail "a request to a gone alias didn't reach pbx-a over its latest connection"
+docker logs fso-tls-edge 2>&1 | grep 'alias: ' | tail -1 | grep -q 'alias: over the latest' ||
+  fail "a request to a gone alias didn't take the latest connection: $(docker logs fso-tls-edge 2>&1 | grep 'alias: ' | tail -1)"
+[[ $(docker logs fso-tls-edge 2>&1 | grep -c 'alias: over sip:172.29.0.20:') -ge 1 ]] ||
+  fail "the first request to the alias didn't go over its own connection"
 
 # probe: both start inactive, unpinged; the probes make them active.
 pbx b good
