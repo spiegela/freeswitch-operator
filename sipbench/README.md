@@ -193,7 +193,7 @@ calls:
     startAfter: ""               # an action's name: start once that action is done (startMs counts from then)
     expect:
       status: 200
-      responseHeaders: {}        # on the final response; "" means present with any value
+      responseHeaders: {}        # X- headers and Reason on the final response; "" means present with any value
       tonesHeard: [1000, 1800]
       tonesNotHeard: []
       maxAudioGapMs: 0           # >0: no tone in tonesHeard may go missing longer than this once started

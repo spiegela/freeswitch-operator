@@ -981,11 +981,12 @@ func (r *Runner) apiDo(ctx context.Context, base, method, path string, body []by
 	return nil
 }
 
+// responseHeaders is a response's X- headers and its Reason (the Q.850 cause a refusal carries).
 func responseHeaders(res *sip.Response) map[string]string {
 	out := map[string]string{}
 	for _, h := range res.Headers() {
-		if strings.HasPrefix(strings.ToLower(h.Name()), "x-") {
-			out[strings.ToLower(h.Name())] = h.Value()
+		if n := strings.ToLower(h.Name()); strings.HasPrefix(n, "x-") || n == "reason" {
+			out[n] = h.Value()
 		}
 	}
 	return out
