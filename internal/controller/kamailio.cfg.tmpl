@@ -1214,15 +1214,15 @@ route[NUMBER] {
 	}
 }
 
-# $var(uri) with its user replaced by $var(user) and, when $avp(host) is set, its host (and port) by $avp(host). A
-# URI with no user keeps none.
+# $var(uri) with its user replaced by $var(user) and, when $avp(host) is set, its host (and port) by $avp(host),
+# its parameters and headers (a Refer-To's ?User-to-User=...) kept. A URI with no user keeps none.
 route[URI] {
 	if ($(var(uri){uri.user}) != "" && $(var(uri){uri.user}) != $var(user)) {
 		$var(re) = "/^(sips?):[^@]*@/\\1:" + $var(user) + "@/";
 		$var(uri) = $(var(uri){re.subst,$var(re)});
 	}
 	if ($avp(host) != $null) {
-		$var(re) = "/@[^;>]*/@" + $avp(host) + "/";
+		$var(re) = "/@[^;>?]*/@" + $avp(host) + "/";
 		$var(uri) = $(var(uri){re.subst,$var(re)});
 	}
 }
@@ -1244,15 +1244,20 @@ route[STRIP_TOWARD_PEER] {
 }
 
 # A request inside a dialog with a peer ($avp(dpeer)): toward the peer (from a node), our headers, a challenge
-# answered (PEER_AUTH) and a REFER's numbers in the peer's format; from the peer, a REFER's numbers made E.164 and
-# written in the node's fleet's format.
+# answered (PEER_AUTH) and a REFER's numbers in the peer's format, with the Peer's hosts (Refer-To its
+# hosts.requestURI, Referred-By its hosts.from); from the peer, a REFER's numbers made E.164 and written in the node's
+# fleet's format.
 route[IN_DIALOG] {
 	if ($avp(dpeer) == $null || $avp(dpeer) == "") {
 		return;
 	}
 	$var(dpa) = 0;
 	$var(dpb) = 0;
+	$var(ruri) = $null;
+	$var(from) = $null;
 	if (route(FROM_NODE)) {
+		$var(ruri) = $sht(peer=>p::$avp(dpeer)::ruri);
+		$var(from) = $sht(peer=>p::$avp(dpeer)::from);
 		$avp(topeer) = $avp(dpeer);
 		$avp(rule) = $null;
 		if ($avp(drule) != $null && $avp(drule) != "") {
@@ -1281,11 +1286,13 @@ route[IN_DIALOG] {
 	}
 	if (is_method("REFER")) {
 		$var(h) = "Refer-To";
+		$var(rh) = $var(ruri);
 		if (route(REFER_NUMBER)) {
 			remove_hf("Refer-To");
 			append_hf("Refer-To: <$var(uri)>\r\n");
 		}
 		$var(h) = "Referred-By";
+		$var(rh) = $var(from);
 		if (route(REFER_NUMBER)) {
 			remove_hf("Referred-By");
 			append_hf("Referred-By: <$var(uri)>\r\n");
@@ -1293,8 +1300,8 @@ route[IN_DIALOG] {
 	}
 }
 
-# The URI in header $var(h), its number rewritten by route(NUMBER) with $var(dpa) and $var(dpb), into $var(uri):
-# true when the number changed.
+# The URI in header $var(h), its number rewritten by route(NUMBER) with $var(dpa) and $var(dpb) and its host by
+# $var(rh) when set, into $var(uri): true when either changed.
 route[REFER_NUMBER] {
 	if ($hdr($var(h)) == $null) {
 		return -1;
@@ -1303,7 +1310,7 @@ route[REFER_NUMBER] {
 	$var(n) = $(var(uri){uri.user});
 	route(NUMBER);
 	$var(user) = $var(n);
-	$avp(host) = $null;
+	$avp(host) = $var(rh);
 	$var(was) = $var(uri);
 	route(URI);
 	if ($var(uri) == $var(was)) {
