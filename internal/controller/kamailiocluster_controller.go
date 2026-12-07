@@ -37,6 +37,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -80,6 +81,8 @@ type KamailioClusterReconciler struct {
 	NodeLeases NodeLeaseResults
 	// Resolver looks up the DNS names in Peers' sources; nil means the cluster's DNS server.
 	Resolver NameResolver
+	// Recorder records events on the cluster; nil records none.
+	Recorder events.EventRecorder
 
 	names nameCache
 }
@@ -89,6 +92,7 @@ type KamailioClusterReconciler struct {
 // +kubebuilder:rbac:groups=sip.instruments.com,resources=kamailioclusters/finalizers,verbs=update
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile moves a proxy fleet toward its spec: the JSON-RPC token, the rendered config and the objects around
 // the pods, one planned replacement at a time, its tables (the combined dispatcher list, its Peers' sources) and
@@ -146,6 +150,10 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	served, tlsAgain, err := r.syncTLS(ctx, &kc, status)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	setIDs := make([]int32, len(sets))
 	for i, s := range sets {
 		setIDs[i] = s.setID
@@ -200,12 +208,12 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// hold back the failover that moves its address.
 	healthAgain, healthErr := r.syncHealth(ctx, &kc, fleet, cfg, pods, nodes, status)
 
-	requeue, err := r.syncTables(ctx, &kc, fleet, cfg, token, sets, claims, peerSets, routes, behaviour, pods, status)
+	requeue, err := r.syncTables(ctx, &kc, fleet, cfg, token, sets, claims, peerSets, routes, behaviour, served, pods, status)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	availableAgain := r.syncPeerAvailable(ctx, &kc, fleet, cfg, token, peerSets, pods)
-	requeue = minPositive(minPositive(minPositive(minPositive(requeue, healthAgain), resolveAgain), availableAgain), routes.recheck)
+	requeue = minPositive(minPositive(minPositive(minPositive(minPositive(requeue, healthAgain), resolveAgain), availableAgain), routes.recheck), tlsAgain)
 	status.Replicas = int32(len(pods))
 	status.ReadyReplicas = ready
 	status.UpdatedReplicas = updated
@@ -349,6 +357,13 @@ func deleteAtOnce(ctx context.Context, c client.Client, p *corev1.Pod) (deleted 
 		return false, err
 	}
 	return true, nil
+}
+
+func (r *KamailioClusterReconciler) event(kc *sipv1alpha1.KamailioCluster, typ, reason, action, note string, args ...any) {
+	if r.Recorder == nil {
+		return
+	}
+	r.Recorder.Eventf(kc, nil, typ, reason, action, note, args...)
 }
 
 func (r *KamailioClusterReconciler) now() time.Time {
@@ -641,7 +656,7 @@ type kamailioTable struct {
 // version table) to its ConfigMap when one changes, takes destinations that left the dispatcher list out of every
 // Kamailio pod at once, and, once the kubelet has had time to update the mounted files, has the pods reload each
 // table that changed, checking that each did. It returns how long to wait before a reload is due or retried, or zero.
-func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, peerSets []peerSet, routes routeTables, behaviour peerBehaviour, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
+func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, peerSets []peerSet, routes routeTables, behaviour peerBehaviour, served *servedCertificate, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
 	log := logf.FromContext(ctx)
 	dispatcher, want := combineDispatcherLists(sets)
 	peerList, peerWant := peerDispatcherList(peerSets)
@@ -687,6 +702,11 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	}
 	data := map[string]string{versionTableKey: versionTable()}
 	secretData := map[string]string{}
+	if served != nil {
+		// The edge's certificate, checked (syncTLS), beside the credentials: never in the ConfigMap.
+		secretData[tlsCertKey] = string(served.cert)
+		secretData[tlsKeyKey] = string(served.key)
+	}
 	for _, t := range tables {
 		if t.secret {
 			secretData[t.key] = t.content
@@ -1050,6 +1070,9 @@ func (r *KamailioClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.Secret{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
+		// cert-manager's Secret for the edge's certificate carries the cluster's label (its Certificate's
+		// secretTemplate), so a renewal is seen at once; the operator doesn't own it.
+		Watches(&corev1.Secret{}, podToProxy).
 		Watches(&sipv1alpha1.FreeswitchCluster{}, fleetToProxies).
 		Watches(&sipv1alpha1.Peer{}, handler.EnqueueRequestsFromMapFunc(peerToParents)).
 		Watches(&sipv1alpha1.SIPRoute{}, handler.EnqueueRequestsFromMapFunc(routeToParents)).

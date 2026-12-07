@@ -213,6 +213,7 @@ func main() {
 		Probes:      prober,
 		ProbeEvents: prober.KamailioEvents,
 		NodeLeases:  leases,
+		Recorder:    mgr.GetEventRecorder("freeswitch-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "kamailiocluster")
 		os.Exit(1)
