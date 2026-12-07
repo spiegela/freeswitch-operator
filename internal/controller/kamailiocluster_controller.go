@@ -163,6 +163,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		TablesDir:      kamailioDispatcherDir,
 		Sets:           dispatchSetIDs(sets),
 		Capture:        kc.Spec.Capture,
+		TLS:            tlsConfigOf(&kc, cfg, served),
 	})
 	if err != nil {
 		return ctrl.Result{}, err
@@ -665,10 +666,12 @@ type kamailioTable struct {
 func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, peerSets []peerSet, routes routeTables, behaviour peerBehaviour, served *servedCertificate, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
 	log := logf.FromContext(ctx)
 	dispatcher, want := combineDispatcherLists(sets)
-	peerList, peerWant := peerDispatcherList(peerSets)
+	// The TLS listener is in the config once a certificate is served (Kamailio won't start without one).
+	tlsOn := kc.Spec.TLS != nil && served != nil
+	peerList, peerWant := peerDispatcherList(peerSets, tlsOn)
 	dispatcher += peerList
 	maps.Copy(want, peerWant)
-	peers, wantPeers := peerTable(peerSets, behaviour.entries)
+	peers, wantPeers := peerTable(peerSets, behaviour.entries, tlsOn)
 	dialplan, wantDialplan := dialplanTable(behaviour, routes)
 	if len(routes.cred) > 0 {
 		behaviour.cred = maps.Clone(behaviour.cred)
@@ -707,6 +710,35 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 		}},
 	}
 	data := map[string]string{versionTableKey: versionTable()}
+	prev := &corev1.ConfigMap{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: kc.Namespace, Name: kamailioDispatcherName(kc)}, prev); client.IgnoreNotFound(err) != nil {
+		return 0, err
+	}
+	tlsClose := prev.Annotations[tlsCloseAnnotation]
+	if tlsOn {
+		tt := renderTLSTables(kamailioDispatcherDir, served, peerSetPeers(peerSets), behaviour.cas)
+		if _, same := prev.Data[tt.reloadKey]; !same {
+			changed := changedTLSPeers(tlsProfilesOf(prev.Data[tlsConfigKey], prev.Data), tt.profiles)
+			tlsClose = strings.Join(tlsDestinations(peerSets, changed), ",")
+		}
+		closeNow := tlsClose
+		for k, v := range tt.files {
+			if k != tt.reloadKey {
+				data[k] = v
+			}
+		}
+		// After the peer htable, whose tlsp:: keys name the Peers the probes connect to with these profiles.
+		tables = append(tables, kamailioTable{name: tlsTableName, key: tt.reloadKey, content: tt.files[tt.reloadKey], after: peerTableKey,
+			reload: func(ctx context.Context, n DispatcherNotifier) error {
+				if err := n.ReloadTLS(ctx, kamailioDispatcherDir+"/"+tt.reloadKey); err != nil || closeNow == "" {
+					return err
+				}
+				return n.CloseTLS(ctx, resolveHostPorts(ctx, strings.Split(closeNow, ",")))
+			}})
+		setLegacyCiphers(status, kc.Generation, tt.legacy, served)
+	} else {
+		meta.RemoveStatusCondition(&status.Conditions, conditionTLSLegacyCiphers)
+	}
 	secretData := map[string]string{}
 	if served != nil {
 		// The edge's certificate, checked (syncTLS), beside the credentials: never in the ConfigMap.
@@ -738,7 +770,7 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	if err != nil {
 		return 0, err
 	}
-	cm, err := r.writeTables(ctx, kc, fleet, sets, want, data, credHash, notifier)
+	cm, err := r.writeTables(ctx, kc, fleet, sets, want, data, credHash, tlsClose, notifier)
 	if err != nil {
 		return 0, err
 	}
@@ -810,8 +842,12 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	return reloadTables(ctx, fleet, tables, status, notifier), nil
 }
 
-// tableHash is a table's hash in status.tables: its content's, keyed for a secret table.
+// tableHash is a table's hash in status.tables: its content's, keyed for a secret table. tls.cfg's is its reload
+// copy's name, which is named for its content and every file it names.
 func tableHash(t kamailioTable) string {
+	if t.name == tlsTableName {
+		return contentHash(t.key)
+	}
 	if t.secret {
 		return contentHash(t.hashKey + "\n" + t.content)
 	}
@@ -875,7 +911,7 @@ func suspensionChanges(was, now []string) map[string]bool {
 // writeTables writes the fleet's tables to its ConfigMap when one changed (or the credentials, whose keyed hash it
 // carries, so the reload waits for the kubelet either way), and takes destinations that left the dispatcher list out
 // of every Kamailio pod at once. It returns the ConfigMap as it now is.
-func (r *KamailioClusterReconciler) writeTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, sets []dispatchSet, want map[int32][]string, data map[string]string, credHash string, notifier DispatcherNotifier) (*corev1.ConfigMap, error) {
+func (r *KamailioClusterReconciler) writeTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, sets []dispatchSet, want map[int32][]string, data map[string]string, credHash, tlsClose string, notifier DispatcherNotifier) (*corev1.ConfigMap, error) {
 	log := logf.FromContext(ctx)
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: kamailioDispatcherName(kc), Namespace: kc.Namespace}}
 	if err := r.Get(ctx, client.ObjectKeyFromObject(cm), cm); err != nil && !apierrors.IsNotFound(err) {
@@ -884,7 +920,7 @@ func (r *KamailioClusterReconciler) writeTables(ctx context.Context, kc *sipv1al
 	previous := cm.Data[dispatcherListKey]
 
 	// As for a FreeswitchCluster, the ConfigMap records what changed when; the status only mirrors it.
-	if !maps.Equal(cm.Data, data) || cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation] == "" || cm.Annotations[credentialsHashAnnotation] != credHash {
+	if !maps.Equal(cm.Data, data) || cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation] == "" || cm.Annotations[credentialsHashAnnotation] != credHash || cm.Annotations[tlsCloseAnnotation] != tlsClose {
 		changedAt := r.now().UTC().Format(time.RFC3339Nano)
 		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
 			if cm.Labels == nil {
@@ -897,6 +933,11 @@ func (r *KamailioClusterReconciler) writeTables(ctx context.Context, kc *sipv1al
 			cm.Annotations[sipv1alpha1.DispatcherHashAnnotation] = contentHash(data[dispatcherListKey])
 			cm.Annotations[sipv1alpha1.DispatcherUpdatedAtAnnotation] = changedAt
 			cm.Annotations[credentialsHashAnnotation] = credHash
+			if tlsClose != "" {
+				cm.Annotations[tlsCloseAnnotation] = tlsClose
+			} else {
+				delete(cm.Annotations, tlsCloseAnnotation)
+			}
 			cm.Data = data
 			return controllerutil.SetControllerReference(kc, cm, r.Scheme)
 		})

@@ -207,6 +207,14 @@ func (f *fanoutNotifier) ReloadDialplan(ctx context.Context, want []string) erro
 	return f.each(func(n DispatcherNotifier) error { return n.ReloadDialplan(ctx, want) })
 }
 
+func (f *fanoutNotifier) ReloadTLS(ctx context.Context, path string) error {
+	return f.each(func(n DispatcherNotifier) error { return n.ReloadTLS(ctx, path) })
+}
+
+func (f *fanoutNotifier) CloseTLS(ctx context.Context, addrs []string) error {
+	return f.each(func(n DispatcherNotifier) error { return n.CloseTLS(ctx, addrs) })
+}
+
 func (f *fanoutNotifier) each(call func(DispatcherNotifier) error) error {
 	var errs []error
 	for i, n := range f.notifiers {
