@@ -154,10 +154,6 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	setIDs := make([]int32, len(sets))
-	for i, s := range sets {
-		setIDs[i] = s.setID
-	}
 	rendered, err := renderKamailioConfig(kamailioConfigData{
 		Name:           kc.Name,
 		SIPPort:        cfg.sipPort,
@@ -165,7 +161,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		MetricsPort:    cfg.metricsPort,
 		DispatcherList: kamailioDispatcher,
 		TablesDir:      kamailioDispatcherDir,
-		Sets:           setIDs,
+		Sets:           dispatchSetIDs(sets),
 		Capture:        kc.Spec.Capture,
 	})
 	if err != nil {
@@ -358,6 +354,15 @@ func deleteAtOnce(ctx context.Context, c client.Client, p *corev1.Pod) (deleted 
 		return false, err
 	}
 	return true, nil
+}
+
+// dispatchSetIDs is the set IDs of the dispatch sets, in order.
+func dispatchSetIDs(sets []dispatchSet) []int32 {
+	ids := make([]int32, len(sets))
+	for i, s := range sets {
+		ids[i] = s.setID
+	}
+	return ids
 }
 
 func (r *KamailioClusterReconciler) event(kc *sipv1alpha1.KamailioCluster, typ, reason, action, note string, args ...any) {
