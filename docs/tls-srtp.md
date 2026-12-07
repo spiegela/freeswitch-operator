@@ -4,7 +4,8 @@ Design for SIP over TLS (#53) and SRTP toward the peers that require it (#54). T
 SRTP's keys travel in the SDP, which only TLS keeps private. They will be built as two PRs, TLS first
 ([below](#how-the-build-splits)). This design builds on [Peers](peers.md), [routes](routes.md) and #51's
 [outbound calls](outbound.md) (PR #104, in review), which changed the Peer type, Kamailio's routing and FreeSWITCH's
-backend profile. The [open questions](#open-questions) at the end each have a recommended answer.
+backend profile. The [open questions](#open-questions) at the end each have a recommended answer, and the ones
+already answered are [decided in review](#decided-in-review).
 
 Why now: an enterprise PBX peer that requires both TLS and SRTP is the next trunk to move, and every outside peer
 live on the deployment this edge replaces uses TLS with SRTP. #53 and #54 gate moving any of those trunks. Carrier
@@ -31,8 +32,8 @@ From the TLS handshakes captured on the deployment this edge replaces (about 86,
    fleet's own Secret, and has Kamailio reload it with no restart ([certificates](#certificates)). When the
    `KamailioCluster` names a cert-manager issuer, the operator creates and owns the `Certificate` that writes that
    Secret, as cert-manager's ingress-shim and gateway-shim do for an Ingress or a Gateway
-   ([cert-manager](#cert-manager)). Without an issuer, someone else writes the Secret. cert-manager stays optional:
-   the operator runs without its CRDs.
+   ([cert-manager](#cert-manager)). Without an issuer, someone else writes the Secret. The operator doesn't need
+   cert-manager to run: it runs without its CRDs.
 3. **A Peer's TLS settings are data.** Each Peer on TLS becomes a client profile in Kamailio's `tls.cfg`, rendered and
    reloaded by the table loop like the other tables. Adding or changing a TLS Peer never restarts the fleet.
 4. **Requests to a peer go over the connection it opened**, with or without `;alias`
@@ -42,6 +43,13 @@ From the TLS handshakes captured on the deployment this edge replaces (about 86,
    ([SRTP](#srtp)). No DTLS-SRTP.
 6. **SRTP needs TLS.** A Peer with `encryption` other than `None` must have `transport: TLS` (CEL). SDES keys sent
    over plain SIP would be readable by anyone on the path.
+7. **The issuer is named with cert-manager's standard shim annotations** on the `KamailioCluster`
+   (`cert-manager.io/cluster-issuer` and the rest), not a typed field. It is the same convention as Ingress and
+   Envoy Gateway ([decided in review](#decided-in-review), question 9). The operator honours a documented subset, and
+   names any other `cert-manager.io/*` key it finds rather than ignoring it ([cert-manager](#cert-manager)).
+8. **cert-manager is part of the cluster baseline,** installed with the rest of the Kubernetes distribution, never by
+   the operator or a scenario. kind installs it with the cluster, so every kind run has it
+   ([decided in review](#decided-in-review), question 11).
 
 ## Certificates
 
@@ -82,43 +90,79 @@ spec:
 
 `spec.tls` itself (adding TLS, the port, `serverName`) is a listener, so changing it rolls the fleet once, as any
 listener does ([what restarts](kamailio.md#what-restarts)). A new certificate is a reload, and so is a change to
-`issuerRef` or `dnsNames`, which reaches Kamailio only as a new certificate.
+the issuer annotations or `dnsNames`, which reaches Kamailio only as a new certificate.
 
 ### cert-manager
 
-cert-manager's ingress-shim and gateway-shim create a `Certificate` for an Ingress or Gateway that names an issuer.
-They don't watch custom resources, so for a `KamailioCluster` the operator plays that part itself:
+cert-manager's ingress-shim and gateway-shim create a `Certificate` for an Ingress or Gateway that names an issuer
+in its annotations. They don't watch custom resources, so for a `KamailioCluster` the operator plays that part
+itself, with the same annotations:
 
 ```yaml
+kind: KamailioCluster
+metadata:
+  name: edge
+  annotations:
+    cert-manager.io/cluster-issuer: public-ca
+    cert-manager.io/duration: 2160h
+    cert-manager.io/renew-before: 720h
 spec:
   tls:
     port: 5061
     serverName: sbc.example.com
     dnsNames: [sbc-east.example.com]          # optional: names besides serverName
-    certificateSecretRef: {name: edge-sbc-tls}   # optional with issuerRef: default <name>-kamailio-tls
-    issuerRef: {name: public-ca, kind: ClusterIssuer}   # Issuer (the default) or ClusterIssuer
-    duration: 2160h                           # optional, as cert-manager's Certificate takes them
-    renewBefore: 720h
+    certificateSecretRef: {name: edge-sbc-tls}   # optional with an issuer: default <name>-kamailio-tls
 ```
 
-- **With `issuerRef`, the operator creates and owns a `Certificate`** named `<name>-kamailio-tls`, in the cluster's
-  namespace. Its `dnsNames` are `serverName` and then `dnsNames`. Its `secretName` is `certificateSecretRef.name`,
-  the Secret the edge already reads. It also carries `issuerRef`, `duration` and `renewBefore`, an RSA 2048 private
-  key that rotates on every renewal (`rotationPolicy: Always`), and a `secretTemplate` label that puts the Secret in
-  the operator's cache, so a renewal is seen at once. RSA because `AES256-SHA`, the suite one enterprise peer needs,
-  only works with an RSA certificate ([ciphers](#ciphers)). The `Certificate` has a controller owner reference to the
-  `KamailioCluster`, so it goes when the cluster does. Edits to it are put back on the next reconcile.
+The annotations the operator honours, each as cert-manager's shims read it:
+
+| Annotation | Sets on the `Certificate` | Checked |
+| --- | --- | --- |
+| `cert-manager.io/issuer` | `issuerRef.name`, kind `Issuer` (in the cluster's namespace) | a DNS subdomain; not together with `cluster-issuer` |
+| `cert-manager.io/cluster-issuer` | `issuerRef.name`, kind `ClusterIssuer` | a DNS subdomain; not together with `issuer` |
+| `cert-manager.io/issuer-kind` | `issuerRef.kind`, for an external issuer (with `issuer`) | a Kind name; needs `issuer` |
+| `cert-manager.io/issuer-group` | `issuerRef.group`, for an external issuer (default `cert-manager.io`) | a DNS subdomain; needs `issuer` |
+| `cert-manager.io/duration` | `duration` | a Go duration of at least 1 h |
+| `cert-manager.io/renew-before` | `renewBefore` | a Go duration shorter than the duration (90 days when `duration` isn't set) |
+| `cert-manager.io/common-name` | `commonName` | at most 64 characters, and one of the certificate's names |
+
+The certificate's names come from the spec, as an Ingress's come from its `tls.hosts`: `serverName`, then
+`dnsNames`. That's why there is no annotation for them.
+
+- **Any other `cert-manager.io/*` key is named, not ignored.** That covers a misspelling
+  (`cert-manager.io/cluster-isuer`) and the shims' keys the operator doesn't support: `subject-*`, `usages`,
+  `private-key-*` (the key is fixed, below), `email-sans`, `ip-sans`, `uri-sans`, `revision-history-limit` and
+  `issue-temporary-certificate`. Each sets `CertificateAnnotations=False` (reason `UnsupportedAnnotation`) with a
+  `Warning` event, naming the keys. A `Certificate` is still made from the keys the operator does honour. If none of
+  them names an issuer (a misspelt issuer key), no `Certificate` is made, and the condition says why.
+- **A value that fails its check** sets `CertificateReady=False` (reason `InvalidAnnotation`), naming the key and
+  value, with a `Warning` event. The operator then leaves its `Certificate` as it was, so a working one keeps renewing
+  while the annotation is fixed.
+- **Annotations aren't spec,** so a change to them doesn't bump the cluster's generation. The controller's predicate
+  lets annotation changes through as well as generation changes. CEL can't check annotations, so the controller does.
+- **cert-manager's own shims never act on a `KamailioCluster`,** so there is only ever one `Certificate` maker.
+
+- **With an issuer annotation, the operator creates and owns a `Certificate`** named `<name>-kamailio-tls`, in the
+  cluster's namespace. Its `dnsNames` are `serverName` and then `dnsNames`. Its `secretName` is
+  `certificateSecretRef.name`, the Secret the edge already reads. It also carries the issuer, duration, renew-before
+  and common name from the annotations, an RSA 2048 private key that rotates on every renewal
+  (`rotationPolicy: Always`), and a `secretTemplate` label that puts the Secret in the operator's cache, so a renewal
+  is seen at once. RSA because `AES256-SHA`, the suite one enterprise peer needs, only works with an RSA certificate
+  ([ciphers](#ciphers)). The `Certificate` has a controller owner reference to the `KamailioCluster`, so it goes when
+  the cluster does. Edits to it are put back on the next reconcile.
 - **The rest of the pipeline doesn't change.** The Secret cert-manager writes goes through the same checks, copy,
   `tls.reload`, expiry watch and `IssuerChanged` event as a Secret written by hand. The `Certificate`'s own `Ready`
   condition, when false, is copied into `CertificateReady`'s message (an ACME order still pending, an issuer that
   doesn't exist), so `kubectl get kamailiocluster` says why no certificate has arrived.
-- **Without `issuerRef`, it works as before.** The edge reads a Secret someone else writes, and the operator creates
-  no `Certificate`. When `issuerRef` is removed, the operator deletes its `Certificate`, and the Secret stays (unless
+- **Without an issuer annotation, it works as before.** The edge reads a Secret someone else writes, and the operator
+  creates no `Certificate`. When the annotation is removed, the operator deletes its `Certificate`, and the Secret
+  stays (unless
   cert-manager runs with `--enable-certificate-owner-ref`), so the edge goes on serving it.
-- **cert-manager is optional.** The operator never watches `Certificate`s. It reads its own with the API reader
+- **The operator doesn't need cert-manager to run.** It is part of the cluster baseline ([decision 8](#decisions)),
+  but the operator never watches `Certificate`s. It reads its own with the API reader
   (uncached, as it reads Peers' Secrets) on each reconcile of the cluster, and requeues every minute while it isn't
   `Ready`. So it starts and runs on a cluster without cert-manager's CRDs, and installing cert-manager later needs no
-  restart. An `issuerRef` on a cluster without the CRDs sets `CertificateReady=False` with reason
+  restart. An issuer annotation on a cluster without the CRDs sets `CertificateReady=False` with reason
   `CertManagerMissing`. Nothing else in the reconcile fails: the fleet runs, without TLS until a certificate arrives.
 - **A `Certificate` the operator doesn't own is never touched.** That is one in the namespace whose `secretName` is
   the same Secret, or one with the operator's name and no owner reference to the cluster. If there is one, the
@@ -325,8 +369,9 @@ On top of [what a peer allow-lists](peers.md#what-a-peer-allow-lists) and
 ## Status, metrics and alerts
 
 - **`KamailioCluster` status:** `status.tls` (`notAfter`, `dnsNames`, and the served chain's subjects, issuers and
-  fingerprints), `CertificateReady` (reasons include `CertManagerMissing`, and the `Certificate`'s own when it
-  isn't `Ready`), `CertificateConflict`, `TLSLegacyCiphers`, and `status.tables` gains `tls` (the `tls.cfg` hash, and
+  fingerprints), `CertificateReady` (reasons include `CertManagerMissing`, `InvalidAnnotation`, and the `Certificate`'s own when it
+  isn't `Ready`), `CertificateAnnotations` (`UnsupportedAnnotation`),
+  `CertificateConflict`, `TLSLegacyCiphers`, and `status.tables` gains `tls` (the `tls.cfg` hash, and
   the hash loaded on every pod).
 - **Peer status:** `ResolvedRefs=False` for a missing `caSecretRef`, and a `Warning` condition for `verify: None`.
   `Available` already covers destinations that can't be connected to.
@@ -362,10 +407,12 @@ and the SRTP PR starts with a check of FreeSWITCH 1.11.4 in the project's image:
 
 ## sipbench
 
-**cert-manager on kind** ([question 11](#open-questions)). `hack/kind.sh` installs cert-manager, pinned to the
-release the operator's e2e suite already installs (`test/utils`). It adds a self-signed `ClusterIssuer` that makes a
-bench root, and a CA `ClusterIssuer` from that root. The kind `KamailioCluster` names the CA issuer in `issuerRef`, so
-the edge's certificate goes from issue to Secret to reload on every run. The mocks' good certificates come from the
+**cert-manager on kind is part of the cluster** ([decision 8](#decisions)). `hack/kind.sh` installs it with the rest
+of the cluster, before the operator, so every kind run has it. It is pinned to v1.21.3, the release the sandbox
+cluster's baseline runs. The operator's e2e suite (`test/utils`, v1.21.1 today) moves to the same release. The
+cluster setup adds a self-signed `ClusterIssuer` that makes a bench root, and a CA `ClusterIssuer` from that root. The
+kind `KamailioCluster`'s `cert-manager.io/cluster-issuer` annotation names the CA issuer, so the edge's certificate
+goes from issue to Secret to reload on every run. The mocks' good certificates come from the
 same issuer. The bad ones (expired, wrong name, unknown CA) are made by the runner, since cert-manager won't issue an
 expired certificate.
 
@@ -393,7 +440,8 @@ expired certificate.
 | `tls-full-chain` | the client that won't fetch intermediates connects |
 | `tls-required` | a TLS Peer's source sending over UDP gets `403 TLS Required` |
 | `tls-rotation` | cert-manager renews the edge's certificate (the runner triggers it as `cmctl renew` does) under a live call on a long-held connection; the call continues, its BYE arrives, and a new connection gets the new certificate |
-| `tls-secret-by-hand` | with `issuerRef` removed, a Secret the runner writes is served; the operator's `Certificate` is gone and the Secret stays |
+| `tls-secret-by-hand` | with the issuer annotation removed, a Secret the runner writes is served; the operator's `Certificate` is gone and the Secret stays |
+| `tls-issuer-annotations` | a misspelt and an unsupported `cert-manager.io/*` key are named in `CertificateAnnotations`; an invalid duration leaves the `Certificate` as it was |
 | `tls-proxy-node-lost` | `proxy-node-lost-mid-call` over TLS: the peer reconnects to the standby, and our BYE reaches it |
 | `srtp-call-in`, `srtp-call-out` | calls from and to the SRTP peer have SRTP audio both ways |
 | `srtp-plain-refused` | a plain offer from the SRTP peer gets `488`; the mock confirms the edge never sent it one |
@@ -406,7 +454,8 @@ expired certificate.
 
 **envtest** covers the operator's side of cert-manager. With cert-manager's CRDs loaded (the pinned release's CRD
 file in `testdata`), it checks that the `Certificate` is created from `spec.tls`, updated when `serverName`,
-`dnsNames` or `issuerRef` change, and owned by the cluster. It also checks that a foreign `Certificate` writing the
+`dnsNames` or the issuer annotations change, and owned by the cluster. Each annotation's check, and each
+unsupported or unknown key, gets a case. It also checks that a foreign `Certificate` writing the
 same Secret is left alone and sets `CertificateConflict`. The existing suite, without the CRDs, checks
 `CertManagerMissing`, and that nothing else in the reconcile fails.
 
@@ -415,11 +464,11 @@ same Secret is left alone and sets `CertificateConflict`. The existing suite, wi
 Both PRs stack on #104 until it merges, and rebase after #52 (transfers), which touches the same template.
 
 1. **TLS (#53, closes it).** `KamailioCluster.spec.tls`, the certificate check and copy, `tls.reload` in the table
-   loop, `status.tls` and the alerts. The cert-manager `Certificate` from `issuerRef`, its RBAC and envtest, and
-   cert-manager on kind. `Peer.spec.transport` and `spec.tls`, `tls.cfg` rendering, the `public-tls`
-   listener and TLS probes, `TLS Required`, `set_contact_alias` and the `conn` fallback, the connection lifetime.
-   `make check-kamailio-tls`, the TLS mocks and the `tls-*` scenarios. Docs: this file's TLS half moves into
-   `kamailio.md` and `peers.md`.
+   loop, `status.tls` and the alerts. The cert-manager `Certificate` from the issuer annotations, its RBAC and
+   envtest, and cert-manager in kind's cluster setup. `Peer.spec.transport` and `spec.tls`, `tls.cfg` rendering, the
+   `public-tls` listener and TLS probes, `TLS Required`, `set_contact_alias` and the `conn` fallback, the connection
+   lifetime. `make check-kamailio-tls`, the TLS mocks and the `tls-*` scenarios. Docs: this file's TLS half moves
+   into `kamailio.md` and `peers.md`.
 2. **SRTP (#54, closes it).** `Peer.spec.media.encryption` (with its CEL rule), Kamailio's SDP check and per-branch
    shaping, `X-Edge-Media`, sipbench's FreeSWITCH config (`rtp_secure_media_outbound=optional` on the bridge to
    Kamailio, the `trunks` extension reading the header), the FreeSWITCH check above, the runner's SRTP, the SRTP
@@ -431,16 +480,16 @@ RTP.
 
 ## Open questions
 
-1. **Which CA issues the edge's certificate?** With `issuerRef`, cert-manager automates any CA it has an issuer
+1. **Which CA issues the edge's certificate?** With an issuer annotation, cert-manager automates any CA it has an issuer
    for: public ACME CAs, commercial CAs through their ACME endpoints or an external issuer, a private CA. So this
    question is now only which CA, not how the certificate is renewed.
    - (a) The CA that issues the certificate the current deployment serves. No peer has to trust a new root when
-     trunks move. It is renewed through `issuerRef` if that CA has an ACME endpoint or a cert-manager issuer, and
-     by hand as a Secret if it has neither.
+     trunks move. It is renewed through an issuer annotation if that CA has an ACME endpoint or a cert-manager
+     issuer, and by hand as a Secret if it has neither.
    - (b) A public ACME CA such as Let's Encrypt: fully automated, but certificates last 90 days or less, and its
      chain and roots have changed more often. That matters to the root-pinning PBX.
    - (c) A private CA: every peer has to install its root.
-   *Recommended: (a).* Moving between CAs later is an `issuerRef` change, plus a notice to peers that pin roots.
+   *Recommended: (a).* Moving between CAs later is an annotation change, plus a notice to peers that pin roots.
 2. **Do we check certificates peers present when they connect to us (mutual TLS)?**
    - (a) Not in #53. Peers are recognised by source address and, with #79, by digest. The listener asks for no client
      certificate.
@@ -484,20 +533,9 @@ RTP.
      trace from the script, which would miss what it sends and drops.
    *Recommended: (a).* The keys protect the public leg. Anyone who can read the private network can already hear the
    backend leg, which is plain RTP.
-9. **How does a `KamailioCluster` name its issuer?**
-   - (a) A typed `spec.tls.issuerRef` (`name`, `kind`, `group`), with `duration`, `renewBefore` and `dnsNames` beside
-     it.
-   - (b) cert-manager's shim annotations on the `KamailioCluster`: `cert-manager.io/issuer` or
-     `cert-manager.io/cluster-issuer`, `issuer-kind` and `issuer-group`, and `duration`, `renew-before` and
-     `common-name`. Users of Ingress and Envoy Gateway already know them.
-   - (c) Both.
-   *Recommended: (a).* Ingress and Gateway carry annotations because those APIs aren't cert-manager's to extend. This
-   CRD is ours. A typed field is validated by CEL (a misspelt annotation would silently mean no `Certificate`), is
-   documented by `kubectl explain`, and sits next to `serverName` and the Secret it fills. cert-manager itself doesn't
-   read these annotations on a `KamailioCluster`, so offering them would suggest the shim's whole set works (the
-   `subject-*`, `usages` and `private-key-*` ones) when only a few would. `common-name` isn't needed: public CAs ignore
-   it, and the names are `serverName` and `dnsNames`. Both (c) would mean two ways to say one thing, and a precedence
-   rule. Accepting the annotations as an alias can come later if users ask for it.
+
+Question 9 is decided ([below](#decided-in-review)).
+
 10. **cert-manager's Go types, or unstructured?**
     - (a) Unstructured: about ten fields set and one condition read. No new module, and the operator's Kubernetes
       libraries stay on their own cadence. The cost is no compile-time check, which envtest with the pinned CRDs makes
@@ -506,13 +544,25 @@ RTP.
       cert-manager's module into `go.mod`, the Gateway API types its ACME solver uses, and minimum versions of
       `k8s.io/*` and controller-runtime that follow cert-manager's releases.
     *Recommended: (a).*
-11. **Does kind run cert-manager, to prove issue → Secret → reload end to end?**
-    - (a) Yes. `hack/kind.sh` installs it (the release `test/utils` pins), and the bench CA becomes a cert-manager CA
-      issuer that the edge's `issuerRef` names. `tls-rotation` renews through it, and `tls-secret-by-hand` keeps the
-      no-issuer path covered. It should add about a minute (an estimate, not measured) to the "Edge on kind" job,
-      which takes about 24 minutes today: pulling cert-manager's images, applying the manifest and waiting for its
-      webhook. The operator e2e job already installs the same release and finishes in under 5 minutes in total.
-    - (b) No. envtest checks the `Certificate` the operator writes, and kind keeps a bench CA the runner makes. The
-      path from cert-manager issuing to Kamailio reloading is then never run.
-    *Recommended: (a).* The issue-to-reload path is the one that matters at renewal time, months after anyone last
-    looked at it, and a minute per run is cheap for it.
+
+Question 11 is decided too ([below](#decided-in-review)).
+
+## Decided in review
+
+Aaron answered two questions on 2026-12-07. The reasons stay here.
+
+9. **The issuer is named with cert-manager's standard shim annotations** on the `KamailioCluster`: the same
+   convention as Ingress and Envoy Gateway, which the people running the edge already use. The design had
+   recommended a typed `issuerRef`, for CEL validation and to avoid suggesting the shims' whole set works. Those
+   concerns are answered in [cert-manager](#cert-manager): the honoured annotations are listed, each value is
+   checked, and any other `cert-manager.io/*` key is named in a condition and an event, never silently ignored.
+   *Rejected:* a typed `spec.tls.issuerRef`; both.
+
+And question 11:
+
+11. **cert-manager is part of the cluster baseline, "our K8s distro".** Neither the operator nor a scenario installs
+    it. `hack/kind.sh` installs it with the rest of the cluster, so every kind run has it, pinned to the release the
+    sandbox cluster's baseline runs (v1.21.3). The edge's annotation names the bench CA issuer, and
+    `tls-secret-by-hand` keeps the no-issuer path covered. It should add about a minute (an estimate, not measured) to
+    the "Edge on kind" job, which takes about 24 minutes today.
+    *Rejected:* a bench CA the runner makes, with no cert-manager on kind.
