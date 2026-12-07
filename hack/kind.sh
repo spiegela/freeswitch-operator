@@ -5,8 +5,8 @@
 #   hack/kind.sh up        create the cluster (deploy/kind/kind-config.yaml)
 #   hack/kind.sh images    build the images (deploy does too; run it beside up to have them ready sooner);
 #                          FREESWITCH_BASE=build builds FreeSWITCH's base image too (images/freeswitch-base)
-#   hack/kind.sh deploy    build and load the images, install MetalLB, the operator and the address agent, the
-#                          edge's SIPAddressPool, apply deploy/kind/monitoring and deploy/kind, wait for both
+#   hack/kind.sh deploy    build and load the images, install MetalLB, cert-manager, the operator and the address
+#                          agent, the edge's SIPAddressPool, apply deploy/kind/monitoring and deploy/kind, wait for both
 #                          fleets and for every Kamailio to load the dispatcher list
 #   hack/kind.sh livekit   add LiveKit behind the edge's "lk" numbers (deploy/kind/livekit): Valkey, the server,
 #                          our patched LiveKit SIP (LIVEKIT_SIP_IMAGE, default livekit-sip:info-dev, built from the
@@ -186,6 +186,7 @@ deploy() {
   pull_pinned
 
   metallb
+  cert_manager
 
   say "installing the operator and the address agent"
   "$KUSTOMIZE" build "$ROOT/deploy/kind/operator" | "${KUBECTL[@]}" apply --server-side --force-conflicts -f -
@@ -235,6 +236,15 @@ metallb() {
   "$KUSTOMIZE" build "$ROOT/deploy/kind/metallb" | "${KUBECTL[@]}" apply --server-side --force-conflicts -f -
   "${KUBECTL[@]}" -n metallb-system rollout status deployment/controller --timeout=180s
   "${KUBECTL[@]}" -n metallb-system rollout status daemonset/speaker --timeout=180s
+}
+
+cert_manager() {
+  say "installing cert-manager (deploy/kind/cert-manager)"
+  "$KUSTOMIZE" build "$ROOT/deploy/kind/cert-manager" | "${KUBECTL[@]}" apply --server-side --force-conflicts -f -
+  local d
+  for d in cert-manager cert-manager-cainjector cert-manager-webhook; do
+    "${KUBECTL[@]}" -n cert-manager rollout status "deployment/$d" --timeout=180s
+  done
 }
 
 # The first two octets of kind's Docker network, which kind makes an IPv4 /16. The pools' addresses are at its top,
