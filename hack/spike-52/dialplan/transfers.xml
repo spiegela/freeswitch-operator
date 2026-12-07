@@ -8,6 +8,7 @@
       <condition field="destination_number" expression="^failed$"/>
       <condition field="${last_bridge_proto_specific_hangup_cause}" expression="^sip:([3-6][0-9][0-9])$">
         <action application="set" data="sip_invite_failure_status=$1"/>
+        <action application="set" data="sip_invite_failure_phrase=Spike Phrase"/>
         <action application="blind_transfer_ack" data="false"/>
         <action application="park"/>
       </condition>
@@ -16,6 +17,7 @@
       <condition field="destination_number" expression="^failed$"/>
       <condition field="${originate_disposition}" expression="^(NO_ANSWER|ALLOTTED_TIMEOUT|NO_USER_RESPONSE)$">
         <action application="set" data="sip_invite_failure_status=480"/>
+        <action application="set" data="sip_invite_failure_phrase=Spike Phrase"/>
         <action application="blind_transfer_ack" data="false"/>
         <action application="park"/>
       </condition>

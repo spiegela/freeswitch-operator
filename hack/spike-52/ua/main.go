@@ -144,8 +144,9 @@ func edge() {
 		strings.Contains(n.body, " 200") && n.at.Sub(at) < 1500*time.Millisecond,
 		"REFER %v; NOTIFY %q %.2fs after the REFER (the target answers after 2 s)", status(r), sipfrag(n), since(n, at))
 	if ti != nil {
-		check("stock blind transfer: the REFER's headers don't reach the target (decision 1's patch is needed)",
-			ti.get("X-Conversation-Id") != "from-the-refer" && ti.get("User-to-User") == "",
+		check("the REFER's X- and User-to-User headers reach the target, over the INVITE's (decision 1's patch)",
+			ti.get("X-Conversation-Id") == "from-the-refer" && ti.get("User-to-User") == "0a0b0c;encoding=hex" &&
+				ti.get("X-Other") == "from-the-invite",
 			"target's INVITE: X-Conversation-Id=%q User-to-User=%q X-Other=%q", ti.get("X-Conversation-Id"),
 			ti.get("User-to-User"), ti.get("X-Other"))
 	}
@@ -199,7 +200,7 @@ func edge() {
 		backB := flows(bd, callerB, time.Second)
 		cbye, bbye := wait(cd.byes, 10*time.Millisecond), wait(bd.byes, 10*time.Millisecond)
 		check("confirm, "+c.name+": the backend gets the status, and caller and backend talk again",
-			n != nil && strings.HasPrefix(sipfrag(n), "SIP/2.0"+c.want) && back > 30 && backB > 20 && cbye == nil && bbye == nil,
+			n != nil && sipfrag(n) == "SIP/2.0"+c.want+" Spike Phrase" && back > 30 && backB > 20 && cbye == nil && bbye == nil,
 			"NOTIFY %q %.2fs after the REFER; caller got %d backend packets in 1.5 s, backend got %d caller packets in 1 s; BYEs: caller %v, backend %v",
 			sipfrag(n), since(n, at), back, backB, cbye != nil, bbye != nil)
 		end(bd, cd)
