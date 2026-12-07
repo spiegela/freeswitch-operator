@@ -1,6 +1,6 @@
 # #52 spike: FreeSWITCH's transfer behaviour
 
-THROWAWAY. It checks, on `freeswitch:dev` (FreeSWITCH 1.11.4), what [docs/transfers.md](../../docs/transfers.md)
+Started as the #52 spike; kept as the test of our FreeSWITCH patch (`make check-freeswitch-transfers`). It checks, on `freeswitch:dev` (FreeSWITCH 1.11.4), what [docs/transfers.md](../../docs/transfers.md)
 took from reading FreeSWITCH's source, before any operator code. `run.sh` starts two FreeSWITCH containers with
 sipbench's config and the spike's dialplans (`dialplan/`), plus one container for the spike's user agent (`ua/`).
 The agent plays the caller, the backend, the target and the peer. Every party sends RTP with its own payload byte,
@@ -33,3 +33,16 @@ What the build has to add, none of it a change of design:
 - **After `NOTIFY 200` the backend's leg stays parked until the backend hangs up** (FreeSWITCH's `park_timeout` is
   600 s). The transfers context ends it a few seconds after the ack, for a backend that doesn't.
 - **The phrase fix** goes in decision 1's patch (FreeSWITCH reads `sip_invite_failure_status` twice).
+
+## The patch's test
+
+`images/freeswitch-base/patches/0001-transfer-refer-headers.patch` makes the blind path keep the REFER's `X-` and
+User-to-User headers, and reads the failure `NOTIFY`'s phrase from `sip_invite_failure_phrase`. The checks now
+expect both. On an image built with the patch all 16 pass (`results/patched.txt`). On the stock image four fail:
+the headers, and the phrase in three `NOTIFY`s (`results/stock.txt`).
+
+```sh
+docker build -t freeswitch-base:dev images/freeswitch-base
+docker build --build-arg BASE=freeswitch-base:dev -t freeswitch:dev images/freeswitch
+make check-freeswitch-transfers
+```

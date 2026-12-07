@@ -212,6 +212,10 @@ check-kamailio-behaviour: check-kamailio-cfg ## Run Kamailio with Peers' behavio
 check-kamailio-outbound: check-kamailio-cfg ## Run Kamailio with outbound routes (caller ID, default deny, dial codes, limits, kill switch) against scripted peers (needs docker)
 	hack/check-kamailio-outbound.sh "$(abspath $(KAMAILIO_CFG_DIR))" "$(KAMAILIO_IMAGE)"
 
+.PHONY: check-freeswitch-transfers
+check-freeswitch-transfers: ## Run FreeSWITCH's transfer behaviour, our patch included, against a scripted caller, backend, target and peer (needs docker; FREESWITCH_IMAGE, default freeswitch:dev)
+	hack/spike-52/run.sh
+
 # The Prometheus image whose promtool checks the alert rules (and which deploy/kind/monitoring runs).
 PROMETHEUS_IMAGE ?= prom/prometheus:v3.7.3@sha256:49214755b6153f90a597adcbff0252cc61069f8ab69ce8411285cd4a560e8038
 

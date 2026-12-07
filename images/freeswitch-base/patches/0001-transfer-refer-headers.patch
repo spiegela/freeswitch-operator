@@ -1,0 +1,36 @@
+# freeswitch-operator #52: a blind transfer keeps the REFER's X- and User-to-User headers, and a confirmed blind
+# transfer's failure NOTIFY carries sip_invite_failure_phrase. See docs/transfers.md, decision 1.
+--- a/src/mod/endpoints/mod_sofia/mod_sofia.c
++++ b/src/mod/endpoints/mod_sofia/mod_sofia.c
+@@ -1527,7 +1527,11 @@
+ 					if (other_session) {
+ 						switch_channel_t *other_channel = switch_core_session_get_channel(other_session);
+ 						const char *invite_failure_status = switch_channel_get_variable(other_channel, "sip_invite_failure_status");
+-						const char *invite_failure_str = switch_channel_get_variable(other_channel, "sip_invite_failure_status");
++						const char *invite_failure_str = switch_channel_get_variable(other_channel, "sip_invite_failure_phrase");
++						/* freeswitch-operator: the phrase was read from the status variable; without one, the code stands in */
++						if (zstr(invite_failure_str)) {
++							invite_failure_str = invite_failure_status;
++						}
+ 						if (!zstr(invite_failure_status) && !zstr(invite_failure_str)) {
+ 							snprintf(payload_str, sizeof(payload_str), "SIP/2.0 %s %s\r\n", invite_failure_status, invite_failure_str);
+ 							switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
+--- a/src/mod/endpoints/mod_sofia/sofia.c
++++ b/src/mod/endpoints/mod_sofia/sofia.c
+@@ -9688,6 +9688,16 @@
+ 				switch_channel_set_variable(b_channel, SOFIA_REFER_TO_VARIABLE, full_ref_to);
+ 			}
+ 
++			/* freeswitch-operator: the REFER's own X- and User-to-User headers ride the transfer, as the proxy-REFER
++			   path's do (sofia_process_proxy_refer); they override the transferee's own. */
++			sofia_glue_set_extra_headers(b_session, sip, SOFIA_SIP_HEADER_PREFIX);
++			{
++				const char *uui = sofia_glue_get_unknown_header(sip, "User-to-User");
++				if (!zstr(uui)) {
++					switch_channel_set_variable(b_channel, SOFIA_SIP_HEADER_PREFIX "User-to-User", uui);
++				}
++			}
++
+ 			if (switch_true(switch_channel_get_variable(channel, "recording_follow_transfer"))) {
+ 				switch_ivr_transfer_recordings(session, b_session);
+ 			}
