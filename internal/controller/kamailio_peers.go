@@ -64,11 +64,23 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 	sets := assignPeerSets(attachedRefs, kc.Name, conflicts)
 	accepted := slices.DeleteFunc(slices.Clone(attachedRefs), func(p *sipv1alpha1.Peer) bool { _, c := conflicts[p.Name]; return c })
 	slices.SortFunc(accepted, func(a, b *sipv1alpha1.Peer) int { return strings.Compare(a.Name, b.Name) })
-	creds, unresolved, err := r.peerCredentialsOf(ctx, accepted)
+	creds, authUnresolved, err := r.peerCredentialsOf(ctx, accepted)
 	if err != nil {
 		return nil, nil, peerBehaviour{}, 0, err
 	}
-	if slices.ContainsFunc(accepted, func(p *sipv1alpha1.Peer) bool { return p.Spec.AuthSecretRef != nil }) {
+	// shortcut: the CA bundles only feed ResolvedRefs until tls.cfg renders them (#53).
+	_, caUnresolved, err := r.peerCAsOf(ctx, accepted)
+	if err != nil {
+		return nil, nil, peerBehaviour{}, 0, err
+	}
+	unresolved := map[string][]string{}
+	for name, why := range authUnresolved {
+		unresolved[name] = append(unresolved[name], why+": the peer's challenges are passed back")
+	}
+	for name, why := range caUnresolved {
+		unresolved[name] = append(unresolved[name], why+": TLS connections to the peer fail")
+	}
+	if slices.ContainsFunc(accepted, func(p *sipv1alpha1.Peer) bool { return len(peerSecretRefs(p)) > 0 }) {
 		next = minPositive(next, credentialsEvery)
 	}
 	for i := range list.Items {
@@ -100,7 +112,7 @@ func namesParent(p *sipv1alpha1.Peer, kc string) bool {
 // the reason in conflicts, while the Peer names the fleet, and no entry once it doesn't), and, while it names the
 // fleet, its resolved names and Resolved condition. setID is its destinations' dispatcher set, if it has one: without
 // one it has no Available condition either. unresolved says why a Peer's authSecretRef gives no credentials.
-func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts map[string]string, setID *int32, resolved map[string][]netip.Addr, errs map[string]error, unresolved map[string]string) error {
+func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts map[string]string, setID *int32, resolved map[string][]netip.Addr, errs map[string]error, unresolved map[string][]string) error {
 	want := p.Status.DeepCopy()
 	i := slices.IndexFunc(want.Parents, func(s sipv1alpha1.PeerParentStatus) bool { return s.ParentRef.Name == kc })
 	switch {
@@ -126,6 +138,7 @@ func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv
 		}
 		setRefsResolved(&want.Parents[i], p, unresolved)
 		setResolved(want, p, resolved, errs)
+		setTLSVerification(want, p)
 	}
 	if equalJSON(&p.Status, want) {
 		return nil
@@ -138,19 +151,47 @@ func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv
 	return nil
 }
 
-// setRefsResolved sets the parent entry's ResolvedRefs condition for a Peer with an authSecretRef, and removes it
-// from one without.
-func setRefsResolved(parent *sipv1alpha1.PeerParentStatus, p *sipv1alpha1.Peer, unresolved map[string]string) {
-	if p.Spec.AuthSecretRef == nil {
+// peerSecretRefs names the Secrets a Peer reads: its authSecretRef's and its caSecretRef's.
+func peerSecretRefs(p *sipv1alpha1.Peer) []string {
+	var refs []string
+	if p.Spec.AuthSecretRef != nil {
+		refs = append(refs, p.Spec.AuthSecretRef.Name)
+	}
+	if p.Spec.TLS != nil && p.Spec.TLS.CASecretRef != nil {
+		refs = append(refs, p.Spec.TLS.CASecretRef.Name)
+	}
+	return refs
+}
+
+// setRefsResolved sets the parent entry's ResolvedRefs condition for a Peer with an authSecretRef or a caSecretRef,
+// and removes it from one with neither.
+func setRefsResolved(parent *sipv1alpha1.PeerParentStatus, p *sipv1alpha1.Peer, unresolved map[string][]string) {
+	refs := peerSecretRefs(p)
+	if len(refs) == 0 {
 		meta.RemoveStatusCondition(&parent.Conditions, sipv1alpha1.PeerResolvedRefs)
 		return
 	}
 	cond := metav1.Condition{Type: sipv1alpha1.PeerResolvedRefs, Status: metav1.ConditionTrue, Reason: sipv1alpha1.PeerReasonResolvedRefs,
-		Message: "Secret " + p.Spec.AuthSecretRef.Name + " holds the credentials", ObservedGeneration: p.Generation}
+		Message: "Secrets " + strings.Join(refs, ", ") + " hold what the Peer needs", ObservedGeneration: p.Generation}
+	if len(refs) == 1 {
+		cond.Message = "Secret " + refs[0] + " holds what the Peer needs"
+	}
 	if why, ok := unresolved[p.Name]; ok {
-		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, sipv1alpha1.PeerReasonRefNotResolved, why+": the peer's challenges are passed back"
+		slices.Sort(why)
+		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, sipv1alpha1.PeerReasonRefNotResolved, strings.Join(why, "; ")
 	}
 	meta.SetStatusCondition(&parent.Conditions, cond)
+}
+
+// setTLSVerification warns, in the Peer's conditions, that the certificate a TLS Peer presents isn't checked.
+func setTLSVerification(status *sipv1alpha1.PeerStatus, p *sipv1alpha1.Peer) {
+	if p.Spec.TLS == nil || p.Spec.TLS.Verify != sipv1alpha1.PeerTLSVerifyNone {
+		meta.RemoveStatusCondition(&status.Conditions, sipv1alpha1.PeerTLSVerification)
+		return
+	}
+	meta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: sipv1alpha1.PeerTLSVerification,
+		Status: metav1.ConditionFalse, Reason: sipv1alpha1.PeerReasonVerificationOff, ObservedGeneration: p.Generation,
+		Message: "spec.tls.verify is None: the certificate the peer presents isn't checked, so anyone on the path can pose as it"})
 }
 
 // setResolved writes the addresses of the Peer's DNS names, and whether each resolved, into status.

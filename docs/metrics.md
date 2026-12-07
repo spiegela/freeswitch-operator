@@ -77,6 +77,8 @@ names a fleet by `kind`, `namespace` and `name`:
   confirmed to hold).
 - Peers: `_peer_destination{peer,uri}`, 1 for each probed or unprobed destination of a Peer the fleet accepted: what
   `kamailio_peer_destination_up` should cover.
+- TLS: `_certificate_expiry_timestamp_seconds`, when the certificate a KamailioCluster serves expires; its
+  `CertificateReady` condition is in `_fleet_condition`.
 - Address pools, named by `pool`: `freeswitch_operator_address_pool_addresses{state}`,
   `_address_pool_nodes_waiting`, `_address_pool_addresses_awaiting_agent` (bound addresses whose node's address agent
   hasn't reported the bind address), `_address_pool_provider_calls_total{call,result}`,
@@ -97,6 +99,8 @@ runs their unit tests with promtool.
   - a fleet short of members with nothing draining, a roll stalled with nothing draining, a drain past 80% of its
     limit;
   - a dispatcher reload pending for 5 minutes, a dispatch set conflict;
+  - a KamailioCluster with no certificate it can newly serve for 15 minutes, a served certificate within 21 days of
+    expiry;
   - the operator gone;
   - a member Suspect for 2 minutes, a failover (find out about the node, then unfence it), a failover that couldn't
     fence or delete, a health signal failing for every member (failover can't use it);

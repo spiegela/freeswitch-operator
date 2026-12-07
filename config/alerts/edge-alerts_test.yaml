@@ -428,3 +428,42 @@ tests:
               description: >
                 Fencing the node or deleting the pod failed (2 times in 10 minutes); it retries. See the operator's
                 logs and the fleet's FailoverFailed events.
+
+  # The proxy's certificate stops being ready at 2m; after 15m more it fires.
+  - interval: 1m
+    input_series:
+      - series: 'freeswitch_operator_fleet_condition{job="freeswitch-operator",kind="KamailioCluster",namespace="telephony",name="proxy",condition="CertificateReady"}'
+        values: '1 1 0x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: EdgeCertificateNotReady
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: EdgeCertificateNotReady
+        exp_alerts:
+          - exp_labels: {severity: warning, job: freeswitch-operator, kind: KamailioCluster, namespace: telephony, name: proxy, condition: CertificateReady}
+            exp_annotations:
+              summary: "KamailioCluster telephony/proxy has no new certificate it can serve"
+              description: >
+                Its CertificateReady condition says why: cert-manager is missing or hasn't issued it, an annotation is
+                invalid, or the Secret's certificate fails the operator's checks. The last good certificate, if there is
+                one, is still served, and EdgeCertificateExpiresSoon fires before it runs out.
+
+  # The served certificate expires 22 days after the test starts, so it's within 21 days after the first day.
+  - interval: 1h
+    input_series:
+      - series: 'freeswitch_operator_certificate_expiry_timestamp_seconds{job="freeswitch-operator",kind="KamailioCluster",namespace="telephony",name="proxy"}'
+        values: '1900800x30'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: EdgeCertificateExpiresSoon
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: EdgeCertificateExpiresSoon
+        exp_alerts:
+          - exp_labels: {severity: warning, job: freeswitch-operator, kind: KamailioCluster, namespace: telephony, name: proxy}
+            exp_annotations:
+              summary: "The certificate KamailioCluster telephony/proxy serves expires within 21 days"
+              description: >
+                cert-manager renews 30 days ahead, so this one wasn't renewed, or a Secret kept by hand wasn't replaced.
+                Once it expires, peers that check it refuse the edge's TLS listener.
