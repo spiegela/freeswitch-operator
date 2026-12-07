@@ -179,7 +179,9 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
   Referred-By all get it. A rule matches 4 to 15 digits only, so names (up to 20 characters), SIP user names and
   short codes pass untouched.
 - **`spec.hosts`**: `from` replaces the From host toward the peer (restored on the way back), `requestURI` the
-  Request-URI and To host, while the call still goes to the peer's destination.
+  Request-URI and To host, while the call still goes to the peer's destination. A REFER passed to the peer gets
+  them too: `requestURI` in its Refer-To, `from` in its Referred-By, with the Refer-To's headers (an embedded
+  `User-to-User`) kept ([transfers](transfers.md#passed-to-the-peer)).
 - **`spec.authSecretRef`**: the operator copies the Secret's `username`, `password` and optional `realm` into the
   `cred` htable, in the fleet's own Secret (`<kc>-kamailio-credentials`), never its ConfigMap; status and the
   reload check carry only keyed digests. Kamailio answers the peer's first 401 or 407 to a call, or to a request
