@@ -141,6 +141,7 @@ flowchart LR
 | [Call tracing](docs/call-tracing.md) | One trace per call from HEP captures and LiveKit webhooks: setup, nesting, running the tracer |
 | [Peers](docs/peers.md) | Recognising a peer by source, DNS name or shared-source rule; the design for the rest of per-peer behaviour, outbound registrations and inside-network peers |
 | [Routes](docs/routes.md) | The `SIPRoute` resource: matches, filters, backends, precedence and conflicts, status, `kubectl sip route` |
+| [TLS and SRTP](docs/tls-srtp.md) | Design for #53 and #54: the edge's certificate and its rotation, TLS on Kamailio and per Peer, requests over a peer's connection, SRTP per Peer, failover and capture, open questions |
 | [Development](docs/development.md) | Building, testing, the edge on kind, the report card |
 | [sipbench](sipbench/README.md) | The test bench: scenarios, mocks, impairments, the conformance record |
 | [Deploying with Flux](deploy/flux/README.md) | An example fleet repository layout |
