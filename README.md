@@ -142,6 +142,7 @@ flowchart LR
 | [Peers](docs/peers.md) | Recognising a peer by source, DNS name or shared-source rule; the design for the rest of per-peer behaviour, outbound registrations and inside-network peers |
 | [Routes](docs/routes.md) | The `SIPRoute` resource: matches, filters, backends, precedence and conflicts, status, `kubectl sip route` |
 | [Outbound calls](docs/outbound.md) | Design (#51): routes to peers, caller ID policy, default deny, admission, PBX peers, the backend ACL |
+| [Transfers](docs/transfers.md) | Design (#52): bridged transfers with fallback, REFERs passed to peers, header carriage, attended and far-end transfers, outcomes and alarms |
 | [Development](docs/development.md) | Building, testing, the edge on kind, the report card |
 | [sipbench](sipbench/README.md) | The test bench: scenarios, mocks, impairments, the conformance record |
 | [Deploying with Flux](deploy/flux/README.md) | An example fleet repository layout |
