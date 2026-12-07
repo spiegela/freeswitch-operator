@@ -34,22 +34,22 @@ calls:
     at: backend
     to: "+15551230486"
     from: "+15550100"
-    expect: {status: 486, responseHeaders: {Reason: ""}}
+    expect: {status: 486, responseHeaders: {Reason: "Q.850;cause=17"}}
   - id: no-answer
     at: backend
     to: "+15551230480"
     from: "+15550100"
     startMs: 1000
-    expect: {status: 480, responseHeaders: {Reason: ""}}
+    expect: {status: 480, responseHeaders: {Reason: "Q.850;cause=19"}}
   - id: not-found
     at: backend
     to: "+15551230404"
     from: "+15550100"
     startMs: 2000
-    expect: {status: 404, responseHeaders: {Reason: ""}}
+    expect: {status: 404, responseHeaders: {Reason: "Q.850;cause=1"}}
   - id: unavailable
     at: backend
     to: "+15551230503"
     from: "+15550100"
     startMs: 3000
-    expect: {status: 503, responseHeaders: {Reason: ""}}
+    expect: {status: 503, responseHeaders: {Reason: "Q.850;cause=34"}}
