@@ -31,6 +31,14 @@
   <X-PRE-PROCESS cmd="exec-set" data="transfer_host=/bin/sh /usr/local/freeswitch/conf/bin/env.sh TRANSFER_HOST sipbench:5090"/>
   <!-- An address that never answers, for the unreachable-backend scenario (TEST-NET-1). Bench only. -->
   <X-PRE-PROCESS cmd="exec-set" data="unreachable_host=/bin/sh /usr/local/freeswitch/conf/bin/env.sh UNREACHABLE_HOST 192.0.2.1:5060"/>
+  <!-- Transfers (docs/transfers.md), from the FreeswitchCluster's spec.transfers (bin/transfers.sh): how long a
+       transfer's target rings, how long a passed REFER waits for the peer's final NOTIFY, and the Refer-To hosts that
+       are the edge's own. A transfer goes out through the Kamailio that dispatches to the fleet, or without one
+       (compose) to TRANSFER_HOST. -->
+  <X-PRE-PROCESS cmd="exec-set" data="transfer_ring_seconds=/bin/sh /usr/local/freeswitch/conf/bin/transfers.sh ring"/>
+  <X-PRE-PROCESS cmd="exec-set" data="transfer_notify_seconds=/bin/sh /usr/local/freeswitch/conf/bin/transfers.sh notify"/>
+  <X-PRE-PROCESS cmd="exec-set" data="transfer_hosts_re=/bin/sh /usr/local/freeswitch/conf/bin/transfers.sh hosts-re $${local_ip_v4}"/>
+  <X-PRE-PROCESS cmd="exec-set" data="transfer_via=/bin/sh /usr/local/freeswitch/conf/bin/podinfo.sh kamailio-address $${transfer_host}"/>
   <!-- Seconds the backend may ring before the caller gets the fallback. -->
   <X-PRE-PROCESS cmd="exec-set" data="ring_timeout=/bin/sh /usr/local/freeswitch/conf/bin/env.sh RING_TIMEOUT 6"/>
   <!-- Hang up a call whose RTP stops (a lost BYE, a dead link, a crashed far end or backend) instead of keeping
