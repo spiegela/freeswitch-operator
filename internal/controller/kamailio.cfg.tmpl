@@ -1253,11 +1253,11 @@ route[IN_DIALOG] {
 	}
 	$var(dpa) = 0;
 	$var(dpb) = 0;
-	$var(ruri) = $null;
-	$var(from) = $null;
+	$avp(xruri) = $null;
+	$avp(xfrom) = $null;
 	if (route(FROM_NODE)) {
-		$var(ruri) = $sht(peer=>p::$avp(dpeer)::ruri);
-		$var(from) = $sht(peer=>p::$avp(dpeer)::from);
+		$avp(xruri) = $sht(peer=>p::$avp(dpeer)::ruri);
+		$avp(xfrom) = $sht(peer=>p::$avp(dpeer)::from);
 		$avp(topeer) = $avp(dpeer);
 		$avp(rule) = $null;
 		if ($avp(drule) != $null && $avp(drule) != "") {
@@ -1286,13 +1286,13 @@ route[IN_DIALOG] {
 	}
 	if (is_method("REFER")) {
 		$var(h) = "Refer-To";
-		$var(rh) = $var(ruri);
+		$avp(rh) = $avp(xruri);
 		if (route(REFER_NUMBER)) {
 			remove_hf("Refer-To");
 			append_hf("Refer-To: <$var(uri)>\r\n");
 		}
 		$var(h) = "Referred-By";
-		$var(rh) = $var(from);
+		$avp(rh) = $avp(xfrom);
 		if (route(REFER_NUMBER)) {
 			remove_hf("Referred-By");
 			append_hf("Referred-By: <$var(uri)>\r\n");
@@ -1301,7 +1301,7 @@ route[IN_DIALOG] {
 }
 
 # The URI in header $var(h), its number rewritten by route(NUMBER) with $var(dpa) and $var(dpb) and its host by
-# $var(rh) when set, into $var(uri): true when either changed.
+# $avp(rh) when set, into $var(uri): true when either changed.
 route[REFER_NUMBER] {
 	if ($hdr($var(h)) == $null) {
 		return -1;
@@ -1310,7 +1310,7 @@ route[REFER_NUMBER] {
 	$var(n) = $(var(uri){uri.user});
 	route(NUMBER);
 	$var(user) = $var(n);
-	$avp(host) = $var(rh);
+	$avp(host) = $avp(rh);
 	$var(was) = $var(uri);
 	route(URI);
 	if ($var(uri) == $var(was)) {
