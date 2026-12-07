@@ -13,8 +13,9 @@ import (
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/rawsip"
 )
 
-// send sends one raw SIP message over UDP and prints the start line of each message that comes back within -wait,
-// one per line: sipbench send -to <host:port> (the message, a raw scenario's template, in SIPBENCH_SEND_MESSAGE).
+// send sends one raw SIP message over UDP and prints each message that comes back within -wait, one per line: a
+// response as "<code> <reason>", a request as "<method> <uri>": sipbench send -to <host:port> (the message, a raw
+// scenario's template, in SIPBENCH_SEND_MESSAGE).
 // The runner starts it in a pod on a node, for a raw message that must come from somewhere other than the runner.
 func send(args []string) error {
 	fs := flag.NewFlagSet("send", flag.ExitOnError)

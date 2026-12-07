@@ -20,6 +20,9 @@
         <action application="unset" data="sip_h_X-Edge-To-Peer"/>
         <action application="unset" data="sip_h_X-Edge-Peer"/>
         <action application="unset" data="sip_h_X-Edge-Refer"/>
+        <!-- The caller ID is the From the backend sent: FreeSWITCH would otherwise take a P-Asserted-Identity's
+             number, which the edge's caller ID check then sees instead (it strips the header either way). -->
+        <action application="set" data="effective_caller_id_number=${sip_from_user}"/>
         <action application="set" data="hangup_after_bridge=true"/>
         <action application="set" data="continue_on_fail=true"/>
         <action application="set" data="inherit_codec=true"/>

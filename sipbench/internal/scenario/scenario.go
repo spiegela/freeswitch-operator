@@ -354,7 +354,8 @@ type Expect struct {
 	ReferStatus int `yaml:"referStatus,omitempty"`
 	// Destination is the peer endpoint the call reached (Peer destinations), and no other.
 	Destination string `yaml:"destination,omitempty"`
-	// ResponseHeaders must be on the final response. An empty value means present with any value.
+	// ResponseHeaders must be on the final response: X- headers, and Reason. An empty value means present with any
+	// value.
 	ResponseHeaders map[string]string `yaml:"responseHeaders,omitempty"`
 	TonesHeard      []float64         `yaml:"tonesHeard,omitempty"`
 	TonesNotHeard   []float64         `yaml:"tonesNotHeard,omitempty"`
