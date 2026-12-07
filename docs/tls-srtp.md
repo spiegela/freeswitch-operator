@@ -200,6 +200,9 @@ listen=tls:BIND_ADDR:5061 advertise sbc.example.com:5061 name "public-tls"
 - **A peer is still recognised by its source address.** TLS doesn't change who a request comes from: after the
   handshake, `permissions` and `route[SHARED_PEER]` run as they do for UDP. A stranger's handshake costs CPU before
   Kamailio drops its request. Rate limiting (`pike`, #57) covers that later.
+- **No listener until a certificate is served.** Kamailio won't start with a TLS server domain that has no
+  certificate, so the `public-tls` listener and the TLS routes are rendered into the config only once the operator
+  serves one. Until then a TLS Peer's destinations are listed inactive.
 - **A `sips:` Request-URI** is taken over TLS only. Kamailio rewrites it to `sip:` toward the node, because the hop to
   FreeSWITCH is UDP.
 
@@ -227,9 +230,25 @@ spec:
   refused (`403 TLS Required`, counted as `rejected_requests_total{reason="transport"}`). That stops a downgrade to
   plain SIP. A peer moving from UDP to TLS changes `transport` once it has moved.
 - **Each TLS Peer is a client profile in `tls.cfg`** (`[client:any]` with `server_id = <peer>`). The branch toward the
-  Peer selects it by setting `$xavp(tls=>server_id)` and `server_name` before the relay. The profile holds the CA list,
-  the check and the ciphers. The dispatcher probes a TLS Peer's destinations from `public-tls` (`sockname=` in the
-  dispatcher list), so a probe goes over the same kind of connection as the calls do.
+  Peer selects it by setting `$xavp(tls=>server_id)` before the relay, and sets `$xavp(tls=>server_name)` to
+  `serverName` (or the destination's host): that is both the SNI and the name checked. The profile holds the CA list,
+  the check and the ciphers. Its own `server_name` is a placeholder, `<peer>.peer.invalid`, which Kamailio requires
+  and never sends: Kamailio picks a profile by `server_name` before `server_id`, so two Peers with the same real name
+  would otherwise share the first one's profile ([what the checks found](#what-the-checks-found)).
+- **The edge probes a TLS Peer's destinations itself.** The dispatcher's probes can't carry a Peer's profile, so its
+  pinging is off for TLS destinations. Every 10 s `route[TLS_PROBE]` sends each one an `OPTIONS` with its Peer's
+  profile, from `public-tls`, and sets the destination's state from the answer (`dispatcher.set_state`). An answer the
+  dispatcher would count as up (`2xx`, `403`, `404`, `405`) makes it active; two failures in a row, as
+  `ds_probing_threshold`, inactive. So a destination whose certificate fails the check goes inactive like a dead one,
+  and `kamailio_peer_destination_up` follows.
+- **A changed profile closes the Peer's connections.** Kamailio reuses a connection by address and port, whatever
+  profile opened it, so a new CA, `verify` or `ciphers` would only apply to the next connection. When a Peer's profile
+  changes, the operator has each pod close the connections to its destinations once the new `tls.cfg` is loaded, and
+  the next request connects with the new profile.
+- **Peers that share a destination address share its connection.** For the same reason, two TLS Peers with a
+  destination at the same address and port use one connection, opened with whichever Peer's profile connected first.
+  Both Peers get a `TLSConnectionShared` condition naming the address and the other Peer. Give them one Peer, or
+  the same TLS settings.
 - **`verify`** checks the certificate the peer presents when the edge connects to it. `Full` checks the chain and
   the name (`serverName`, or the destination's host). `ChainOnly` checks the chain alone, for a destination given by
   address whose certificate names something else. `None` skips the check, and the Peer gets a `Warning` condition
@@ -371,10 +390,11 @@ On top of [what a peer allow-lists](peers.md#what-a-peer-allow-lists) and
 - **`KamailioCluster` status:** `status.tls` (`notAfter`, `dnsNames`, and the served chain's subjects, issuers and
   fingerprints), `CertificateReady` (reasons include `CertManagerMissing`, `InvalidAnnotation`, and the
   `Certificate`'s own when it isn't `Ready`), `CertificateAnnotations` (`UnsupportedAnnotation`),
-  `CertificateConflict`, `TLSLegacyCiphers`, and `status.tables` gains `tls` (the `tls.cfg` hash, and the hash loaded
-  on every pod).
-- **Peer status:** `ResolvedRefs=False` for a missing `caSecretRef`, and a `Warning` condition for `verify: None`.
-  `Available` already covers destinations that can't be connected to.
+  `CertificateConflict`, `TLSLegacyCiphers`, and `status.tables` gains `tls` (the hash of the `tls.cfg` copy each pod
+  loaded, [below](#what-the-checks-found)).
+- **Peer status:** `ResolvedRefs=False` for a missing `caSecretRef`, `TLSVerification=False` for `verify: None`, and
+  `TLSConnectionShared=True` when another TLS Peer has a destination at the same address and port. `Available`
+  already covers destinations that can't be connected to.
 - **Metrics:** TLS connections open per pod (from `tls.info`), handshake failures logged with the remote address,
   and the SRTP counters above.
 - **Alerts:** `EdgeCertificateExpiresSoon` (21 days), `EdgeCertificateNotReady` (the Secret has a certificate the
@@ -404,6 +424,47 @@ and the SRTP PR starts with a check of FreeSWITCH 1.11.4 in the project's image:
   call; if not, late negotiation goes on, and the header sets `rtp_secure_media_inbound`;
 - whether it takes an `RTP/SAVP` answer to its `RTP/AVP` best-effort offer (if so, the answer isn't rewritten);
 - what `sofia recover` does with a leg's key and SSRC.
+
+### What the checks found
+
+`make check-kamailio-tls` ran against Kamailio 6.0.8 (`kamailio-ci:6.0-alpine`, OpenSSL 3). What passed as designed:
+`tls.so`, `nathelper.so` and `tcpops.so` ship in the image (`tls_threads_mode` is a core parameter in 6.0); a profile
+picked by `server_id` connects with its CA and refuses another; `tls.reload` loads a new certificate and profile live,
+keeps an established connection, and keeps a bad file out; `set_contact_alias()` and `handle_ruri_alias()` send a
+request back over the peer's connection, and the `conn` table over its latest after a restart; `siptrace`'s copies of
+a TLS hop are in clear. Three things failed, and the design changed:
+
+1. **Kamailio 6.0 doesn't check the name.** `verify_certificate` checks the chain alone: a certificate for another
+   name from the Peer's CA was accepted. `event_route[tls:connection-out]`, the design's fallback, never runs for
+   `t_relay` traffic (tm clears the send context before the TLS connect), and checking `$tls_peer_san_hostname` on
+   the first reply is too late, as the INVITE has gone. Upstream added a profile attribute, `verify_server_name`, on
+   master only (f9ef0ddd23, with 0e5e43e2ec for OpenSSL 4), in no release yet. **So the project builds its own
+   Kamailio image** (`images/kamailio`): the pinned `kamailio-ci` 6.0 image with `tls.so` rebuilt from 6.0.8 plus those
+   two commits, kept as a patch file. It is published like the other images and covered by the CVE rescan. The check
+   proves it: a wrong-name certificate from the Peer's CA is refused under `Full` and accepted under `ChainOnly`. The
+   image goes once a Kamailio release has the attribute.
+2. **The dispatcher's probes can't use a Peer's profile.** They go out through tm, which swaps the transaction's
+   xavps back before the send, so `$xavp(tls)` set in `event_route[tm:local-request]` never reaches the connect;
+   there is no dispatcher attribute for a profile; and a `[client:<ip>:<port>]` profile matches the local address,
+   not the peer's. A probe with the default profile fails the check, so a private-CA destination would never come up.
+   **So the edge probes TLS destinations from the script** ([peers on TLS](#peers-on-tls)): `route[TLS_PROBE]` on an
+   `rtimer`, `uac_req_send()` with the Peer's xavp, and `dispatcher.set_state` from `event_route[uac:reply]`. The check
+   proves it: a private-CA destination goes active, a call reaches it, it goes inactive when stopped and the call
+   fails over to the next, and it comes back.
+3. **A profile's `server_name` wins over `server_id`,** and connections are reused by address whatever profile opened
+   them. So profiles get a placeholder name, a changed profile closes its Peer's connections, and Peers sharing an
+   address are flagged ([peers on TLS](#peers-on-tls)).
+
+And two things the design had left open:
+
+- **Reading back what a pod loaded.** `tls.reload` reports nothing. The operator writes each `tls.cfg` also under a
+  name made from its content and the certificate and CA files it names (`tls-<hash>.cfg`), points the module at it
+  (`cfg.set_now_string tls config`, which needs `cfg_rpc`), and calls `tls.reload`. A pod whose volume the kubelet
+  hasn't updated yet fails to load a file that isn't there, so the reload is retried until it succeeds, as for the
+  other tables, and that file's name is what `status.tables` records.
+- **Closing a connection.** `tls.kill` leaves open a connection a TCP reader process holds. The operator marks the
+  address in a memory htable (`tlsprobe`, `close::<ip:port>`), and `route[TLS_PROBE]` closes it with `tcpops`'
+  `tcp_close_connection()` on its next run.
 
 ## sipbench
 
@@ -466,7 +527,7 @@ Both PRs stack on #104 until it merges, and rebase after #52 (transfers), which 
 1. **TLS (#53, closes it).** `KamailioCluster.spec.tls`, the certificate check and copy, `tls.reload` in the table
    loop, `status.tls` and the alerts. The cert-manager `Certificate` from the issuer annotations, its RBAC and
    envtest, and cert-manager in kind's cluster setup. `Peer.spec.transport` and `spec.tls`, `tls.cfg` rendering, the
-   `public-tls` listener and TLS probes, `TLS Required`, `set_contact_alias` and the `conn` fallback, the connection
+   `public-tls` listener and `route[TLS_PROBE]`, the project's Kamailio image, `TLS Required`, `set_contact_alias` and the `conn` fallback, the connection
    lifetime. `make check-kamailio-tls`, the TLS mocks and the `tls-*` scenarios. Docs: this file's TLS half moves
    into `kamailio.md` and `peers.md`.
 2. **SRTP (#54, closes it).** `Peer.spec.media.encryption` (with its CEL rule), Kamailio's SDP check and per-branch
@@ -543,3 +604,19 @@ The reasons stay here.
     `tls-secret-by-hand` keeps the no-issuer path covered. It should add about a minute (an estimate, not measured) to
     the "Edge on kind" job, which takes about 24 minutes today.
     *Rejected:* a bench CA the runner makes, with no cert-manager on kind.
+
+After the build's first checks ([what the checks found](#what-the-checks-found)), Aaron approved on 2026-12-07:
+
+12. **Backport `verify_server_name` into the project's own Kamailio image,** rather than give up the name check.
+    `verify: Full` is the default, and a check of the chain alone lets anyone with a certificate from the same CA pose
+    as the peer: for a public CA, anyone at all. The backport is two upstream commits to one module, kept as a patch
+    file, built in the repository and rescanned like the other images.
+    *Rejected:* limiting `Full` to Peers with a `caSecretRef` (still any certificate from that CA); checking the name
+    in the script on the first reply (the INVITE has already gone); waiting for a Kamailio release with it.
+13. **Probe TLS destinations from the script** with the Peer's profile, and turn the dispatcher's pinging off for them.
+    *Rejected:* probing with the default profile (a private-CA destination never comes up, and a probe opening the
+    connection first would set its verification for the calls too); no probes for TLS destinations (a dead one stays
+    in rotation).
+14. **Accept the address-reuse limits, and make them visible.** One connection per address is Kamailio's design. A
+    profile change closes the Peer's connections. Two TLS Peers at one address get `TLSConnectionShared`, not a
+    refusal, as both may be right (one peer reached under two names), and the operator can't tell.
