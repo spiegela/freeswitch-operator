@@ -204,6 +204,34 @@ func secretDigest(v string) string {
 	return "sha256:" + hex.EncodeToString(sum[:8])
 }
 
+// peerCAsOf reads the CA bundle each accepted TLS Peer's caSecretRef names: its ca.crt, which must hold at least one
+// certificate. A Peer whose Secret is missing or holds none is in unresolved with the reason; connections to it then
+// fail, rather than fall back to the public roots it was pinned away from.
+func (r *KamailioClusterReconciler) peerCAsOf(ctx context.Context, peers []*sipv1alpha1.Peer) (map[string][]byte, map[string]string, error) {
+	cas := map[string][]byte{}
+	unresolved := map[string]string{}
+	for _, p := range peers {
+		if p.Spec.TLS == nil || p.Spec.TLS.CASecretRef == nil {
+			continue
+		}
+		name := p.Spec.TLS.CASecretRef.Name
+		var s corev1.Secret
+		if err := r.apiReader().Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: name}, &s); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return nil, nil, err
+			}
+			unresolved[p.Name] = fmt.Sprintf("Secret %s not found", name)
+			continue
+		}
+		if _, err := parseCertificates(s.Data[tlsCAKey]); err != nil || len(s.Data[tlsCAKey]) == 0 {
+			unresolved[p.Name] = fmt.Sprintf("Secret %s has no certificates in %s", name, tlsCAKey)
+			continue
+		}
+		cas[p.Name] = s.Data[tlsCAKey]
+	}
+	return cas, unresolved, nil
+}
+
 // peerCredentialsOf reads the credentials each accepted Peer's authSecretRef names. A Peer whose Secret is missing,
 // or lacks username or password, gets no credentials, and unresolved says why.
 func (r *KamailioClusterReconciler) peerCredentialsOf(ctx context.Context, peers []*sipv1alpha1.Peer) (map[string]peerCredentials, map[string]string, error) {

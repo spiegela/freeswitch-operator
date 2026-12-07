@@ -557,4 +557,52 @@ var _ = Describe("KamailioCluster peers", func() {
 		Expect(kamailioTableOf(proxy(ns), credTableKey).Hash).NotTo(ContainSubstring("s3cret"))
 		Expect(template(ns)).To(Equal(before), "credentials are data: no roll")
 	})
+
+	It("reports a TLS Peer's missing CA bundle and an unchecked certificate", func() {
+		ns := newNamespace(ctx)
+		Expect(k8sClient.Create(ctx, newProxy(ns, nil))).To(Succeed())
+		r := &KamailioClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		peer := func() *sipv1alpha1.Peer {
+			var p sipv1alpha1.Peer
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "pbx-a"}, &p)).To(Succeed())
+			return &p
+		}
+		resolved := func() *metav1.Condition {
+			p := peer()
+			Expect(p.Status.Parents).To(HaveLen(1))
+			return meta.FindStatusCondition(p.Status.Parents[0].Conditions, sipv1alpha1.PeerResolvedRefs)
+		}
+
+		p := newPeer(ns, "pbx-a", "172.30.0.30/32")
+		p.Spec.Transport = ptr.To(sipv1alpha1.PeerTransportTLS)
+		p.Spec.TLS = &sipv1alpha1.PeerTLS{CASecretRef: &sipv1alpha1.PeerSecretRef{Name: "pbx-a-ca"}, Verify: sipv1alpha1.PeerTLSVerifyFull}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		reconcile1(r, ns)
+		Expect(resolved().Status).To(Equal(metav1.ConditionFalse))
+		Expect(resolved().Message).To(Equal("Secret pbx-a-ca not found: TLS connections to the peer fail"))
+		Expect(meta.FindStatusCondition(peer().Status.Conditions, sipv1alpha1.PeerTLSVerification)).To(BeNil())
+
+		By("a Secret whose ca.crt holds no certificate doesn't resolve it either")
+		ca := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pbx-a-ca", Namespace: ns}, Data: map[string][]byte{"ca.crt": []byte("not PEM")}}
+		Expect(k8sClient.Create(ctx, ca)).To(Succeed())
+		reconcile1(r, ns)
+		Expect(resolved().Message).To(ContainSubstring("has no certificates in ca.crt"))
+
+		By("a CA certificate resolves it")
+		root, _ := newTestCert(GinkgoT(), "pbx-a root", nil, true, nil, time.Now().Add(time.Hour))
+		ca.Data = map[string][]byte{"ca.crt": root.pem}
+		Expect(k8sClient.Update(ctx, ca)).To(Succeed())
+		reconcile1(r, ns)
+		Expect(resolved().Status).To(Equal(metav1.ConditionTrue))
+
+		By("verify: None is a warning on the Peer")
+		p = peer()
+		p.Spec.TLS.Verify = sipv1alpha1.PeerTLSVerifyNone
+		Expect(k8sClient.Update(ctx, p)).To(Succeed())
+		reconcile1(r, ns)
+		c := meta.FindStatusCondition(peer().Status.Conditions, sipv1alpha1.PeerTLSVerification)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal(sipv1alpha1.PeerReasonVerificationOff))
+	})
 })

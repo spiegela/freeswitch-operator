@@ -229,6 +229,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		desired: cfg.replicas, pods: pods, outdated: decision.Outdated, conditions: status.Conditions,
 		maxDrainSeconds: cfg.maxDrainSeconds, now: r.now(),
 	})
+	recordCertificate(fleet, kc.Spec.TLS != nil, status.TLS)
 
 	if !equalJSON(&kc.Status, status) {
 		kc.Status = *status
