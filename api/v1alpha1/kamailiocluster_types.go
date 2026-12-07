@@ -199,6 +199,14 @@ type KamailioClusterSpec struct {
 	// +optional
 	Capture *SIPCaptureSpec `json:"capture,omitempty"`
 
+	// tls adds a SIP over TLS listener on the peer side (#53). Kamailio ends TLS: toward FreeSWITCH it stays plain
+	// SIP on the private network. Adding it, or changing its port or serverName, rolls the pods once; a new
+	// certificate, or a Peer's TLS settings, reach them live (tls.reload). With a cert-manager issuer named in the
+	// cluster's annotations (cert-manager.io/issuer or cert-manager.io/cluster-issuer), the operator creates and
+	// owns the Certificate that writes the Secret; docs/tls-srtp.md lists the annotations it honours.
+	// +optional
+	TLS *KamailioTLSSpec `json:"tls,omitempty"`
+
 	// reloadDelaySeconds is how long after a dispatcher list change the operator asks Kamailio to reload it,
 	// to give the kubelet time to update the mounted file. It then checks the list was loaded, and reloads
 	// again every 10 seconds until it is.
@@ -206,6 +214,67 @@ type KamailioClusterSpec struct {
 	// +kubebuilder:default=75
 	// +optional
 	ReloadDelaySeconds int32 `json:"reloadDelaySeconds,omitempty"`
+}
+
+// KamailioTLSSpec is the edge's SIP over TLS listener and its certificate.
+type KamailioTLSSpec struct {
+	// port Kamailio takes SIP over TLS on, on the peer side only.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:default=5061
+	// +optional
+	Port int32 `json:"port,omitempty"`
+
+	// serverName is the name peers are given for the edge: advertised in Record-Route and Via toward them, taken as
+	// Kamailio's own, and the name the certificate must hold. It has to resolve to status.signalingAddresses; the
+	// operator doesn't manage DNS.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`
+	ServerName string `json:"serverName"`
+
+	// dnsNames are further names the certificate holds, besides serverName (another name peers use). With a
+	// cert-manager issuer they are the Certificate's names after serverName.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^(\*[.])?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`
+	// +listType=set
+	// +optional
+	DNSNames []string `json:"dnsNames,omitempty"`
+
+	// certificateSecretRef names the kubernetes.io/tls Secret, in the cluster's namespace, holding the certificate
+	// (tls.crt: the leaf, then its intermediates) and its key (tls.key). The operator checks it (the key matches, the
+	// leaf names serverName, it is in date, the chain is complete) before copying it to the fleet's own Secret, so a
+	// bad one is never served. Unset with a cert-manager issuer: <name>-kamailio-tls. Unset without one: no
+	// certificate, and CertificateReady says so.
+	// +optional
+	CertificateSecretRef *PeerSecretRef `json:"certificateSecretRef,omitempty"`
+}
+
+// KamailioTLSStatus is the certificate the edge serves.
+type KamailioTLSStatus struct {
+	// notAfter is when the served leaf certificate expires.
+	// +optional
+	NotAfter *metav1.Time `json:"notAfter,omitempty"`
+	// dnsNames the served leaf holds.
+	// +listType=atomic
+	// +optional
+	DNSNames []string `json:"dnsNames,omitempty"`
+	// chain is the served chain, leaf first, for peers that pin a root or an intermediate.
+	// +listType=atomic
+	// +optional
+	Chain []CertificateInfo `json:"chain,omitempty"`
+}
+
+// CertificateInfo describes one certificate of a chain.
+type CertificateInfo struct {
+	// subject's distinguished name.
+	Subject string `json:"subject"`
+	// issuer's distinguished name.
+	Issuer string `json:"issuer"`
+	// notAfter is when it expires.
+	NotAfter metav1.Time `json:"notAfter"`
+	// sha256 fingerprint of the DER certificate, in hex.
+	SHA256 string `json:"sha256"`
 }
 
 // KamailioFailoverSpec configures a Kamailio fleet's failover, as FreeswitchCluster's spec.failover does a
@@ -354,11 +423,18 @@ type KamailioClusterStatus struct {
 	// +optional
 	TablesUpdatedAt *metav1.Time `json:"tablesUpdatedAt,omitempty"`
 
+	// tls is the certificate the edge serves, with spec.tls.
+	// +optional
+	TLS *KamailioTLSStatus `json:"tls,omitempty"`
+
 	// conditions: Ready (every member ready and current), Available (at least one member takes calls),
 	// Progressing (a rolling update is under way), Degraded (fewer ready members than replicas), SetConflict
 	// (a fleet in dispatch is left out: missing, without spec.dispatcher, or sharing another's setID) and
 	// MembersHealthy (no pod Suspect or Failed, and no failover waiting for a pod to take over) and Deprecated (the
-	// spec uses a field that is going away: spec.trustedPeers, which Peers replace).
+	// spec uses a field that is going away: spec.trustedPeers, which Peers replace). With spec.tls: CertificateReady
+	// (a checked certificate is served), CertificateAnnotations (every cert-manager.io/* annotation is one the
+	// operator honours), CertificateConflict (a Certificate the operator doesn't own writes the same Secret) and
+	// TLSLegacyCiphers (suites beyond the defaults that Peers asked for).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

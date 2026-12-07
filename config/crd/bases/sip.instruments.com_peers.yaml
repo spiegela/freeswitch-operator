@@ -106,11 +106,11 @@ spec:
                       type: boolean
                     uri:
                       description: |-
-                        uri of the destination: sip:<host>[:<port>][;transport=udp|tcp]. A host name is resolved by Kamailio when it
+                        uri of the destination: sip:<host>[:<port>][;transport=udp|tcp|tls]. A host name is resolved by Kamailio when it
                         loads the set.
                       maxLength: 256
                       minLength: 5
-                      pattern: ^sip:(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?)(:[0-9]{1,5})?(;transport=(udp|tcp))?$
+                      pattern: ^sip:(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?)(:[0-9]{1,5})?(;transport=(udp|tcp|tls))?$
                       type: string
                   required:
                   - uri
@@ -280,10 +280,75 @@ spec:
                 x-kubernetes-validations:
                 - message: each source is a CIDR or a DNS name
                   rule: self.all(s, isCIDR(s) || s.matches('^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?[.]?$'))
+              tls:
+                description: |-
+                  tls is how the edge checks the peer when it connects to it over TLS. Needs transport TLS. Unset: the chain and
+                  the destination's host are checked against the image's public roots, with the default suites.
+                properties:
+                  caSecretRef:
+                    description: |-
+                      caSecretRef names a Secret or kubernetes.io/tls Secret, in the Peer's namespace, whose ca.crt holds the roots
+                      to trust for this peer, in place of the image's public roots: a peer on a private CA is pinned to it.
+                    properties:
+                      name:
+                        description: name of the Secret.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  ciphers:
+                    description: |-
+                      ciphers are TLS 1.2 suites, by their OpenSSL names, this peer may use besides the edge's defaults (ECDHE with
+                      AES-GCM or ChaCha20-Poly1305): for a peer that can only do an older suite, such as AES256-SHA. Offered only to
+                      this peer when the edge connects; accepted from any client while a Peer lists it (the KamailioCluster's
+                      TLSLegacyCiphers condition names each). An RSA key exchange suite needs an RSA certificate.
+                    items:
+                      pattern: ^[A-Z0-9][A-Z0-9-]{2,63}$
+                      type: string
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-type: set
+                  serverName:
+                    description: 'serverName the edge sends (SNI) and checks the certificate
+                      for. Unset: each destination''s host.'
+                    maxLength: 253
+                    pattern: ^([A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?[.])*[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?$
+                    type: string
+                  verify:
+                    default: Full
+                    description: |-
+                      verify is how much of the certificate is checked. A destination whose certificate fails can't be connected
+                      to: its probes fail and it leaves rotation, as a dead one does.
+                    enum:
+                    - Full
+                    - ChainOnly
+                    - None
+                    type: string
+                type: object
+              transport:
+                description: |-
+                  transport the edge uses toward the peer, and requires from it. Its destinations without a transport parameter
+                  get it, and one that names another is refused. With TLS, requests from the peer's sources that don't arrive
+                  over TLS get 403 TLS Required, so the peer can't be downgraded to plain SIP. Unset: each destination's URI
+                  says (UDP without one), and the peer may send over any transport, as before.
+                enum:
+                - UDP
+                - TCP
+                - TLS
+                type: string
             required:
             - parentRefs
             - sources
             type: object
+            x-kubernetes-validations:
+            - message: a destination's transport must be spec.transport
+              rule: '!has(self.transport) || !has(self.destinations) || self.destinations.all(d,
+                !d.uri.contains('';transport='') || d.uri.endsWith('';transport=''
+                + self.transport.lowerAscii()))'
+            - message: tls needs transport TLS
+              rule: '!has(self.tls) || (has(self.transport) && self.transport == ''TLS'')'
           status:
             description: status defines the observed state of Peer
             properties:
