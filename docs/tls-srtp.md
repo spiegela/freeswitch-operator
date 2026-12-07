@@ -369,10 +369,10 @@ On top of [what a peer allow-lists](peers.md#what-a-peer-allow-lists) and
 ## Status, metrics and alerts
 
 - **`KamailioCluster` status:** `status.tls` (`notAfter`, `dnsNames`, and the served chain's subjects, issuers and
-  fingerprints), `CertificateReady` (reasons include `CertManagerMissing`, `InvalidAnnotation`, and the `Certificate`'s own when it
-  isn't `Ready`), `CertificateAnnotations` (`UnsupportedAnnotation`),
-  `CertificateConflict`, `TLSLegacyCiphers`, and `status.tables` gains `tls` (the `tls.cfg` hash, and
-  the hash loaded on every pod).
+  fingerprints), `CertificateReady` (reasons include `CertManagerMissing`, `InvalidAnnotation`, and the
+  `Certificate`'s own when it isn't `Ready`), `CertificateAnnotations` (`UnsupportedAnnotation`),
+  `CertificateConflict`, `TLSLegacyCiphers`, and `status.tables` gains `tls` (the `tls.cfg` hash, and the hash loaded
+  on every pod).
 - **Peer status:** `ResolvedRefs=False` for a missing `caSecretRef`, and a `Warning` condition for `verify: None`.
   `Available` already covers destinations that can't be connected to.
 - **Metrics:** TLS connections open per pod (from `tls.info`), handshake failures logged with the remote address,
