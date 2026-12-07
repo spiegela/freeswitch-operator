@@ -1,43 +1,157 @@
 <include>
   <!--
-    Blind transfers the backend asks for with a REFER. FreeSWITCH ends the REFER itself (answers 202, notifies
-    the backend, releases it) and places the transfer to the Refer-To user at transfer_host, so the caller's
-    trunk never sees a REFER. The caller's X- headers (the conversation id among them) ride the new leg.
-    If the target doesn't answer, the caller gets the fallback tone.
+    Transfers (docs/transfers.md). A REFER on one leg of a call transfers the other leg, the transferee, here, with
+    destination_number the Refer-To's user. The backend's leg carries confirm_blind_transfer, so FreeSWITCH answers
+    the REFER 202 and parks that leg until blind_transfer_ack: true sends it NOTIFY 200; false sends it the status
+    in sip_invite_failure_status and re-bridges it to the transferee (intercept), so a failed transfer drops no
+    caller. A REFER with Replaces (attended) never comes here: FreeSWITCH bridges it itself.
+
+    Who carries the transfer out is the transferee's peer's X-Edge-Refer (Kamailio sets it: on a call from a peer, or
+    on a peer's answer to a call to it). With pass the REFER goes on to the peer, and the edge waits for its final
+    NOTIFY; otherwise the edge places the new call through Kamailio, by the outbound rules (X-Edge-Transfer: edge).
   -->
   <context name="transfers">
-    <extension name="blind-transfer">
-      <condition field="destination_number" expression="^(.+)$">
+
+    <!-- Outcomes. Each acks the REFER and parks the transferee, for the backend's intercept to take it back. -->
+    <extension name="failed-status">
+      <condition field="destination_number" expression="^transfer-failed$"/>
+      <condition field="${last_bridge_proto_specific_hangup_cause}" expression="^sip:([3-6][0-9][0-9])$">
+        <action application="set" data="sip_invite_failure_status=$1"/>
+        <action application="set" data="sip_invite_failure_phrase=${originate_disposition}"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <!-- A ring-out has no SIP status: FreeSWITCH cancelled the leg. -->
+    <extension name="failed-no-answer">
+      <condition field="destination_number" expression="^transfer-failed$"/>
+      <condition field="${originate_disposition}" expression="^(NO_ANSWER|ALLOTTED_TIMEOUT|NO_USER_RESPONSE|PROGRESS_TIMEOUT)$">
+        <action application="set" data="sip_invite_failure_status=480"/>
+        <action application="set" data="sip_invite_failure_phrase=No Answer"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="failed-other">
+      <condition field="destination_number" expression="^transfer-failed$">
+        <action application="set" data="sip_invite_failure_status=500"/>
+        <action application="set" data="sip_invite_failure_phrase=${originate_disposition}"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="unroutable">
+      <condition field="destination_number" expression="^transfer-unroutable$">
+        <action application="log" data="INFO transfer refused: Refer-To ${sip_refer_to} is not the edge's"/>
+        <action application="set" data="sip_invite_failure_status=404"/>
+        <action application="set" data="sip_invite_failure_phrase=Not Found"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+
+    <!-- Passed: waiting for the peer's final NOTIFY (sip_refer_target_status_code), or its refusal of the REFER. -->
+    <extension name="await-completed">
+      <condition field="destination_number" expression="^transfer-await$"/>
+      <condition field="${sip_refer_target_status_code}" expression="^200$">
+        <action application="sched_cancel"/>
+        <action application="blind_transfer_ack" data="true"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="await-failed">
+      <condition field="destination_number" expression="^transfer-await$"/>
+      <condition field="${sip_refer_target_status_code}" expression="^([3-6][0-9][0-9])$">
+        <action application="sched_cancel"/>
+        <action application="set" data="sip_invite_failure_status=$1"/>
+        <action application="set" data="sip_invite_failure_phrase=Transfer Failed"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="await-refused">
+      <condition field="destination_number" expression="^transfer-await$"/>
+      <condition field="${sip_refer_status_code}" expression="^([3-6][0-9][0-9])$">
+        <action application="sched_cancel"/>
+        <action application="set" data="sip_invite_failure_status=$1"/>
+        <action application="set" data="sip_invite_failure_phrase=REFER Refused"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="await-loop">
+      <condition field="destination_number" expression="^transfer-await$">
+        <action application="sleep" data="250"/>
+        <action application="transfer" data="transfer-await XML transfers"/>
+      </condition>
+    </extension>
+    <!-- No final NOTIFY within spec.transfers.notifySeconds (sched_transfer, below). -->
+    <extension name="await-timeout">
+      <condition field="destination_number" expression="^transfer-notify-timeout$">
+        <action application="set" data="sip_invite_failure_status=408"/>
+        <action application="set" data="sip_invite_failure_phrase=No NOTIFY"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+
+    <!-- Placing the transfer: the Refer-To's user through Kamailio, by the outbound rules; NOTIFY 200 when the target
+         answers (the ack runs on the transferee as the bridge starts), and the backend's parked leg ended a few
+         seconds later in case the backend doesn't hang up itself. Without a Kamailio (compose) it goes to
+         TRANSFER_HOST. -->
+    <extension name="place">
+      <condition field="destination_number" expression="^transfer-place$">
+        <!-- The edge's own headers never ride a transfer leg: the call's (Kamailio wrote them for the first leg) and
+             any a REFER carried. -->
+        <action application="unset" data="sip_h_X-Edge-Route"/>
+        <action application="unset" data="sip_h_X-Edge-To-Peer"/>
+        <action application="unset" data="sip_h_X-Edge-Peer"/>
+        <action application="unset" data="sip_h_X-Edge-Refer"/>
+        <action application="unset" data="sip_h_X-Edge-Transfer"/>
         <action application="set" data="hangup_after_bridge=true"/>
         <action application="set" data="continue_on_fail=true"/>
-        <action application="set" data="call_timeout=$${ring_timeout}"/>
-        <action application="bridge" data="sofia/trunks/$1@$${transfer_host}"/>
-        <action application="playback" data="tone_stream://%($${fallback_tone_ms},0,$${fallback_tone_hz})"/>
-        <action application="hangup" data="NORMAL_CLEARING"/>
+        <action application="set" data="call_timeout=$${transfer_ring_seconds}"/>
+        <action application="set" data="bridge_pre_execute_aleg_app=blind_transfer_ack"/>
+        <action application="set" data="bridge_pre_execute_aleg_data=true"/>
+        <action application="bridge" data="{sip_h_X-Edge-Transfer=edge,api_on_answer='sched_api +5 none uuid_kill ${blind_transfer_uuid}'}sofia/trunks/${transfer_user}@$${transfer_via}"/>
+        <action application="transfer" data="transfer-failed XML transfers"/>
       </condition>
     </extension>
-  </context>
 
-  <!--
-    Bench only, until FreeSWITCH carries out a Peer's X-Edge-Refer itself (#80): a REFER from the caller of a call
-    to a Peer (bench-to-peer) transfers the Peer's leg here. With X-Edge-Refer: pass on the Peer's answer (the edge
-    stamps it, #48), the REFER goes on to the Peer (deflect), which carries it out; otherwise FreeSWITCH places
-    the transfer, as for the backend's.
-  -->
-  <context name="peer-transfers">
-    <extension name="refer-passed-to-peer">
-      <condition field="${sip_rh_X-Edge-Refer}" expression="^pass$"/>
-      <condition field="${sip_refer_to}" expression="^&lt;?(sip:[^&gt;]+)&gt;?">
+    <!-- Passed to the peer: the REFER goes on (deflect, returning at once), then the wait above. -->
+    <extension name="pass">
+      <condition field="${sip_h_X-Edge-Refer}${sip_rh_X-Edge-Refer}" expression="^pass$"/>
+      <condition field="${sip_refer_to}" expression="^&lt;?(sips?:[^&gt;]+)&gt;?">
+        <action application="set" data="sip_refer_continue_after_reply=true"/>
+        <action application="sched_transfer" data="+$${transfer_notify_seconds} transfer-notify-timeout XML transfers"/>
         <action application="deflect" data="$1"/>
-        <action application="sleep" data="2000"/>
-        <action application="hangup" data="NORMAL_CLEARING"/>
+        <action application="transfer" data="transfer-await XML transfers"/>
       </condition>
     </extension>
-    <extension name="refer-at-edge">
-      <condition field="destination_number" expression="^(.+)$">
-        <action application="set" data="hangup_after_bridge=true"/>
-        <action application="set" data="call_timeout=$${ring_timeout}"/>
-        <action application="bridge" data="sofia/trunks/$1@$${transfer_host}"/>
+
+    <!-- At the edge, the Refer-To must be routable: a global tel: number, or a sip:/sips: user at one of the edge's
+         own hosts (this node, the Kamailio it sends to, spec.transfers.hosts). User-to-User embedded in the Refer-To
+         (RFC 7433) goes on the new leg. -->
+    <extension name="uui-in-refer-to" continue="true">
+      <condition field="${sip_refer_to}" expression="[?&amp;]User-to-User=([^&amp;&gt;]+)">
+        <action application="set" data="sip_h_User-to-User=${url_decode($1)}" inline="true"/>
+      </condition>
+    </extension>
+    <extension name="edge-tel">
+      <condition field="${sip_refer_to}" expression="^&lt;?tel:(\+[0-9]{4,15})(?:[;&gt;]|$)">
+        <action application="set" data="transfer_user=$1"/>
+        <action application="transfer" data="transfer-place XML transfers"/>
+      </condition>
+    </extension>
+    <extension name="edge-sip">
+      <condition field="${sip_refer_to}" expression="^&lt;?sips?:([^@;&gt;?]+)@(?:$${transfer_hosts_re})(?::[0-9]+)?(?:[;&gt;?]|$)">
+        <action application="set" data="transfer_user=$1"/>
+        <action application="transfer" data="transfer-place XML transfers"/>
+      </condition>
+    </extension>
+    <extension name="edge-unroutable">
+      <condition field="destination_number" expression="^.*$">
+        <action application="transfer" data="transfer-unroutable XML transfers"/>
       </condition>
     </extension>
   </context>
