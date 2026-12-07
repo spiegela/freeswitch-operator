@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# THROWAWAY (#52 spike): checks FreeSWITCH's transfer behaviour that docs/transfers.md took from reading its source.
+# The #52 spike, kept as the test of our FreeSWITCH patch (make check-freeswitch-transfers): checks FreeSWITCH's transfer behaviour that docs/transfers.md took from reading its source.
 # Two FreeSWITCH containers (freeswitch:dev, sipbench's config with the spike's dialplans) and one container running
 # the spike's user agent (the caller, the backend, the target and the peer), on a network of their own.
 #   hack/spike-52/run.sh            # all checks; output also in results/run.txt

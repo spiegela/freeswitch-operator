@@ -71,9 +71,12 @@ RUN fetch https://github.com/freeswitch/spandsp.git "$SPANDSP_VERSION" "$SPANDSP
  && make -j"$(nproc)" >/dev/null && make install >/dev/null \
  && ldconfig
 
-# FreeSWITCH, under its own prefix (/usr/local/freeswitch), as drachtio's was.
+# FreeSWITCH, under its own prefix (/usr/local/freeswitch), as drachtio's was, with our patches (patches/, each
+# saying why at its top) applied in order.
+COPY patches/ /src/patches/
 RUN fetch https://github.com/signalwire/freeswitch.git "$FREESWITCH_VERSION" "$FREESWITCH_COMMIT" freeswitch \
  && cd freeswitch \
+ && for p in /src/patches/*.patch; do git apply --verbose "$p"; done \
  && printf '%s\n' $MODULES > modules.conf \
  && ./bootstrap.sh -j >/dev/null 2>&1 \
  && ./configure --quiet --disable-debug --disable-libvpx --disable-libyuv \
