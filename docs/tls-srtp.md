@@ -4,8 +4,7 @@ Design for SIP over TLS (#53) and SRTP toward the peers that require it (#54). T
 SRTP's keys travel in the SDP, which only TLS keeps private. They will be built as two PRs, TLS first
 ([below](#how-the-build-splits)). This design builds on [Peers](peers.md), [routes](routes.md) and #51's
 [outbound calls](outbound.md) (PR #104, in review), which changed the Peer type, Kamailio's routing and FreeSWITCH's
-backend profile. The [open questions](#open-questions) at the end each have a recommended answer, and the ones
-already answered are [decided in review](#decided-in-review).
+backend profile. The review's [decisions](#decided-in-review), with their reasons, are recorded at the end.
 
 Why now: an enterprise PBX peer that requires both TLS and SRTP is the next trunk to move, and every outside peer
 live on the deployment this edge replaces uses TLS with SRTP. #53 and #54 gate moving any of those trunks. Carrier
@@ -67,7 +66,7 @@ spec:
 
 - **The Secret is the source.** Any `kubernetes.io/tls` Secret in the cluster's namespace will do: one a person
   writes, a `Certificate` of the deployment's own writes, or the operator's `Certificate` writes when an issuer is
-  named ([below](#cert-manager)). The CA is the deployment's choice ([question 1](#open-questions)).
+  named ([below](#cert-manager)). The CA is the deployment's choice ([decision 1](#decided-in-review)).
 - **The operator checks the certificate before any pod sees it.** It parses `tls.crt` and `tls.key` and checks that
   the key matches, that the leaf names `serverName`, that it is in date, and that the chain is complete: every
   certificate after the leaf signs the one before it, and the last one is issued by a root, not by an intermediate
@@ -171,7 +170,7 @@ The certificate's names come from the spec, as an Ingress's come from its `tls.h
 - **The operator's RBAC** gains `certificates.cert-manager.io`: `get`, `list` (for the conflict check), `create`,
   `update`, `patch` and `delete`. It reads no issuers, so whether an issuer exists comes from the `Certificate`'s own
   status.
-- **Built as unstructured objects, not cert-manager's Go types** ([question 10](#open-questions)). The operator sets
+- **Built as unstructured objects, not cert-manager's Go types** ([decision 10](#decided-in-review)). The operator sets
   about ten fields and reads one condition. Importing `github.com/cert-manager/cert-manager/pkg/apis` would add
   cert-manager's module to `go.mod`, and with it the Gateway API types its ACME solver references. It would also tie
   the operator's Kubernetes libraries to cert-manager's release cadence. envtest loads cert-manager's CRDs (pinned)
@@ -241,7 +240,7 @@ spec:
   one is pinned to it. Without it, the Peer trusts the public roots in the image. CA certificates aren't secret, so
   the operator copies `ca.crt` into the fleet's ConfigMap beside the tables. It re-reads the Secret every minute,
   as it does a Peer's `authSecretRef`.
-- **Certificates peers present when they connect to us are not checked** in #53 ([question 2](#open-questions)).
+- **Certificates peers present when they connect to us are not checked** in #53 ([decision 2](#decided-in-review)).
   Those peers are recognised by source address, as now, and by digest once #79 lands.
 
 ### Ciphers
@@ -258,7 +257,7 @@ configurable per peer, and need not be).
   the listener accepts the defaults plus every suite any accepted Peer lists. A client that offers a modern suite
   still gets one. Only a client that offers nothing better gets a legacy suite. Each legacy suite in use is named in
   the `KamailioCluster`'s `TLSLegacyCiphers` condition (`True`, with the Peers that asked for it), so it is visible
-  and is removed when its last Peer goes ([question 3](#open-questions)).
+  and is removed when its last Peer goes ([decision 3](#decided-in-review)).
 
 ## Requests back over the peer's connection
 
@@ -278,7 +277,7 @@ back over it. Its Contact names where it listens, which may be a private address
   each TLS Peer's latest connection per source address in a memory htable (`conn`, expiring with the connection
   lifetime), and a request whose `;alias` connection no longer exists goes over the latest one from that address. If
   there is none yet, it goes to the Peer's destinations, when it has them. A peer that only connects to us and hasn't
-  reconnected since the failover can't be reached until it does ([question 7](#open-questions)).
+  reconnected since the failover can't be reached until it does ([decision 7](#decided-in-review)).
 - **Our own outbound connections** to a Peer's destinations leave from the pool's address (`force_send_socket` on
   `public-tls`, as `route[TO_PEERS]` does for UDP), from an ephemeral port. Peers allow-list addresses, not ports.
 
@@ -291,7 +290,7 @@ back over it. Its Contact names where it listens, which may be a private address
 | Value | Calls from the peer | Calls to the peer |
 | --- | --- | --- |
 | `None` (default) | Offers pass as they are | Our offer has no `a=crypto`: plain RTP |
-| `Optional` | Offers pass as they are: SRTP if the peer offers keys, plain if not | Best-effort SDES: `RTP/AVP` with `a=crypto`. The peer answers with keys or without ([question 5](#open-questions)) |
+| `Optional` | Offers pass as they are: SRTP if the peer offers keys, plain if not | Best-effort SDES: `RTP/AVP` with `a=crypto`. The peer answers with keys or without ([decision 5](#decided-in-review)) |
 | `Required` | An offer without `RTP/SAVP` and an `a=crypto` we support gets `488 SRTP Required` | `RTP/SAVP` with `a=crypto`. A plain answer fails the call |
 
 - **The suites** are `AES_CM_128_HMAC_SHA1_80`, then `AES_CM_128_HMAC_SHA1_32`, in the order FreeSWITCH offers
@@ -307,7 +306,7 @@ back over it. Its Contact names where it listens, which may be a private address
 because Kamailio knows the Peer before FreeSWITCH sees the call. It doesn't work for a call a backend places (#51):
 FreeSWITCH sends its offer to Kamailio before Kamailio has picked the rule and its Peers, and a rule can fail over
 across Peers with different settings. So the SDP is shaped where the Peer is known, in Kamailio, per branch
-([question 4](#open-questions)):
+([decision 4](#decided-in-review)):
 
 - **FreeSWITCH offers best-effort SDES on every leg it places toward Kamailio** (`rtp_secure_media_outbound=optional`
   in the fixed bridge to Kamailio, for backend calls and inbound-to-Peer bridges alike): `RTP/AVP` with `a=crypto`.
@@ -330,8 +329,9 @@ across Peers with different settings. So the SDP is shaped where the Peer is kno
 FreeSWITCH saves a leg's SRTP keys with its channel variables in the tracked row, and `sofia recover` rebuilds the
 leg and re-invites the far end from them. Keeping the key is safe only with a new SSRC. With the same key, SSRC and
 a restarted sequence, packets would reuse keystream, and the peer's replay check would drop them. The build checks
-which of these FreeSWITCH does. The recommendation is that a recovered leg re-keys: the recovery re-INVITE offers a
-new `a=crypto`, which SDES allows mid-call ([question 6](#open-questions)). `node-lost-mid-call` and
+which of these FreeSWITCH does. A recovered leg re-keys if FreeSWITCH can do that: the recovery re-INVITE offers a
+new `a=crypto`, which SDES allows mid-call. Otherwise it keeps its keys, and the bench checks the SSRC is new
+([decision 6](#decided-in-review)). `node-lost-mid-call` and
 `crash-recovers-own-calls` run with an SRTP peer and check audio both ways after recovery.
 
 ## Failover, address pools and the call tracer
@@ -351,7 +351,7 @@ new `a=crypto`, which SDES allows mid-call ([question 6](#open-questions)). `nod
   matches hops by address and port, which is unchanged. Media isn't traced.
 - **SDES keys are in the capture.** The HEP copies, and the SIP between Kamailio and FreeSWITCH, carry `a=crypto`
   lines in clear on the private network. Anyone holding a capture of the SIP and of a call's SRTP could decrypt the
-  call ([question 8](#open-questions)). The call tracer doesn't export SDP bodies. A Homer collector stores them.
+  call ([decision 8](#decided-in-review)). The call tracer doesn't export SDP bodies. A Homer collector stores them.
 
 ## What a peer must allow
 
@@ -478,88 +478,65 @@ Both PRs stack on #104 until it merges, and rebase after #52 (transfers), which 
 The PBX peer needs both PRs. Each stands on its own: TLS without SRTP is useful to a peer that wants TLS and plain
 RTP.
 
-## Open questions
-
-1. **Which CA issues the edge's certificate?** With an issuer annotation, cert-manager automates any CA it has an issuer
-   for: public ACME CAs, commercial CAs through their ACME endpoints or an external issuer, a private CA. So this
-   question is now only which CA, not how the certificate is renewed.
-   - (a) The CA that issues the certificate the current deployment serves. No peer has to trust a new root when
-     trunks move. It is renewed through an issuer annotation if that CA has an ACME endpoint or a cert-manager
-     issuer, and by hand as a Secret if it has neither.
-   - (b) A public ACME CA such as Let's Encrypt: fully automated, but certificates last 90 days or less, and its
-     chain and roots have changed more often. That matters to the root-pinning PBX.
-   - (c) A private CA: every peer has to install its root.
-   *Recommended: (a).* Moving between CAs later is an annotation change, plus a notice to peers that pin roots.
-2. **Do we check certificates peers present when they connect to us (mutual TLS)?**
-   - (a) Not in #53. Peers are recognised by source address and, with #79, by digest. The listener asks for no client
-     certificate.
-   - (b) Ask for one and check it against the Peers' CAs. A Kamailio listener has one CA list, so a peer whose
-     client certificate comes from a CA not in it would fail the handshake, even one that doesn't need checking.
-   *Recommended: (a).* No peer known today needs it. A peer that does gets its own listener, with its own CA list.
-3. **How does a Peer's legacy cipher apply to connections it opens to us?**
-   - (a) The listener accepts the defaults plus every suite an accepted Peer lists, and the condition names them.
-   - (b) A second TLS listener (another port) with the legacy suites, for the Peers that need them.
-   - (c) Always accept `AES256-SHA`, with a warning.
-   *Recommended: (a).* A modern client still negotiates a modern suite, the exposure lasts only while a Peer needs
-   it, and there is no extra port for peers to open.
-4. **How does FreeSWITCH learn whether to offer SRTP on a leg it places?**
-   - (a) It always offers best-effort SDES toward Kamailio, and Kamailio shapes the SDP per Peer branch, both ways.
-   - (b) #54's header: Kamailio answers a plain offer toward a `Required` Peer with `488` and `X-Edge-Media: required`,
-     and FreeSWITCH's bridge retries with SRTP. That costs a round trip per call, and a rule failing over between a
-     `Required` and a `None` Peer needs a retry per branch.
-   - (c) A rule's Peers must share one setting, and the outbound rule tells FreeSWITCH. FreeSWITCH can't read the
-     rule before it bridges, so this still needs (b)'s round trip.
-   *Recommended: (a).* It keeps #51's decision that Kamailio decides and FreeSWITCH stays fixed. The cost is SDP
-   rewriting in Kamailio, which the SRTP PR's first check and the `srtp-*` scenarios cover.
-5. **What does `Optional` offer toward a peer?**
-   - (a) `RTP/AVP` with `a=crypto` (best-effort SDES). The peer answers with keys or without, in one round trip.
-   - (b) `RTP/SAVP`, retried as plain RTP on a `488`.
-   *Recommended: (a).* It is what FreeSWITCH and most SBCs do for "optional", and it needs no retry.
-6. **A recovered SRTP leg: keep its keys, or re-key?**
-   - (a) Re-key: recovery's re-INVITE offers a new `a=crypto`.
-   - (b) Keep the keys, as #54 wrote, if FreeSWITCH gives the recovered stream a new SSRC.
-   *Recommended: (a) if FreeSWITCH can do it on recovery, otherwise (b) with the SSRC checked.* The same key with the
-   same SSRC and a restarted sequence reuses keystream, and the peer's replay check would drop the audio.
-7. **Requests to a peer that only connects to us, after a Kamailio failover.**
-   - (a) The latest connection from the peer's address (the `conn` table), then its destinations. A request sent in
-     the gap before the peer reconnects is lost, and the call then ends at the peer's own media or session timers.
-   - (b) (a), plus a Peer setting that has the edge connect to the peer's Contact when no connection exists.
-   *Recommended: (a).* The trunks that need this connect to us and keep their connection open. (b) helps only a
-   peer that also listens, and that peer can have destinations.
-8. **SDES keys in the SIP capture.**
-   - (a) Keep capturing everything. The HEP copies and the SIP between Kamailio and FreeSWITCH stay on the private
-     network, the docs say the capture is as sensitive as the media, and the call tracer never exports SDP.
-   - (b) Strip `a=crypto` from the copies, which `siptrace`'s network-layer mirroring can't do. Kamailio would have to
-     trace from the script, which would miss what it sends and drops.
-   *Recommended: (a).* The keys protect the public leg. Anyone who can read the private network can already hear the
-   backend leg, which is plain RTP.
-
-Question 9 is decided ([below](#decided-in-review)).
-
-10. **cert-manager's Go types, or unstructured?**
-    - (a) Unstructured: about ten fields set and one condition read. No new module, and the operator's Kubernetes
-      libraries stay on their own cadence. The cost is no compile-time check, which envtest with the pinned CRDs makes
-      up for.
-    - (b) `github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1`: typed and checked at compile time. It brings
-      cert-manager's module into `go.mod`, the Gateway API types its ACME solver uses, and minimum versions of
-      `k8s.io/*` and controller-runtime that follow cert-manager's releases.
-    *Recommended: (a).*
-
-Question 11 is decided too ([below](#decided-in-review)).
-
 ## Decided in review
 
-Aaron answered two questions on 2026-12-07. The reasons stay here.
+Aaron approved the recommended answers to questions 1–8 and 10 on 2026-12-07, and answered 9 and 11 the same day.
+The reasons stay here.
 
+1. **The edge's certificate comes from the CA that issues the one the current deployment serves.** No peer has to
+   trust a new root when trunks move. It is renewed through an issuer annotation if that CA has an ACME endpoint or a
+   cert-manager issuer, and by hand as a Secret if it has neither. Moving between CAs later is an annotation change,
+   plus a notice to peers that pin roots.
+   *Rejected:* a public ACME CA such as Let's Encrypt (certificates of 90 days or less, and its chain and roots have
+   changed more often, which matters to the root-pinning PBX); a private CA (every peer has to install its root).
+2. **No mutual TLS in #53.** Peers that connect to us are recognised by source address and, with #79, by digest. The
+   listener asks for no client certificate. No peer known today needs one. A peer that does gets its own listener,
+   with its own CA list.
+   *Rejected:* asking for a client certificate and checking it against the Peers' CAs. A Kamailio listener has one CA
+   list, so a peer whose client certificate comes from a CA not in it would fail the handshake, even one that
+   doesn't need checking.
+3. **The listener accepts the default suites plus every suite an accepted Peer lists,** and the `TLSLegacyCiphers`
+   condition names them. A modern client still negotiates a modern suite, the exposure lasts only while a Peer
+   needs it, and peers have no extra port to open.
+   *Rejected:* a second TLS listener on another port for the legacy suites; always accepting `AES256-SHA`.
+4. **FreeSWITCH always offers best-effort SDES toward Kamailio, and Kamailio shapes the SDP per Peer branch,** both
+   ways. This keeps #51's decision that Kamailio decides and FreeSWITCH stays fixed. The cost is SDP rewriting in
+   Kamailio, which the SRTP PR's first check and the `srtp-*` scenarios cover.
+   *Rejected:* #54's header, with Kamailio answering `488` and FreeSWITCH retrying with SRTP (a round trip per call,
+   and a retry per branch when a rule fails over between a `Required` and a `None` Peer); a rule's Peers sharing one
+   setting that the rule tells FreeSWITCH (FreeSWITCH can't read the rule before it bridges, so this still needs the
+   round trip).
+5. **`Optional` offers `RTP/AVP` with `a=crypto`** (best-effort SDES). The peer answers with keys or without, in one
+   round trip. It is what FreeSWITCH and most SBCs do for "optional", and it needs no retry.
+   *Rejected:* `RTP/SAVP`, retried as plain RTP on a `488`.
+6. **A recovered SRTP leg re-keys if FreeSWITCH can do that on recovery:** recovery's re-INVITE offers a new
+   `a=crypto`. If it can't, the leg keeps its keys, and the SRTP PR checks that the recovered stream has a new SSRC.
+   The same key with the same SSRC and a restarted sequence reuses keystream, and the peer's replay check would drop
+   the audio.
+7. **Requests to a peer that only connects to us go over its latest connection after a Kamailio failover** (the `conn`
+   table), then to its destinations. A request sent in the gap before the peer reconnects is lost, and the call then
+   ends at the peer's own media or session timers. The trunks that need this connect to us and keep their connection
+   open.
+   *Rejected:* a Peer setting that has the edge connect to the peer's Contact when no connection exists. That helps
+   only a peer that also listens, and such a peer can have destinations.
+8. **The SIP capture keeps SDES keys.** The HEP copies and the SIP between Kamailio and FreeSWITCH stay on the private
+   network, the docs say the capture is as sensitive as the media, and the call tracer never exports SDP. The keys
+   protect the public leg. Anyone who can read the private network can already hear the backend leg, which is plain
+   RTP.
+   *Rejected:* stripping `a=crypto` from the copies. `siptrace`'s network-layer mirroring can't do that, and tracing
+   from the script would miss what Kamailio sends and drops.
 9. **The issuer is named with cert-manager's standard shim annotations** on the `KamailioCluster`: the same
    convention as Ingress and Envoy Gateway, which the people running the edge already use. The design had
    recommended a typed `issuerRef`, for CEL validation and to avoid suggesting the shims' whole set works. Those
    concerns are answered in [cert-manager](#cert-manager): the honoured annotations are listed, each value is
    checked, and any other `cert-manager.io/*` key is named in a condition and an event, never silently ignored.
    *Rejected:* a typed `spec.tls.issuerRef`; both.
-
-And question 11:
-
+10. **The `Certificate` is built as an unstructured object,** not with cert-manager's Go types. The operator sets about
+    ten fields and reads one condition. No new module comes in, and the operator's Kubernetes libraries stay on their
+    own cadence. envtest with the pinned CRDs makes up for the missing compile-time check.
+    *Rejected:* `github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1`, which brings cert-manager's module into
+    `go.mod`, the Gateway API types its ACME solver uses, and minimum versions of `k8s.io/*` and controller-runtime that
+    follow cert-manager's releases.
 11. **cert-manager is part of the cluster baseline, "our K8s distro".** Neither the operator nor a scenario installs
     it. `hack/kind.sh` installs it with the rest of the cluster, so every kind run has it, pinned to the release the
     sandbox cluster's baseline runs (v1.21.3). The edge's annotation names the bench CA issuer, and
