@@ -711,7 +711,7 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	}
 	data := map[string]string{versionTableKey: versionTable()}
 	tlsTable, tlsClose := r.tlsTable(ctx, kc, tlsOn, served, peerSets, behaviour.cas, data, status)
-	tables = append(tables, tlsTable...)
+	tables = slices.Concat(tables, tlsTable)
 	secretData := map[string]string{}
 	if served != nil {
 		// The edge's certificate, checked (syncTLS), beside the credentials: never in the ConfigMap.
