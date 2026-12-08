@@ -974,7 +974,23 @@ func (r *Runner) mockForget(key string) {
 }
 
 func (r *Runner) mockRoutes(ctx context.Context, key string, routes map[string]scenario.Route) error {
-	b, err := yaml.Marshal(routes)
+	// A route that carries out REFERs (Require.ReferTo) sends them to the runner's transfer target.
+	var via string
+	if _, tport, err := net.SplitHostPort(r.cfg.TargetListen); err == nil {
+		if host, err := localHostToward(r.cfg.Edge); err == nil {
+			via = net.JoinHostPort(host, tport)
+		}
+	}
+	out := make(map[string]scenario.Route, len(routes))
+	for k, rt := range routes {
+		if rt.Require != nil && rt.Require.ReferTo != "" && rt.Require.ReferVia == "" && via != "" {
+			req := *rt.Require
+			req.ReferVia = via
+			rt.Require = &req
+		}
+		out[k] = rt
+	}
+	b, err := yaml.Marshal(out)
 	if err != nil {
 		return err
 	}

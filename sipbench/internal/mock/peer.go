@@ -37,6 +37,10 @@ type Require struct {
 	// ReferTo is the prefix a REFER's Refer-To user must start with ("+1" for Zoom); 403 otherwise. A REFER
 	// that passes is carried out: the mock calls the Refer-To and reports it in NOTIFYs.
 	ReferTo string `yaml:"referTo,omitempty" json:"referTo,omitempty"`
+	// ReferVia, host:port, is where a REFER the mock carries out is sent, whatever the Refer-To's host: a peer
+	// routes the number itself, and the edge writes the peer's own host there (hosts.requestURI). The runner sets
+	// it to its transfer target.
+	ReferVia string `yaml:"referVia,omitempty" json:"referVia,omitempty"`
 }
 
 var e164 = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)

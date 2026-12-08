@@ -10,8 +10,10 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -291,6 +293,14 @@ func (s *Server) ReferMiddleware(next sipgo.RequestHandler) sipgo.RequestHandler
 						s.log.Info("REFER refused", "call", id, "referTo", to.String(), "code", code)
 						_ = tx.Respond(sip.NewResponseFromRequest(req, code, reason, nil))
 						return
+					}
+					if r != nil && r.ReferVia != "" {
+						if host, port, err := net.SplitHostPort(r.ReferVia); err == nil {
+							if p, err := strconv.Atoi(port); err == nil {
+								to.Host, to.Port = host, p
+								req.ReplaceHeader(sip.NewHeader("Refer-To", "<"+to.String()+">"))
+							}
+						}
 					}
 				}
 			}
