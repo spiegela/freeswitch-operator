@@ -95,9 +95,9 @@ spec:
     setID: 1
     configMapName: edge-dispatcher
     transport: udp
-    # Calls out through the edge at once, fleet-wide (docs/outbound.md); sipbench's outbound-fleet-limit places a
-    # third.
-    maxOutboundCalls: 2
+    # Calls out through the edge at once, fleet-wide (docs/outbound.md), transfer legs included; sipbench's
+    # outbound-fleet-limit places a fifth, and moved-call-in-dialog transfers four calls at once.
+    maxOutboundCalls: 4
   # A transfer leg keeps the caller's conversation ID (sipbench's blind-transfer), and the bench's own call ID, which
   # files the leg under its run at the runner's target; other X- headers stay home.
   transfers:
