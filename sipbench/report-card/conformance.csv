@@ -19,14 +19,43 @@ source_order,source,id,area,component,status,milestone,title
 1,sipbench scenarios,sb-rolling-update-live-call,resilience,operator,covered,,Rolling update with a live call
 1,sipbench scenarios,sb-bad-config-stops-roll,resilience,operator,covered,,A config without a SIP profile on the SIP port stops the roll at one node
 1,sipbench scenarios,sb-pool-media-address,media,operator,covered,,The edge advertises its pod's external address for media
+1,sipbench scenarios,sb-published-addresses,media,operator,covered,,The edge signals and sends media only from the addresses it publishes for peers to allow-list
 1,sipbench scenarios,sb-node-lost-mid-call,resilience,operator,covered,,A node that goes dark mid-call doesn't take new calls down with it
+1,sipbench scenarios,sb-proxy-node-lost-mid-call,resilience,operator,covered,,"Losing the active Kamailio's node keeps the calls that were up, and the standby takes new ones"
 1,sipbench scenarios,sb-node-blip-mid-call,resilience,operator,covered,,A node dark long enough to be failed over comes back without hanging up the call it lost
 1,sipbench scenarios,sb-crash-recovers-own-calls,resilience,freeswitch,covered,,"A node's FreeSWITCH crashes mid-call and recovers its own calls, and no other node's"
 1,sipbench scenarios,sb-moved-call-in-dialog,resilience,freeswitch,covered,,"A call's FreeSWITCH moves to a spare node mid-call, and the call's SIP follows it both ways"
 1,sipbench scenarios,sb-failover-by-hand-keeps-call,resilience,operator,covered,,A healthy member failed over by hand keeps its calls
 1,sipbench scenarios,sb-barge-in-vad-mode,media,freeswitch,covered,,Barge-in detection is switchable per call between the edge and the agent
 1,sipbench scenarios,sb-barge-in-livekit,media,freeswitch,covered,,The edge's barge-in detections reach a LiveKit agent's room
+1,sipbench scenarios,sb-raw-message-api-proto,security,freeswitch,covered,,A MESSAGE to the api chat protocol runs no command (CVE-2026-116779)
+1,sipbench scenarios,sb-raw-node-only-from-kamailio,security,freeswitch,covered,,A node takes calls only from Kamailio
+1,sipbench scenarios,sb-raw-methods-not-allowed,security,proxy,covered,,"Kamailio refuses methods a call doesn't use, MESSAGE included (CVE-2026-116779)"
 1,sipbench scenarios,sb-silent-node-stays-in-rotation,resilience,proxy,planned,M2b,A request every node discards doesn't take the nodes out of rotation
+1,sipbench scenarios,sb-peer-mock-strict,call-setup,bench,covered,,The strict peer mock takes only E.164 numbers at its termination host
+1,sipbench scenarios,sb-peer-mock-challenge,security,bench,covered,,The challenging peer mock asks for digest credentials on every request
+1,sipbench scenarios,sb-call-trace-challenged,security,call-tracer,covered,,A challenged call traces as one answered call
+1,sipbench scenarios,sb-call-trace-ack-missing,timers,call-tracer,covered,,An answer no ACK follows traces as failed
+1,sipbench scenarios,sb-cdr-records,call-release,call-tracer,covered,,Each way a call ends gives one call detail record with its outcome
+1,sipbench scenarios,sb-cdr-refused-by-kamailio,call-setup,call-tracer,covered,,A call Kamailio refuses gives a refused call detail record
+1,sipbench scenarios,sb-cdr-failover,resilience,call-tracer,covered,,"A call failed over to a second node has one record, with the failover"
+1,sipbench scenarios,sb-registrar-mocks,registration,bench,covered,,"The registrar mocks keep every contact, only the latest, or only the first"
+1,sipbench scenarios,sb-peer-by-source,security,proxy,covered,,"A peer is recognised by its source, and FreeSWITCH told which peer it is"
+1,sipbench scenarios,sb-peer-unknown-source,security,proxy,covered,,"A source no peer claims is dropped unanswered, and taken again once the Peer that excluded it goes"
+1,sipbench scenarios,sb-teamup-registrar-mock,security,bench,covered,,The TeamUp-shaped registrar mock challenges every INVITE and refuses a From host that is an IP
+1,sipbench scenarios,sb-zoom-peer-mock,transfer,bench,covered,,"The Zoom-shaped peer mock wants its host in the Request-URI and To, and +1 in a Refer-To"
+1,sipbench scenarios,sb-peer-shared-source,security,proxy,covered,,Peers sharing a source are told apart by a header or the called number
+1,sipbench scenarios,sb-peer-by-name,security,proxy,covered,,"A peer named by DNS name is recognised, and still is after its address changes"
+1,sipbench scenarios,sb-route-number-prefix,call-setup,proxy,covered,,"A SIPRoute picks a call's rule by number prefix, the longest first, and says which in X-Edge-Route"
+1,sipbench scenarios,sb-route-exact-user,call-setup,proxy,covered,,"An exact called user, a number or a name, beats any prefix"
+1,sipbench scenarios,sb-route-from-peer,call-setup,proxy,covered,,"A route match narrowed to a Peer beats one for anyone at equal prefix length, and not a longer prefix"
+1,sipbench scenarios,sb-route-rewrite,call-setup,proxy,covered,,A route's RewriteNumber filter rewrites the called number before FreeSWITCH sees it
+1,sipbench scenarios,sb-route-reject,security,proxy,covered,,A route's Reject filter bars a prefix at Kamailio
+1,sipbench scenarios,sb-route-conflict,call-setup,proxy,covered,,"Two routes claiming one match, the older keeps it and the newer says Conflicted"
+1,sipbench scenarios,sb-route-unresolved-backend,call-setup,proxy,covered,,"A route's backend that doesn't resolve is skipped, never replaced by spec.dispatch"
+1,sipbench scenarios,sb-peer-destinations,resilience,proxy,covered,,"A call to a Peer goes to its first destination up, in order, and a destination that goes dark is taken out"
+1,sipbench scenarios,sb-peer-teamup-shape,identity,proxy,covered,,"A TeamUp-shaped Peer's numbers, From host and digest challenge, handled at the edge"
+1,sipbench scenarios,sb-peer-zoom-shape,call-setup,proxy,covered,,"A Zoom-shaped Peer gets its host in the Request-URI and To, and a REFER passed on with +1"
 2,i3 Forum interop plan R2,i3f-1-directions,call-setup,edge,planned,M5,Every case is run in both directions
 2,i3 Forum interop plan R2,i3f-1-traces,headers,edge,planned,M5,SIP traces of each test call conform to the interconnection profile
 2,i3 Forum interop plan R2,i3f-2-cli,identity,edge,planned,M5,Caller ID is verifiable at the called end
@@ -71,7 +100,7 @@ source_order,source,id,area,component,status,milestone,title
 2,i3 Forum interop plan R2,i3f-7.2-note-code-bc,call-setup,edge,not-applicable,,Calls with code 11 and code 12 digits
 2,i3 Forum interop plan R2,i3f-7.2-note-cause-remote,error-handling,edge,partial,,Release causes from the far side carried correctly
 2,i3 Forum interop plan R2,i3f-7.2-note-cause-local,error-handling,edge,partial,,Release causes the edge generates itself
-2,i3 Forum interop plan R2,i3f-7.2-note-cpn,identity,edge,planned,M5,Calling number format and nature of address kept
+2,i3 Forum interop plan R2,i3f-7.2-note-cpn,identity,edge,covered,,Calling number format and nature of address kept
 2,i3 Forum interop plan R2,i3f-7.3.1,media,edge,planned,M3,Idle channel noise
 2,i3 Forum interop plan R2,i3f-7.3.2,media,edge,planned,M3,Echo
 2,i3 Forum interop plan R2,i3f-7.3.3,media,edge,planned,M3,Average speech level
@@ -80,8 +109,8 @@ source_order,source,id,area,component,status,milestone,title
 2,i3 Forum interop plan R2,i3f-7.3.6,call-setup,edge,planned,M3,Post-gateway ringing delay
 2,i3 Forum interop plan R2,i3f-7.4.1,fax,edge,planned,M5,Fax image quality
 2,i3 Forum interop plan R2,i3f-7.4.2,fax,edge,planned,M5,G3 fax throughput
-2,i3 Forum interop plan R2,i3f-7.5,headers,edge,planned,M5,Redirection signalling passed on
-2,i3 Forum interop plan R2,i3f-7.5.1,identity,edge,planned,M5,Calling number format and nature of address kept
+2,i3 Forum interop plan R2,i3f-7.5,headers,edge,partial,,Redirection signalling passed on
+2,i3 Forum interop plan R2,i3f-7.5.1,identity,edge,covered,,Calling number format and nature of address kept
 2,i3 Forum interop plan R2,i3f-7.5.2,identity,edge,not-applicable,,Roaming mobile in country A answers a call from carrier B
 2,i3 Forum interop plan R2,i3f-7.5.3,identity,edge,not-applicable,,Roaming mobile in country B answers a call from carrier A
 2,i3 Forum interop plan R2,i3f-7.5.4,call-setup,edge,not-applicable,,"Roaming mobile in country A busy or unanswered, call goes to voicemail"
@@ -127,7 +156,7 @@ source_order,source,id,area,component,status,milestone,title
 3,ETSI TS 102 027-2,etsi-SIP_CC_OE_CE_V_024,error-handling,freeswitch,planned,M2b,ACK to the backend's 3xx-6xx
 3,ETSI TS 102 027-2,etsi-SIP_CC_OE_CE_V_029,call-setup,freeswitch,planned,M5,"Following redirects (301, 305) from the far side"
 3,ETSI TS 102 027-2,etsi-SIP_CC_OE_CE_V_044,call-setup,freeswitch,planned,M2b,Offer/answer and body headers on the backend leg
-3,ETSI TS 102 027-2,etsi-SIP_CC_OE_CE_V_050,security,freeswitch,planned,M5,FreeSWITCH answers a peer's digest challenge
+3,ETSI TS 102 027-2,etsi-SIP_CC_OE_CE_V_050,security,proxy,covered,,The edge answers a peer's digest challenge
 3,ETSI TS 102 027-2,etsi-SIP_CC_OE_CE_TI_001,timers,freeswitch,planned,M2b,"INVITE retransmission toward the backend, and Timer B"
 3,ETSI TS 102 027-2,etsi-SIP_CC_OE_CR_V_001,call-release,freeswitch,partial,,FreeSWITCH releases the backend leg with BYE
 3,ETSI TS 102 027-2,etsi-SIP_CC_OE_CR_V_010,call-release,freeswitch,planned,M2b,FreeSWITCH cancels the ringing backend leg
