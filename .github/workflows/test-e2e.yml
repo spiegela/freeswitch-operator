@@ -51,7 +51,9 @@ jobs:
       contents: read
     name: Edge on kind, sipbench through Kamailio
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The bench alone takes about 37 minutes with #51's outbound scenarios, and a change to FreeSWITCH's base adds
+    # its build: 45 left no margin.
+    timeout-minutes: 60
     steps:
       - name: Clone the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
