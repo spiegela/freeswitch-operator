@@ -1622,6 +1622,10 @@ route[TLS_PROBE] {
 		if ($shtitkey(it) =~ "^tlsp::") {
 			$var(uri) = $(shtitkey(it){s.substr,6,0});
 			$var(peer) = $shtitval(it);
+			# $shtinc leaves a missing item missing: a destination that never answered well needs its count made.
+			if ($sht(tlsprobe=>fail::$var(uri)) == $null) {
+				$sht(tlsprobe=>fail::$var(uri)) = 0;
+			}
 			if ($shtinc(tlsprobe=>fail::$var(uri)) > 2) {
 				route(TLS_DOWN);
 			}

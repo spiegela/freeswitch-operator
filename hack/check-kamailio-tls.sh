@@ -305,7 +305,9 @@ route[TLS_PROBE] {
 		if ($shtitkey(it) =~ "^tlsdst::") {
 			$var(hp) = $(shtitkey(it){s.substr,8,0});
 			$var(peer) = $sht(peer=>tlspeer::$var(hp));
-			# Counted failed when sent; two in a row with no good answer make the destination inactive.
+			# Counted failed when sent; two in a row with no good answer make the destination inactive. $shtinc leaves
+			# a missing item missing, so the count is made first.
+			if ($sht(tlsprobe=>fail::$var(hp)) == $null) $sht(tlsprobe=>fail::$var(hp)) = 0;
 			if ($shtinc(tlsprobe=>fail::$var(hp)) > 2) {
 				xlog("L_ERR", "probe: $var(hp) down\n");
 				jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["i",$sht(peer=>tlsdst::$var(hp)),"sip:$var(hp);transport=tls"],"id":1}');
@@ -589,8 +591,9 @@ pbx a good
 wait_state "$a" AX || fail "pbx-a didn't come back active: $(state "$a")"
 echo "failover: pbx-a back: $(state "$a")"
 # A destination whose certificate fails the name check: its handshakes fail with no reply or timeout, and the probes
-# still take it out.
+# still take it out, even with no count yet (as for a destination that has never answered).
 pbx a name
+kamcmd htable.delete tlsprobe "fail::172.29.0.20:5061" >/dev/null
 wait_state "$a" IX || fail "pbx-a with a wrong-name certificate didn't go inactive: $(state "$a")"
 echo "failover: pbx-a with a wrong-name certificate: $(state "$a")"
 pbx a good
