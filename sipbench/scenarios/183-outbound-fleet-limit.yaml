@@ -1,8 +1,8 @@
 name: outbound-fleet-limit
 area: outbound
 description: >
-  The fleet's spec.dispatcher.maxOutboundCalls (2 on kind) caps its calls out through the edge at once: with two
-  answered and up, a third gets 503 Outbound Limit at the edge; once they end, a call goes out again. The refusal is
+  The fleet's spec.dispatcher.maxOutboundCalls (4 on kind) caps its calls out through the edge at once: with four
+  answered and up, a fifth gets 503 Outbound Limit at the edge; once they end, a call goes out again. The refusal is
   counted (fleet_limit).
 requires: [proxy, fleet, mock]
 peers:
@@ -32,6 +32,20 @@ calls:
     from: "+15550100"
     startMs: 500
     steps: [{wait: {ms: 4500}}, {hangup: {}}]
+    expect: {status: 200}
+  - id: third
+    at: backend
+    to: "+15551230005"
+    from: "+15550100"
+    startMs: 1000
+    steps: [{wait: {ms: 4000}}, {hangup: {}}]
+    expect: {status: 200}
+  - id: fourth
+    at: backend
+    to: "+15551230006"
+    from: "+15550100"
+    startMs: 1500
+    steps: [{wait: {ms: 3500}}, {hangup: {}}]
     expect: {status: 200}
   - id: over-the-limit
     at: backend
