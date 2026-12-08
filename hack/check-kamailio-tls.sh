@@ -30,10 +30,10 @@
 #   conn         a request to pbx-a's latest connection (address and conid kept in an htable) goes over it;
 #                once that connection is gone (tcp_conid_alive), it goes to pbx-a's listener instead
 #   probe        the dispatcher doesn't ping the TLS destinations (flags 1: inactive, not probing); an rtimer route
-#                sends each an OPTIONS (uac_req_send) with the Peer's profile in the xavp, and the answer, or its
-#                timeout, sets the destination's state with dispatcher.set_state: both go active
-#   failover     pbx-a stopped: its probes fail and it goes inactive, and a call to the set reaches pbx-b; pbx-a
-#                back: active again
+#                sends each an OPTIONS (uac_req_send) with the Peer's profile in the xavp, counted failed when sent;
+#                a good answer resets the count and sets the destination active (dispatcher.set_state): both go active
+#   failover     pbx-a stopped: two probes with no answer and it goes inactive, and a call to the set reaches pbx-b;
+#                pbx-a back: active again; pbx-a with a wrong-name certificate (no reply, no timeout): inactive
 #   capture      siptrace's HEP copy of a request that came over TLS is in clear
 #   hack/check-kamailio-tls.sh <kamailio image>     (KEEP=1 keeps the containers and files)
 set -euo pipefail
@@ -267,15 +267,14 @@ route[PEER_TLS] {
 	$xavp(tls[0]=>server_name) = $sht(peer=>tlsname::$var(peer));
 }
 
-# A probe's answer, or its timeout (evtype 2): the destination's state follows it.
+# A probe's answer, as the operator's config takes it: a good one makes the destination active and resets its count;
+# any other leaves the count to route[TLS_PROBE], which also sees a failed handshake (no reply, no timeout).
 event_route[uac:reply] {
 	$var(hp) = $uac_req(evparam);
-	$var(state) = "i";
-	if ($uac_req(evtype) == 1 && $uac_req(evcode) =~ "^2") {
-		$var(state) = "a";
-	}
-	xlog("L_ERR", "probe: $var(hp) answered $uac_req(evcode) (type $uac_req(evtype)): $var(state)\n");
-	jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["$var(state)",$sht(peer=>tlsdst::$var(hp)),"sip:$var(hp);transport=tls"],"id":1}');
+	xlog("L_ERR", "probe: $var(hp) answered $uac_req(evcode) (type $uac_req(evtype))\n");
+	if ($uac_req(evtype) != 1 || !($uac_req(evcode) =~ "^2")) return;
+	$sht(tlsprobe=>fail::$var(hp)) = 0;
+	jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["a",$sht(peer=>tlsdst::$var(hp)),"sip:$var(hp);transport=tls"],"id":1}');
 }
 
 failure_route[NEXT] {
@@ -306,6 +305,11 @@ route[TLS_PROBE] {
 		if ($shtitkey(it) =~ "^tlsdst::") {
 			$var(hp) = $(shtitkey(it){s.substr,8,0});
 			$var(peer) = $sht(peer=>tlspeer::$var(hp));
+			# Counted failed when sent; two in a row with no good answer make the destination inactive.
+			if ($shtinc(tlsprobe=>fail::$var(hp)) > 2) {
+				xlog("L_ERR", "probe: $var(hp) down\n");
+				jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["i",$sht(peer=>tlsdst::$var(hp)),"sip:$var(hp);transport=tls"],"id":1}');
+			}
 			$xavp(tls=>server_id) = $var(peer);
 			$xavp(tls[0]=>server_name) = $sht(peer=>tlsname::$var(peer));
 			$uac_req(all) = $null;
@@ -584,6 +588,13 @@ echo "failover: pbx-a stopped ($(state "$a")): ${r:-<none>}"
 pbx a good
 wait_state "$a" AX || fail "pbx-a didn't come back active: $(state "$a")"
 echo "failover: pbx-a back: $(state "$a")"
+# A destination whose certificate fails the name check: its handshakes fail with no reply or timeout, and the probes
+# still take it out.
+pbx a name
+wait_state "$a" IX || fail "pbx-a with a wrong-name certificate didn't go inactive: $(state "$a")"
+echo "failover: pbx-a with a wrong-name certificate: $(state "$a")"
+pbx a good
+wait_state "$a" AX || fail "pbx-a didn't come back active after its certificate was fixed: $(state "$a")"
 
 # capture
 docker rm -f fso-tls-hep >/dev/null
