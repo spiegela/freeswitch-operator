@@ -9,7 +9,8 @@ description: >
 requires: [mock]
 peers:
   - name: transfer-target
-    sources: [192.0.2.30/32]
+    # The runner's own address: a Peer's sources close the edge to every other source, the runner's call included.
+    sources: [runner]
     destinations:
       - endpoint: target
         healthCheck: false
