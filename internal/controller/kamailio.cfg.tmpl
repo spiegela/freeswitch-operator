@@ -1601,7 +1601,10 @@ route[TLS_BACK] {
 }
 
 # Every 10 s: each TLS destination (tlsp::<uri> in the peer htable) gets an OPTIONS with its Peer's profile, which
-# the dispatcher's own probes can't carry, and event_route[uac:reply] sets its state from the answer. First, the
+# the dispatcher's own probes can't carry. Each probe counts as failed when it is sent (fail::<uri>), and a good
+# answer (event_route[uac:reply]) resets the count: a failed handshake ends the transaction with no reply and no
+# timeout, so only a count kept here sees it. Two probes in a row with no good answer, as ds_probing_threshold, make
+# the destination inactive (route[TLS_DOWN]), at the third's send. First, the
 # connections the operator asked to close (a Peer's profile changed): tls.kill can't close one a TCP reader holds.
 # shortcut: one connection per address and run; a second to the same address stays until it closes on its own.
 route[TLS_PROBE] {
@@ -1619,6 +1622,9 @@ route[TLS_PROBE] {
 		if ($shtitkey(it) =~ "^tlsp::") {
 			$var(uri) = $(shtitkey(it){s.substr,6,0});
 			$var(peer) = $shtitval(it);
+			if ($shtinc(tlsprobe=>fail::$var(uri)) > 2) {
+				route(TLS_DOWN);
+			}
 			$xavp(tls=>server_id) = $var(peer);
 			if ($sht(peer=>p::$var(peer)::tlsname) != $null) {
 				$xavp(tls[0]=>server_name) = $sht(peer=>p::$var(peer)::tlsname);
@@ -1639,33 +1645,31 @@ route[TLS_PROBE] {
 	sht_iterator_end("it");
 }
 
-# A TLS probe's answer, or its timeout (evtype 2). An answer the dispatcher's probes count as up (ds_ping_reply_codes)
-# makes the destination active; two failures in a row, as ds_probing_threshold, inactive. The gauge follows.
+# A TLS probe's answer. One the dispatcher's probes count as up (ds_ping_reply_codes) makes the destination active
+# and resets its count; any other (a timeout is a 408) leaves the count to route[TLS_PROBE].
 event_route[uac:reply] {
 	$var(uri) = $uac_req(evparam);
 	$var(peer) = $sht(peer=>tlsp::$var(uri));
-	if ($var(peer) == $null) {
+	if ($var(peer) == $null || $uac_req(evtype) != 1 || !($uac_req(evcode) =~ "^(2[0-9][0-9]|403|404|405)$")) {
 		return;
 	}
-	$var(set) = $sht(peer=>set::$var(peer));
-	if ($uac_req(evtype) == 1 && $uac_req(evcode) =~ "^(2[0-9][0-9]|403|404|405)$") {
-		if ($sht(tlsprobe=>fail::$var(uri)) >= 2) {
-			xlog("L_NOTICE", "Peer $var(peer) destination $var(uri) is up\n");
-		}
-		$sht(tlsprobe=>fail::$var(uri)) = 0;
-		prom_gauge_set("peer_destination_up", "1", "$var(peer)", "$var(uri)");
-		jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["a",$var(set),"$var(uri)"],"id":1}');
-		return;
+	$sht(tlsprobe=>fail::$var(uri)) = 0;
+	if ($sht(tlsprobe=>down::$var(uri)) != $null) {
+		$sht(tlsprobe=>down::$var(uri)) = $null;
+		xlog("L_NOTICE", "Peer $var(peer) destination $var(uri) is up\n");
 	}
-	$var(n) = $shtinc(tlsprobe=>fail::$var(uri));
-	if ($var(n) < 2) {
-		return;
-	}
-	if ($var(n) == 2) {
-		xlog("L_WARN", "Peer $var(peer) destination $var(uri) is down: $uac_req(evcode)\n");
+	prom_gauge_set("peer_destination_up", "1", "$var(peer)", "$var(uri)");
+	jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["a",$sht(peer=>set::$var(peer)),"$var(uri)"],"id":1}');
+}
+
+# Destination $var(uri) of Peer $var(peer) failed two probes in a row: inactive, and the gauge says so.
+route[TLS_DOWN] {
+	if ($sht(tlsprobe=>down::$var(uri)) == $null) {
+		$sht(tlsprobe=>down::$var(uri)) = 1;
+		xlog("L_WARN", "Peer $var(peer) destination $var(uri) is down: two probes with no good answer\n");
 	}
 	prom_gauge_set("peer_destination_up", "0", "$var(peer)", "$var(uri)");
-	jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["i",$var(set),"$var(uri)"],"id":1}');
+	jsonrpc_exec('{"jsonrpc":"2.0","method":"dispatcher.set_state","params":["i",$sht(peer=>set::$var(peer)),"$var(uri)"],"id":1}');
 }
 {{- end}}
 
