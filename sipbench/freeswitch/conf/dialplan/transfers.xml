@@ -118,9 +118,11 @@
       </condition>
     </extension>
 
-    <!-- Passed to the peer: the REFER goes on (deflect, returning at once), then the wait above. -->
+    <!-- Passed to the peer: the REFER goes on (deflect, returning at once), then the wait above. On a leg to a peer
+         the peer's answer says (sip_rh_); the INVITE's header (sip_h_) only on a leg from one, as a leg to a peer
+         also carries the X-Edge-Refer of the call's first leg, copied on the bridge. -->
     <extension name="pass">
-      <condition field="${sip_h_X-Edge-Refer}${sip_rh_X-Edge-Refer}" expression="^pass$"/>
+      <condition field="${sip_rh_X-Edge-Refer}|${sip_h_X-Edge-Refer}" expression="^(pass\|.*|\|pass)$"/>
       <condition field="${sip_refer_to}" expression="^&lt;?(sips?:[^&gt;]+)&gt;?">
         <action application="set" data="sip_refer_continue_after_reply=true"/>
         <action application="sched_transfer" data="+$${transfer_notify_seconds} transfer-notify-timeout XML transfers"/>
