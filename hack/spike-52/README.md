@@ -41,6 +41,14 @@ User-to-User headers, and reads the failure `NOTIFY`'s phrase from `sip_invite_f
 expect both. On an image built with the patch all 16 pass (`results/patched.txt`). On the stock image four fail:
 the headers, and the phrase in three `NOTIFY`s (`results/stock.txt`).
 
+## The edge's own transfers context
+
+Section 1 also runs against sipbench's `dialplan/transfers.xml` (copied in as `edge-transfers.xml`; `EDGE_TRANSFERS`
+names another file), with targets ringing 4 s. Every fallback case then has the backend hang up, as an agent does
+after its closing line, and checks that the caller gets a BYE rather than staying on a parked, silent leg. On the
+stock image (2026-12-09) the edge's context passes all eight; the four failures are the spike context's, above.
+`results/patched.txt` predates these checks.
+
 ```sh
 docker build -t freeswitch-base:dev images/freeswitch-base
 docker build --build-arg BASE=freeswitch-base:dev -t freeswitch:dev images/freeswitch
