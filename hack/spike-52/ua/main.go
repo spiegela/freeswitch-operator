@@ -115,7 +115,10 @@ func main() {
 	backend = newUA("backend", me, 5070, logf)
 	target = newUA("target", me, 5090, logf)
 
-	edge()
+	// The edge's own transfers context (sipbench's, as edge-transfers.xml) as well as the spike's.
+	for _, ctx := range strings.Fields(envOr("SPIKE_EDGE_CONTEXTS", "spike-edge transfers")) {
+		edge(ctx)
+	}
 	deflect()
 	waitLoop()
 	attended()
@@ -126,11 +129,78 @@ func main() {
 	}
 }
 
-// 1. Bridged at the edge, with and without confirm_blind_transfer; the REFER's headers on the target's INVITE.
-func edge() {
-	fmt.Println("\n== 1. confirm_blind_transfer: the backend's NOTIFY waits for the outcome; fallback re-bridges")
+func envOr(k, d string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return d
+}
 
-	// Control: FreeSWITCH as it is today.
+// 1. Bridged at the edge, with and without confirm_blind_transfer; the REFER's headers on the target's INVITE.
+// ctx is the context the caller is transferred into: the spike's, or the edge's own (which sets its own phrase).
+func edge(ctx string) {
+	fmt.Println("\n== 1. confirm_blind_transfer: the backend's NOTIFY waits for the outcome; fallback re-bridges (" + ctx + ")")
+	spike := ctx == "spike-edge"
+	if spike {
+		edgeControl()
+	}
+
+	// Answered, with confirm.
+	target.onInvite = func(*msg) (int, time.Duration) { return 200, 2 * time.Second }
+	cd, bd := setup(fs1, ctx, true, "")
+	drain(target.invites)
+	r, at := refer(bd, "sip:target@"+fs1)
+	n := wait(bd.notifies, 6*time.Second)
+	for n != nil && strings.Contains(n.body, " 100 ") {
+		n = wait(bd.notifies, 6*time.Second)
+	}
+	ti := wait(target.invites, time.Second)
+	check("confirm: NOTIFY 200 only once the target answers", r != nil && r.status() == 202 && n != nil &&
+		strings.Contains(n.body, " 200") && n.at.Sub(at) >= 1900*time.Millisecond,
+		"REFER %v; NOTIFY %q %.2fs after the REFER (the target answers after 2 s)", status(r), sipfrag(n), since(n, at))
+	if td := target.dialogFor(ti); td != nil {
+		td.sendRTP(targetB)
+		got := flows(cd, targetB, time.Second)
+		bye := wait(bd.byes, 2*time.Second)
+		check("confirm, answered: caller and target talk; the backend's leg", got > 20,
+			"caller got %d target packets in 1 s; the backend %s", got, byeOrNot(bye, "got a BYE", "got no BYE (it hangs up itself after NOTIFY 200)"))
+		end(td)
+	}
+	end(bd, cd)
+
+	// Busy, then no answer, with confirm: fallback.
+	for _, c := range []struct {
+		name  string
+		code  int
+		delay time.Duration
+		want  string
+	}{{"busy (486)", 486, 300 * time.Millisecond, " 486"}, {"declined (603)", 603, 300 * time.Millisecond, " 603"},
+		{"no answer (call_timeout 4 s)", 200, 8 * time.Second, " 480"}} {
+		target.onInvite = func(*msg) (int, time.Duration) { return c.code, c.delay }
+		cd, bd = setup(fs1, ctx, true, "")
+		r, at = refer(bd, "sip:target@"+fs1)
+		n = wait(bd.notifies, 8*time.Second)
+		for n != nil && strings.Contains(n.body, " 100 ") {
+			n = wait(bd.notifies, 8*time.Second)
+		}
+		back := flows(cd, backendB, 1500*time.Millisecond)
+		backB := flows(bd, callerB, time.Second)
+		cbye, bbye := wait(cd.byes, 10*time.Millisecond), wait(bd.byes, 10*time.Millisecond)
+		check("confirm, "+c.name+": the backend gets the status, and caller and backend talk again",
+			n != nil && (sipfrag(n) == "SIP/2.0"+c.want+" Spike Phrase" || !spike && strings.HasPrefix(sipfrag(n), "SIP/2.0"+c.want+" ")) && back > 30 && backB > 20 && cbye == nil && bbye == nil,
+			"NOTIFY %q %.2fs after the REFER; caller got %d backend packets in 1.5 s, backend got %d caller packets in 1 s; BYEs: caller %v, backend %v",
+			sipfrag(n), since(n, at), back, backB, cbye != nil, bbye != nil)
+		// The backend says its goodbye and hangs up: the caller must not be left on a parked, silent leg.
+		bd.bye()
+		cbye = wait(cd.byes, 3*time.Second)
+		check("confirm, "+c.name+", then the backend hangs up: the caller gets a BYE", cbye != nil, "")
+		end(cd)
+	}
+	target.onInvite = func(*msg) (int, time.Duration) { return 200, 0 }
+}
+
+// The control: FreeSWITCH as it is today, without confirm_blind_transfer; and the REFER's headers on the target.
+func edgeControl() {
 	target.onInvite = func(*msg) (int, time.Duration) { return 200, 2 * time.Second }
 	cd, bd := setup(fs1, "spike-edge", false, "X-Conversation-Id: from-the-invite\r\nX-Other: from-the-invite\r\n")
 	drain(target.invites)
@@ -159,53 +229,6 @@ func edge() {
 	}
 	end(cd)
 
-	// Answered, with confirm.
-	cd, bd = setup(fs1, "spike-edge", true, "")
-	drain(target.invites)
-	r, at = refer(bd, "sip:target@"+fs1)
-	n = wait(bd.notifies, 6*time.Second)
-	for n != nil && strings.Contains(n.body, " 100 ") {
-		n = wait(bd.notifies, 6*time.Second)
-	}
-	ti = wait(target.invites, time.Second)
-	check("confirm: NOTIFY 200 only once the target answers", r != nil && r.status() == 202 && n != nil &&
-		strings.Contains(n.body, " 200") && n.at.Sub(at) >= 1900*time.Millisecond,
-		"REFER %v; NOTIFY %q %.2fs after the REFER (the target answers after 2 s)", status(r), sipfrag(n), since(n, at))
-	if td = target.dialogFor(ti); td != nil {
-		td.sendRTP(targetB)
-		got := flows(cd, targetB, time.Second)
-		bye := wait(bd.byes, 2*time.Second)
-		check("confirm, answered: caller and target talk; the backend's leg", got > 20,
-			"caller got %d target packets in 1 s; the backend %s", got, byeOrNot(bye, "got a BYE", "got no BYE (it hangs up itself after NOTIFY 200)"))
-		end(td)
-	}
-	end(bd, cd)
-
-	// Busy, then no answer, with confirm: fallback.
-	for _, c := range []struct {
-		name  string
-		code  int
-		delay time.Duration
-		want  string
-	}{{"busy (486)", 486, 300 * time.Millisecond, " 486"}, {"declined (603)", 603, 300 * time.Millisecond, " 603"},
-		{"no answer (call_timeout 4 s)", 200, 8 * time.Second, " 480"}} {
-		target.onInvite = func(*msg) (int, time.Duration) { return c.code, c.delay }
-		cd, bd = setup(fs1, "spike-edge", true, "")
-		r, at = refer(bd, "sip:target@"+fs1)
-		n = wait(bd.notifies, 8*time.Second)
-		for n != nil && strings.Contains(n.body, " 100 ") {
-			n = wait(bd.notifies, 8*time.Second)
-		}
-		back := flows(cd, backendB, 1500*time.Millisecond)
-		backB := flows(bd, callerB, time.Second)
-		cbye, bbye := wait(cd.byes, 10*time.Millisecond), wait(bd.byes, 10*time.Millisecond)
-		check("confirm, "+c.name+": the backend gets the status, and caller and backend talk again",
-			n != nil && sipfrag(n) == "SIP/2.0"+c.want+" Spike Phrase" && back > 30 && backB > 20 && cbye == nil && bbye == nil,
-			"NOTIFY %q %.2fs after the REFER; caller got %d backend packets in 1.5 s, backend got %d caller packets in 1 s; BYEs: caller %v, backend %v",
-			sipfrag(n), since(n, at), back, backB, cbye != nil, bbye != nil)
-		end(bd, cd)
-	}
-	target.onInvite = func(*msg) (int, time.Duration) { return 200, 0 }
 }
 
 // 2. deflect as FreeSWITCH ships it: waits up to 10 s for a final NOTIFY, then hangs our leg up.
