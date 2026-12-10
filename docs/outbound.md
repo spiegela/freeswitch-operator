@@ -1,13 +1,14 @@
 # Outbound calls
 
-Design for #51: calls our backends place (voice agents' callbacks, IVR notifications, eONE's dialers) going out to
+Calls out (#51): calls our backends place (voice agents' callbacks, IVR notifications, eONE's dialers) going out to
 peers through the edge, and inbound calls a route sends on to a Peer. It extends [routes](routes.md) to the other
 direction and builds on [Peers](peers.md): their destinations (#49), number formats, hosts and credentials (#48).
 The [review decisions](#decided-in-review) settled the open questions on 2026-12-04; one of them (dial codes) stays an
 assumption until the eONE team confirms it.
 
-Today FreeSWITCH's `backend` context answers every call a backend places with `403 Outbound not configured`, and
-a FreeSWITCH node can reach a peer only through sipbench's `peer+<peer>+<user>` stand-in.
+Before #51, FreeSWITCH's `backend` context answered every call a backend placed with `403 Outbound not configured`,
+and a FreeSWITCH node reached a peer only through sipbench's `peer+<peer>+<user>` stand-in, which inbound routes to
+a Peer replace.
 
 ## Decisions
 
@@ -34,10 +35,12 @@ backend ──INVITE sip:+15551230000@node:5080──▶ FreeSWITCH (backend pro
         ──route lookup, caller ID, admission, Peer's set──▶ peer
 ```
 
-- **The backend context bridges every call to Kamailio** at the `KamailioCluster`'s signaling address (the pool
-  address the active proxy holds, which moves with a failover). The operator writes it on each FreeSWITCH pod, as it
-  does Kamailio's sources (`sip.instruments.com/kamailio-address`, reaching the pod as `FS_KAMAILIO_ADDRESS_FILE`).
-  Kamailio sees a request from one of its nodes, as it does for `bench-to-peer` today.
+- **The backend context bridges every call to Kamailio** at the signaling address of the `KamailioCluster` that
+  dispatches to the fleet (the first, by name, should several; its `status.signalingAddresses[0]`, the pool address
+  the active proxy holds, which moves with a failover). The operator writes it on each FreeSWITCH pod, as it does
+  Kamailio's sources (`sip.instruments.com/kamailio-address`, reaching the pod as `FS_KAMAILIO_ADDRESS_FILE`; `none`
+  when no KamailioCluster dispatches to the fleet, and the context then answers `503 Outbound Not Configured`).
+  Kamailio sees a request from one of its nodes.
 - **The backend's headers ride the call,** including `X-*` headers, except `X-Edge-*`. The backend context unsets
   every `X-Edge-*` header the edge reads, so a backend can't claim a route. Kamailio strips the rest of `X-Edge-*`
   toward the peer, as it does now.
@@ -109,12 +112,12 @@ spec:
 - **Outbound backends are Peers only.** Inbound backends are fleets or Peers, but a rule doesn't mix them.
 - **Failover across Peers.** The rule's Peers' dispatcher sets, in order: their destinations, failing over on a 503
   or silence, then the next Peer's. Each branch applies its own Peer's number format, hosts, caller ID header,
-  destination limits, cap and credentials. Today these are applied once per call, so this moves them into a branch
-  route, as `TO_FLEET` does for fleets.
+  destination limits, cap and credentials, the number formats and hosts in a branch route (`TO_PEER`), as
+  `TO_FLEET` does for fleets.
 - **`Reject`** works as inbound (`premium` above). Default deny means a backend's call needs a rule that allows it,
   so `Reject` is for carving an exception out of a broader prefix.
-- **`kubectl sip route`** gains `--from-fleet <name>` to answer outbound questions, with the code, the caller ID
-  that would go out, and the Peers in order.
+- **`kubectl sip route --from-fleet <name>`** answers outbound questions: the dial code taken off, the rule, its
+  caller ID policy, and the Peers in order, or the refusal.
 
 ### Inbound to a Peer
 
@@ -132,8 +135,8 @@ platform, the rest to the fleet) is:
 ```
 
 - Kamailio sends the call to a `spec.dispatch` fleet with `X-Edge-To-Peer: voice-ai` and `X-Edge-Route`. The
-  fleet's fixed `trunks` extension bridges it back through Kamailio to `sip:<user>@voice-ai`. This replaces
-  `bench-to-peer` and its `peer+<peer>+<user>` numbers.
+  fleet's fixed `trunks` extension (sipbench's `to-peer`) bridges it back through Kamailio to
+  `sip:<user>@voice-ai`. This replaced `bench-to-peer` and its `peer+<peer>+<user>` numbers.
 - **Kamailio accepts a node's call to a Peer by name only when the `X-Edge-Route` names an inbound rule with that
   Peer as a backend.** FreeSWITCH copies that header from the inbound leg, which Kamailio wrote, and the backend
   context removes it from backends' calls. Anything else from a node is routed by the outbound rules, or refused.
@@ -159,7 +162,8 @@ originating carrier does, and it gives full (A) attestation only when it knows t
   PAI comes with the first peer that needs it ([decision 2](#decided-in-review)).
 - **What the backend can't send:** Kamailio removes `P-Asserted-Identity`, `P-Preferred-Identity`, `Remote-Party-ID`,
   `Privacy`, `Identity` and `Diversion` from a backend's call. These could otherwise carry another number past the
-  check.
+  check. FreeSWITCH would take a backend's `P-Asserted-Identity` number as the caller ID, so the `backend` context sets
+  it from the From user: the number checked is the one the backend put in From.
 - **The display name** is removed toward the peer. Carriers show a name from their CNAM lookup of the number, not
   ours, and a free-text name is one more thing a backend could put on a call.
 - **No anonymous calls in #51.** Withholding the number (`Privacy: id`) needs PAI toward the carrier, and no
@@ -173,8 +177,8 @@ What Kamailio does with a new request from a node, in order:
 | --- | --- | --- |
 | An inbound route's call to its Peer (above) | | |
 | Strip the dial code, normalise the number, find the outbound rule | `403 No Route` | `no_route` |
-| The rule's `Reject` | its code | `route` (as #31) |
 | The rule is `suspended` | `403 Route Suspended` | `suspended` |
+| The rule's `Reject` | its code | `route` (as #31) |
 | `SetCallerID` | `403 Caller ID Not Allowed` | `caller_id` |
 | The fleet's outbound limit | `503 Outbound Limit` | `fleet_limit` |
 | Each Peer branch: its destination limits, then its cap | skipped; if none is left, `403 Destination Not Allowed` or `503 Peer Limit` | `destination`, `peer_limit` |
@@ -183,9 +187,10 @@ What Kamailio does with a new request from a node, in order:
   Requests inside a dialog follow its route set, unchanged.
 - **The kill switch is `suspended: true` on a rule.** New calls are refused at once, and calls in progress are left
   alone: their in-dialog requests never consult the rule. "At once" is the reason it doesn't wait on the table loop.
-  The kubelet can take a minute or more to update the mounted file. So the operator also sets the key on every ready
-  pod over JSON-RPC (`htable.seti route r::<rule>::suspended 1`), as it does for admitted nodes. The table catches
-  up on its next reload. Lifting it goes the same way. `kubectl sip route` and the route's status show it.
+  The kubelet can take a minute or more to update the mounted file. So the operator also pushes the change to every
+  ready pod over JSON-RPC, into a memory table of its own (`htable.sets suspended <rule> 1`, or `0` to lift it),
+  which Kamailio reads before the file's key: a table reload can't undo it, and an entry expires after an hour, by
+  when the file has caught up. `kubectl sip route` shows the rule's file key.
 
 ## Admission
 
@@ -203,9 +208,11 @@ admitted call, with the call counted in three profiles.
   The limit is a value in the `peer` htable (`f::<set>::maxout`), so changing it is a reload, not a restart.
 - **A cap per Peer** applies to any Peer, but it exists for customer PBXes ([below](#pbx-peers)). It counts every
   call the edge sends to the Peer, including inbound bridges.
-- **Gauges:** `kamailio_outbound_calls{route}`, `{fleet}` and `{peer}`, set from the profiles' sizes in the
-  dialog's `start` and `end` event routes. Calls refused by a limit are counted as above. An alert fires when a
-  fleet sits at its limit for 5 minutes (`OutboundLimitReached`).
+- **Gauges:** `kamailio_outbound_route_calls{route}`, `kamailio_outbound_fleet_calls{fleet}` and
+  `kamailio_outbound_peer_calls{peer}`, set from the profiles' sizes when a call is admitted (and its Peer changes
+  on failover) and in the dialog's `end` and `failed` event routes. Calls refused by a limit are counted as above.
+  An alert fires when calls out have been refused at a limit for 5 minutes (`OutboundCallsAtLimit`, `fleet_limit`
+  or `peer_limit`).
 - **The count lives in the active proxy.** When the standby takes over, it starts from zero. For as long as the
   calls that were already up last, a fleet can briefly hold up to twice its limit ([decision 4](#decided-in-review)).
   A dialog whose BYE never passes (a node lost and not recovered) is ended by the dialog's own timeout, 4 hours
@@ -271,7 +278,7 @@ spec:
 
 - **The list is written on each pod** (`sip.instruments.com/backend-sources`, one address per line, or `none`) and
   reaches it as `FS_BACKEND_SOURCES_FILE`. sipbench's configuration builds the `backend` ACL from it
-  (`bin/backend-acl.sh`), and the backend profile applies it. Readiness runs `reloadacl` on a change, as it does for
+  (`bin/kamailio-acl.sh backend`), and the backend profile applies it. Readiness runs `reloadacl` on a change, as it does for
   the Kamailio list.
 - **`serviceRefs`** lists each ready endpoint's address and its node's InternalIP. The node is there because some
   networks rewrite a pod's address to its node's on the way to another node's address. kind's masquerade does, for
@@ -307,8 +314,8 @@ deploy). The runner plays the backend: it places calls into a node's 5080 from a
 | --- | --- |
 | `outbound-to-peer` | a call reaches the rule's Peer with the caller ID in From, in the Peer's format and host; a dead first Peer fails over to the second |
 | `outbound-caller-id` | a listed number goes out as is; an unlisted one is replaced by the default; with no default it gets 403; a backend's PAI is stripped |
-| `outbound-no-route` | an unrouted number gets 403 and is counted; a node's request to an arbitrary host is refused |
-| `outbound-fleet-limit` | over the fleet's limit, 503; the gauges follow |
+| `outbound-no-route` | an unrouted number gets 403 and is counted (a node's request to an arbitrary host, which a backend can't make, is `make check-kamailio-outbound`'s) |
+| `outbound-fleet-limit` | over the fleet's limit, 503, counted; once calls end, calls go out again (the gauges are `make check-kamailio-outbound`'s) |
 | `outbound-dial-code` | a tenant code picks the Peer and is stripped; an unknown code gets 403 |
 | `outbound-sip-user` | a SIP user name reaches the voice AI Peer |
 | `outbound-suspended` | the kill switch refuses new calls within a second, and a call in progress continues and ends normally |
@@ -318,8 +325,10 @@ deploy). The runner plays the backend: it places calls into a node's 5080 from a
 | `route-to-peer` | four numbers from one Peer reach the voice AI Peer through the fleet, and the rest go to the fleet |
 | `raw-backend-only-from-backends` | an INVITE to a node's 5080 from a pod that isn't a backend, on a node with none, gets 403 |
 
-The conformance record's outbound cases move to covered or partial with them: `i3f-1-directions` (outbound calls
-run edge to carrier), and the caller ID case for calls out.
+The runner sends `raw-backend-only-from-backends`'s INVITE from a pod it starts on the member's node (`from:
+node-pod`). With them the conformance record's outbound cases are covered: `i3f-1-directions` (calls run edge to
+carrier) and `i3f-2-cli` (the caller ID, calls out included). `make check-kamailio-outbound` runs Kamailio alone
+with scripted peers over the same cases, the gauges and the OPTIONS and arbitrary-host refusals included.
 
 ## Decided in review
 

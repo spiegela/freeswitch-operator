@@ -549,7 +549,16 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	}
 	codecs = append(codecs, media.CodecTelephoneEvent8000)
 
-	host, portS, err := net.SplitHostPort(r.dest(c.At))
+	dest := r.dest(c.At)
+	if c.At == scenario.AtBackend {
+		addr, err := r.activeMemberAddress(ctx)
+		if err != nil {
+			cr.Error = err.Error()
+			return cr
+		}
+		dest = net.JoinHostPort(addr, strconv.Itoa(scenario.BackendPort))
+	}
+	host, portS, err := net.SplitHostPort(dest)
 	if err != nil {
 		cr.Error = "address: " + err.Error()
 		return cr
@@ -972,11 +981,12 @@ func (r *Runner) apiDo(ctx context.Context, base, method, path string, body []by
 	return nil
 }
 
+// responseHeaders is a response's X- headers and its Reason (the Q.850 cause a refusal carries).
 func responseHeaders(res *sip.Response) map[string]string {
 	out := map[string]string{}
 	for _, h := range res.Headers() {
-		if strings.HasPrefix(strings.ToLower(h.Name()), "x-") {
-			out[strings.ToLower(h.Name())] = h.Value()
+		if n := strings.ToLower(h.Name()); strings.HasPrefix(n, "x-") || n == "reason" {
+			out[n] = h.Value()
 		}
 	}
 	return out

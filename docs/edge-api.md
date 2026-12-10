@@ -130,7 +130,7 @@ What each part decides:
   (the realm is optional; #44 confirmed both). Built (#48): the Secret's `username`, `password` and optional `realm`
   keys, and a `ResolvedRefs` condition per parent that says whether they were found. A route's `backendRef` naming
   other credentials (a customer's calls to ElevenLabs logging in as a different user than the carrier's calls do)
-  moved to #51, with Peer backends.
+  moved to #51, with Peer backends (built: [per-route credentials](outbound.md#per-route-credentials)).
 - **`refer`, `media`, `dtmf`** are flags FreeSWITCH acts on. Each becomes an `htable` entry, and Kamailio stamps it
   as an `X-Edge-*` header on calls to and from the peer. This is the one mechanism every per-peer FreeSWITCH
   behaviour uses (see [Extension points](#extension-points)).

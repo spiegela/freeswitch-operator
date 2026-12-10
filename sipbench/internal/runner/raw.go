@@ -49,6 +49,9 @@ func (r *Runner) rawExchange(ctx context.Context, x scenario.Raw, bench string) 
 		res.Error = err.Error()
 		return res, []string{err.Error()}
 	}
+	if x.From == scenario.RawFromNodePod {
+		return r.rawFromNodePod(ctx, x, res)
+	}
 	target := r.dest(x.At)
 	if x.At == scenario.AtNode {
 		addr, err := r.activeMemberAddress(ctx)
@@ -317,14 +320,84 @@ func rawEdge(edge string, port int) string {
 
 // activeMemberAddress is the own address of an Active member of the fleet, for raw messages sent at: node.
 func (r *Runner) activeMemberAddress(ctx context.Context) (string, error) {
+	m, err := r.activeMember(ctx)
+	return m.Address, err
+}
+
+// activeMember is an Active member of the fleet with an address.
+func (r *Runner) activeMember(ctx context.Context) (fleet.Member, error) {
 	st, err := r.cfg.Fleet.Status(ctx)
 	if err != nil {
-		return "", err
+		return fleet.Member{}, err
 	}
 	for _, m := range st.Members {
 		if m.State == fleet.MemberActive && m.Address != "" {
-			return m.Address, nil
+			return m, nil
 		}
 	}
-	return "", fmt.Errorf("no Active member of the fleet to send to")
+	return fleet.Member{}, fmt.Errorf("no Active member of the fleet to send to")
+}
+
+// senderWait bounds a sender pod: scheduling and the image already on the node, then its own wait.
+const senderWait = 60 * time.Second
+
+// rawFromNodePod sends a raw message from a pod on the node of the Active member it goes to (from: node-pod), and
+// checks the final status that came back.
+func (r *Runner) rawFromNodePod(ctx context.Context, x scenario.Raw, res RawResult) (RawResult, []string) {
+	fail := func(err error) (RawResult, []string) {
+		res.Error = err.Error()
+		return res, []string{err.Error()}
+	}
+	if r.cfg.BlackoutImage == "" {
+		return fail(fmt.Errorf("from: %s needs the runner's image (-blackout-image)", scenario.RawFromNodePod))
+	}
+	m, err := r.activeMember(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	f := r.cfg.Fleet
+	to := rawEdge(net.JoinHostPort(m.Address, "5060"), x.Port)
+	message := x.Message
+	if x.KeepLineEnds {
+		return fail(fmt.Errorf("from: %s can't keep line ends", scenario.RawFromNodePod))
+	}
+	pod, err := f.StartSender(ctx, m.Node, r.cfg.BlackoutImage, to, message, res.BenchCall)
+	if err != nil {
+		return fail(fmt.Errorf("starting a sender pod on %s: %w", m.Node, err))
+	}
+	defer func() { _ = f.DeletePod(context.WithoutCancel(ctx), pod) }()
+	wctx, cancel := context.WithTimeout(ctx, senderWait)
+	defer cancel()
+	for {
+		st, err := f.Blackout(wctx, pod)
+		if err == nil && (st.Phase == "Succeeded" || st.Phase == "Failed") {
+			if st.Phase == "Failed" {
+				return fail(fmt.Errorf("sender pod %s on %s failed: %s", pod, m.Node, st.Reason))
+			}
+			break
+		}
+		select {
+		case <-wctx.Done():
+			return fail(fmt.Errorf("sender pod %s on %s didn't finish within %s", pod, m.Node, senderWait))
+		case <-time.After(time.Second):
+		}
+	}
+	log, err := f.PodLog(ctx, pod)
+	if err != nil {
+		return fail(fmt.Errorf("reading sender pod %s: %w", pod, err))
+	}
+	for l := range strings.SplitSeq(strings.TrimSpace(log), "\n") {
+		var code int
+		if _, err := fmt.Sscanf(l, "%d", &code); err != nil { // "<code> <reason>"; a request line doesn't scan
+			continue
+		}
+		res.Responses = append(res.Responses, l)
+		if code >= 200 {
+			res.Status = code
+		}
+	}
+	if res.Status != x.Expect.Status {
+		return res, []string{fmt.Sprintf("from a pod on %s: final status %d, want %d (got %v)", m.Node, res.Status, x.Expect.Status, res.Responses)}
+	}
+	return res, nil
 }
