@@ -144,6 +144,7 @@ flowchart LR
 | [Call detail records](docs/cdr.md) | One record per call from the call tracer: fields, schema, sinks, limits |
 | [Peers](docs/peers.md) | Recognising a peer by source, DNS name or shared-source rule; the design for the rest of per-peer behaviour, outbound registrations and inside-network peers |
 | [Routes](docs/routes.md) | The `SIPRoute` resource: matches, filters, backends, precedence and conflicts, status, `kubectl sip route` |
+| [TLS and SRTP](docs/tls-srtp.md) | Design for #53 and #54: the edge's certificate and its rotation, TLS on Kamailio and per Peer, requests over a peer's connection, SRTP per Peer and the media policy, failover and capture, open questions |
 | [Outbound calls](docs/outbound.md) | Design (#51): routes to peers, caller ID policy, default deny, admission, PBX peers, the backend ACL |
 | [Development](docs/development.md) | Building, testing, the edge on kind, the report card |
 | [sipbench](sipbench/README.md) | The test bench: scenarios, mocks, impairments, the conformance record |
