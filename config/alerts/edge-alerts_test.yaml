@@ -42,32 +42,6 @@ tests:
         alertname: PeerDestinationsAllDown
         exp_alerts: []
 
-  # A fleet's calls out refused at its limit from 2m to 9m: the alert waits out its 5m, then clears 5m after the last.
-  # A peer_limit refusal once, at 1m, never fires.
-  - interval: 1m
-    input_series:
-      - series: 'kamailio_rejected_requests_total{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",reason="fleet_limit"}'
-        values: '0 0 1 2 3 4 5 6 7 8 8 8 8 8 8 8 8'
-      - series: 'kamailio_rejected_requests_total{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",reason="peer_limit"}'
-        values: '0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
-    alert_rule_test:
-      - eval_time: 4m
-        alertname: OutboundCallsAtLimit
-        exp_alerts: []
-      - eval_time: 8m
-        alertname: OutboundCallsAtLimit
-        exp_alerts:
-          - exp_labels: {severity: warning, namespace: telephony, fleet: proxy, reason: fleet_limit}
-            exp_annotations:
-              summary: "telephony/proxy keeps refusing calls out at a limit (fleet_limit)"
-              description: >
-                Backends' calls out have been refused for five minutes because a cap is reached: a fleet's
-                spec.dispatcher.maxOutboundCalls (fleet_limit) or a Peer's spec.maxCalls (peer_limit). Raise the cap if
-                the traffic is expected; otherwise look for a backend placing calls in a loop.
-      - eval_time: 16m
-        alertname: OutboundCallsAtLimit
-        exp_alerts: []
-
   # One silent drop of each cause: each alert fires, and neither is mistaken for the other.
   - interval: 1m
     input_series:

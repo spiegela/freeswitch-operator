@@ -1,0 +1,27 @@
+name: cdr-refused-by-kamailio
+area: tracing
+description: >
+  The call detail record of a call Kamailio refuses itself, from the edge's own capture: a Reject route bars a
+  prefix, so a call to +19005551234 gets 403 from Kamailio and never reaches FreeSWITCH; its record says refused,
+  403, with the caller's leg alone. A call to another number through the edge is answered, and its record has both
+  legs, the caller's and FreeSWITCH's to the backend, answered.
+requires: [proxy, fleet, mock, sip-trace, call-trace, cdr, edge-capture]
+routes:
+  - name: barring
+    rules:
+      - matches: [{number: {prefix: "+1900"}}]
+        filters: [{type: Reject, reject: {code: 403}}]
+calls:
+  - id: barred
+    to: "+19005551234"
+    expect:
+      status: 403
+      backend: {calls: 0}
+      cdr: {outcome: refused, sipStatus: 403, legs: [403]}
+  - id: other
+    to: agent
+    steps: [{wait: {ms: 1000}}, {hangup: {}}]
+    expect:
+      status: 200
+      endedBy: local
+      cdr: {outcome: answered, hangup: caller, sipStatus: 200, legs: [200, 200], failovers: 0, talked: true}

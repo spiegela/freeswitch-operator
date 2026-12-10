@@ -130,37 +130,6 @@ type PeerSpec struct {
 	// +kubebuilder:default=Edge
 	// +optional
 	Refer PeerRefer `json:"refer,omitempty"`
-
-	// maxCalls caps the calls the edge has up with the peer at once, both outbound calls and inbound calls routed to
-	// it: over it, the peer is skipped in a rule's failover order, and the call gets 503 Peer Limit when no other is
-	// left. For a customer PBX, so a fault on our side can't spend its trunk. Unset: no cap. The count is the
-	// active Kamailio's, and starts from zero when a standby takes over.
-	// +kubebuilder:validation:Minimum=1
-	// +optional
-	MaxCalls *int32 `json:"maxCalls,omitempty"`
-
-	// allowedDestinations limits the numbers the edge calls at the peer (a customer PBX: nothing international or
-	// premium rate): an E.164 number must start with one of prefixes and none of except, the longer prefix
-	// deciding. A refused number skips the peer; with no other left, the call gets 403 Destination Not Allowed.
-	// Unset: any number its routes send. docs/outbound.md has a recommended list for NANP.
-	// +optional
-	AllowedDestinations *PeerAllowedDestinations `json:"allowedDestinations,omitempty"`
-}
-
-// PeerAllowedDestinations are E.164 prefixes a peer may be called at.
-type PeerAllowedDestinations struct {
-	// prefixes the number must start with.
-	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=64
-	// +kubebuilder:validation:items:Pattern=`^\+[0-9]{1,15}$`
-	// +listType=set
-	Prefixes []string `json:"prefixes"`
-	// except: prefixes within those it must not start with.
-	// +kubebuilder:validation:MaxItems=256
-	// +kubebuilder:validation:items:Pattern=`^\+[0-9]{1,15}$`
-	// +listType=set
-	// +optional
-	Except []string `json:"except,omitempty"`
 }
 
 // NumberFormat is how a peer or a fleet writes a telephone number.

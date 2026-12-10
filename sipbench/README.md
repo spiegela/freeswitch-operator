@@ -112,13 +112,7 @@ backend:
 port 5060) instead of the edge; in a raw message `{{edge}}` is then the mock's address, and `{{target}}` is the
 runner's transfer target, which answers any call. `at: node` on a raw message sends it straight to an Active
 FreeSWITCH member's own address (port 5060, or the message's `port`), past Kamailio, as anything else in the cluster
-could; it needs `requires: [fleet]`. With `from: node-pod` the runner sends it from a pod it starts on that member's
-node instead (`sipbench send`, from the `-blackout-image` image), for a message that must come from somewhere other
-than the runner; only `expect.status` is checked. `at: backend` on a call places it into an Active member's backend
-profile (5080), as the fleet's backends do: a call out through the edge ([outbound calls](../docs/outbound.md)). The
-runner is one of the kind fleet's `spec.backends`. A scenario's routes may carry `secrets:` (credentials kept in
-Secrets of those names while the route exists, for a backendRef's `authSecretRef`), and a `suspendRule` action sets
-a rule's kill switch. A `reject` step takes `q850:` for a carrier's `Reason: Q.850` header.
+could; it needs `requires: [fleet]`.
 
 ## Results
 
@@ -193,7 +187,7 @@ calls:
     startAfter: ""               # an action's name: start once that action is done (startMs counts from then)
     expect:
       status: 200
-      responseHeaders: {}        # X- headers and Reason on the final response; "" means present with any value
+      responseHeaders: {}        # on the final response; "" means present with any value
       tonesHeard: [1000, 1800]
       tonesNotHeard: []
       maxAudioGapMs: 0           # >0: no tone in tonesHeard may go missing longer than this once started
@@ -227,6 +221,14 @@ calls:
         failed: false            # the call span is an error
         ackMissing: false        # the call span's call.ack_missing
         invites: 2               # INVITE spans in the trace (0: unchecked)
+      cdr:                       # the call tracer's call detail record (needs cdr and sip-trace)
+        outcome: busy            # answered, busy, no_answer, cancelled, refused or failed
+        hangup: ""               # caller or callee; empty must be empty
+        sipStatus: 486           # the final status to the caller's INVITE (0: unchecked)
+        legs: [486]              # each leg's final status, in order (empty: unchecked)
+        incomplete: false        # the record says complete: false
+        talked: false            # the record has a talk time
+        minSetupMs: 0            # the record's setup time is at least this
 ```
 
 Capabilities a run provides are set with `-caps` (default `mock,esl,codec:pcmu,codec:pcma,sip-trace`): `mock` when
@@ -250,7 +252,15 @@ its room saw, and `call-trace`, added by `-call-tracer <host:port>` (`SIPBENCH_C
 (`cmd/call-tracer`) takes HEP there and exports its spans to the runner at `http://127.0.0.1:4318/v1/traces`: the
 runner sends it copies of the SIP of each call whose scenario checks `callTrace`, as the far end would capture them
 (what the runner sent that got through, and all it was sent). The kind Job runs one beside the runner; compose
-doesn't, so those scenarios skip there.
+doesn't, so those scenarios skip there. `cdr`, added by `-cdr-dsn <pgx DSN>` (`SIPBENCH_CDR_DSN`) with
+`-call-tracer`, when that call tracer writes its call detail records to that PostgreSQL with
+`-cdr-conversation-header=X-Conversation-ID`: the runner puts a conversation id (the call's bench id) on the INVITE
+of each call whose scenario checks `cdr`, and reads its record back by it, as a backend would. A call at the mock gets
+its record from the runner's own copies; one through the edge needs `edge-capture`, added by `-edge-capture`
+(`SIPBENCH_EDGE_CAPTURE=true`) with `-cdr-dsn`, when Kamailio and the FreeSWITCH fleet capture to a call tracer
+writing to that database (on kind, `deploy/kind/call-tracer.yaml`): its record has every hop, so failovers, the
+node and the backend's leg show, and the runner sends no copies of such a call. `failovers: <n>` in `cdr` checks
+the first.
 
 ### LiveKit: the stand-in agent
 
@@ -501,12 +511,7 @@ A minimal SBC, deliberately small enough to read in one sitting:
   ride the new leg.
 - **Admission.** `max-sessions` in `switch.conf.xml` (1000), changed live with `fsctl max_sessions N`; past it,
   new INVITEs get 503. Each bridged call uses two sessions.
-- **Calls from the backend** (`backend` context) go out through the Kamailio that dispatches to the fleet
-  (`kamailio_address`, from the operator; with none, 503), with the backend's `X-Edge-*` headers removed; a failed
-  call answers the backend with the peer's own status ([outbound calls](../docs/outbound.md)). The backend profile
-  admits the fleet's backends only (`bin/kamailio-acl.sh backend`).
-- **Inbound routes to a Peer**: a call Kamailio marks `X-Edge-To-Peer` is bridged back out through the Kamailio that
-  sent it, to the called number at that Peer (`to-peer` in `trunks.xml`).
+- **Calls from the backend** (`backend` context) are refused with 403 until outbound routing is designed.
 - **Barge-in detection** is the agent's (`livekit`, the default) or the edge's (`freeswitch`: echo cancellation and
   a voice detector on what the caller sends, another on what the backend sends, each detection sent to the backend
   as a SIP INFO by the exporter's relay; the backend leg sets `fs_send_unsupported_info` so FreeSWITCH sends them), set

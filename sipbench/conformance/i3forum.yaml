@@ -18,10 +18,11 @@ cases:
     area: call-setup
     component: edge
     expect: >
-      Cases run carrier to backend and, where the edge places calls toward a carrier (backend-originated calls,
-      transfer legs), edge to carrier, with the same outcome both ways.
-    status: covered
-    scenarios: [outbound-to-peer, outbound-outcomes, outbound-pbx, outbound-sip-user, route-to-peer]
+      Cases run carrier to backend and, where the edge places calls toward a carrier (transfer legs today,
+      backend-originated calls later), edge to carrier, with the same outcome both ways.
+    status: planned
+    milestone: M5
+    gap: Every scenario today is carrier to backend; only blind-transfer places a leg outward, and not to a carrier peer.
 
   - id: i3f-1-traces
     ref: "1"
@@ -40,11 +41,9 @@ cases:
     title: Caller ID is verifiable at the called end
     area: identity
     component: edge
-    expect: >
-      The calling number the carrier sends (From / P-Asserted-Identity) arrives at the backend unchanged; a call out
-      reaches the carrier with a caller ID the route allows, in the carrier's format.
-    status: covered
-    scenarios: [peer-teamup-shape, outbound-caller-id, outbound-to-peer]
+    expect: The calling number the carrier sends (From / P-Asserted-Identity) arrives at the backend unchanged.
+    status: planned
+    milestone: M5
 
   - id: i3f-5.1
     ref: "5.1"

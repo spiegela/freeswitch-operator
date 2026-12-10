@@ -27,6 +27,7 @@ import (
 	"github.com/emiago/diago/media"
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"gopkg.in/yaml.v3"
 
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/esl"
@@ -76,6 +77,9 @@ type Config struct {
 	// of their SIP, and the tracer exports its spans to the runner at traceListen. With it, add
 	// scenario.CallTraceCapability to Caps.
 	CallTracer string
+	// CDRDSN is the PostgreSQL the call tracer writes its call detail records to (a pgx connection string); with
+	// it and CallTracer, add scenario.CDRCapability to Caps.
+	CDRDSN string
 	// ESL is FreeSWITCH's event socket, host:port, and its password. Empty disables setup/teardown commands.
 	ESL         string
 	ESLPassword string
@@ -116,6 +120,8 @@ type Runner struct {
 	// hep and traces are the call tracer's way in and out, with Config.CallTracer.
 	hep    *netem.HEP
 	traces *callTraces
+	// cdr reads the call tracer's records, with Config.CDRDSN.
+	cdr *pgxpool.Pool
 }
 
 // New returns a runner for cfg. It confines the process's RTP to netem.RTPPortBase..RTPPortLast, so tc can tell
@@ -183,6 +189,9 @@ var DefaultTarget = scenario.Target{Steps: []script.Step{
 // Start begins answering transfers on cfg.TargetListen, and taking the call tracer's spans with cfg.CallTracer.
 func (r *Runner) Start(ctx context.Context) error {
 	if err := r.startTracer(ctx); err != nil {
+		return err
+	}
+	if err := r.startCDR(ctx); err != nil {
 		return err
 	}
 	if r.cfg.TargetListen == "" {
@@ -278,6 +287,8 @@ type CallResult struct {
 	LiveKit []lkagent.Participant `json:"livekit,omitempty"`
 	// CallTrace is what the call tracer's trace of the call said, when the scenario checks it.
 	CallTrace *CallTrace `json:"callTrace,omitempty"`
+	// CDR is the call tracer's record of the call, when the scenario checks it.
+	CDR *CDR `json:"cdr,omitempty"`
 }
 
 // RTPStats is what the caller received of the edge's RTP.
@@ -479,6 +490,14 @@ func (r *Runner) checkCalls(ctx context.Context, s *scenario.Scenario, results [
 			cr.CallTrace = r.traces.wait(ctx, cr.CallID)
 			fs = append(fs, callTraceCheck(cr.CallTrace, *c.Expect.CallTrace)...)
 		}
+		if c.Expect.CDR != nil && r.cdr != nil {
+			var err error
+			if cr.CDR, err = r.waitCDR(ctx, cr.BenchCall); err != nil {
+				fs = append(fs, "cdr: reading the record: "+err.Error())
+			} else {
+				fs = append(fs, cdrCheck(cr.CDR, *c.Expect.CDR)...)
+			}
+		}
 		fs = append(fs, addrs.check(ctx, c.Expect.MediaAddress, *cr)...)
 		if c.Expect.Published {
 			fs = append(fs, addrs.checkPublished(ctx, *cr)...)
@@ -549,16 +568,7 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	}
 	codecs = append(codecs, media.CodecTelephoneEvent8000)
 
-	dest := r.dest(c.At)
-	if c.At == scenario.AtBackend {
-		addr, err := r.activeMemberAddress(ctx)
-		if err != nil {
-			cr.Error = err.Error()
-			return cr
-		}
-		dest = net.JoinHostPort(addr, strconv.Itoa(scenario.BackendPort))
-	}
-	host, portS, err := net.SplitHostPort(dest)
+	host, portS, err := net.SplitHostPort(r.dest(c.At))
 	if err != nil {
 		cr.Error = "address: " + err.Error()
 		return cr
@@ -580,7 +590,8 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	if s.NeedsTrace() {
 		trace = netem.NewTrace()
 		defer func() { cr.SIP = trace.Entries() }()
-		if c.Expect.CallTrace != nil {
+		// Through the edge, the edge's own capture makes the record (scenario.EdgeCaptureCapability).
+		if c.Expect.CallTrace != nil || (c.Expect.CDR != nil && c.At == scenario.AtMock) {
 			trace.Mirror(r.hep)
 		}
 	}
@@ -608,6 +619,9 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	}()
 
 	opts := diago.InviteClientOptions{Headers: []sip.Header{sip.NewHeader(uas.BenchCallHeader, bench)}}
+	if c.Expect.CDR != nil {
+		opts.Headers = append(opts.Headers, sip.NewHeader(conversationHeader, bench)) // what the record is looked up by
+	}
 	if c.Auth != nil {
 		opts.Username, opts.Password = c.Auth.Username, c.Auth.Password
 	}
@@ -981,12 +995,11 @@ func (r *Runner) apiDo(ctx context.Context, base, method, path string, body []by
 	return nil
 }
 
-// responseHeaders is a response's X- headers and its Reason (the Q.850 cause a refusal carries).
 func responseHeaders(res *sip.Response) map[string]string {
 	out := map[string]string{}
 	for _, h := range res.Headers() {
-		if n := strings.ToLower(h.Name()); strings.HasPrefix(n, "x-") || n == "reason" {
-			out[n] = h.Value()
+		if strings.HasPrefix(strings.ToLower(h.Name()), "x-") {
+			out[strings.ToLower(h.Name())] = h.Value()
 		}
 	}
 	return out

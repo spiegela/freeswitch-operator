@@ -233,9 +233,6 @@ func (t *timeline) do(ctx context.Context, a *scenario.Action) (string, error) {
 	case a.WaitPeerAvailable != nil:
 		return t.r.waitPeerAvailable(ctx, a.WaitPeerAvailable)
 
-	case a.SuspendRule != nil:
-		return t.r.suspendRule(ctx, t.s.Routes, a.SuspendRule)
-
 	case a.DrainNodeOf != "":
 		m, err := t.memberOf(ctx, a.DrainNodeOf)
 		if err != nil {

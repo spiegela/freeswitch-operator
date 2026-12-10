@@ -33,25 +33,14 @@ cleanup
 work=$(mktemp -d)
 docker network create --subnet 172.30.0.0/24 "$peers" >/dev/null
 docker network create --subnet 172.31.0.0/24 "$nodes" >/dev/null
-# The peer is the Peer "peer" (set 100), which an inbound rule sends calls to: only such a call, or one an outbound
-# rule allows, leaves for a peer.
-cp -r "$CFG_DIR/tables-destinations" "$work/t"
-printf '1 sip:172.31.0.20:5060 8 0 duid=edge-0\n100 sip:172.30.0.30:5060 0 1 duid=peer-0;sockname=public\n' > "$work/t/dispatcher.list"
-cat > "$work/t/peer" <<'TABLE'
-id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int)
-1:set\:\:peer:0:0:100:0
-TABLE
-cat > "$work/t/route" <<'TABLE'
-id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int)
-1:r\:\:name/to-peer\:\:p\:\:0:0:0:peer:0
-TABLE
+printf '1 sip:172.31.0.20:5060 8 0 duid=edge-0\n' > "$work/dispatcher.list"
 
 # Kamailio: the bind address on the peers' network, the pod's own address and name (a network alias, which Docker's
 # DNS answers) on the nodes'. Its arguments past the image are start.sh's.
 kamailio() {
   docker rm -f fso-kam >/dev/null 2>&1 || true
   docker create --name fso-kam --network "$peers" --ip 172.30.0.10 \
-    -v "$CFG_DIR:/cfg:ro" -v "$work/t:/cfg/tables:ro" -v "$work/t:/etc/freeswitch-operator/dispatcher:ro" \
+    -v "$CFG_DIR:/cfg:ro" -v "$work/dispatcher.list:/etc/freeswitch-operator/dispatcher/dispatcher.list:ro" \
     "$IMAGE" -m 128 -M 16 -f /cfg/one-set.cfg -A PUBLIC_ADDR=$public -A PRIVATE_ADDR=172.31.0.10 "$@" >/dev/null
   docker network connect --ip 172.31.0.10 --alias "$name" --alias "$bname" "$nodes" fso-kam
   docker start fso-kam >/dev/null
@@ -80,7 +69,7 @@ send() {
 }
 hdrs='From: <sip:edge@172.31.0.20>;tag=f1\r\nCall-ID: name-1\r\nMax-Forwards: 70\r\nContact: <sip:edge@172.31.0.20:5060>\r\n'
 # A new request from a node: Kamailio records its route on both sides.
-send "INVITE sip:peer@peer SIP/2.0\r\nVia: SIP/2.0/UDP 172.31.0.20:5060;branch=z9hG4bK-name-1\r\n${hdrs}To: <sip:peer@peer>\r\nX-Edge-Route: name/to-peer\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n"
+send "INVITE sip:peer@172.30.0.30:5060 SIP/2.0\r\nVia: SIP/2.0/UDP 172.31.0.20:5060;branch=z9hG4bK-name-1\r\n${hdrs}To: <sip:peer@172.30.0.30>\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n"
 # In the dialog, the route set that Record-Route left (through $2), as a node that recovered the call sends it.
 bye() {
   send "BYE sip:peer@172.30.0.30:5060 SIP/2.0\r\nVia: SIP/2.0/UDP 172.31.0.20:5060;branch=z9hG4bK-name-$1\r\nRoute: <sip:$2:$port;lr;r2=on>,<sip:$public:$port;lr;r2=on>\r\n${hdrs}To: <sip:peer@172.30.0.30>;tag=t1\r\nCSeq: $1 BYE\r\nContent-Length: 0\r\n\r\n"

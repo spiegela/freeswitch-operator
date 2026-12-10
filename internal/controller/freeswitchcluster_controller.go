@@ -57,7 +57,6 @@ const (
 	templateHashAnnotation = "sip.instruments.com/template-hash"
 	podNodeNameField       = "spec.nodeName"
 	configMapRefField      = "spec.config.configMapRefs.name"
-	backendServiceField    = "spec.backends.serviceRefs.name"
 
 	conditionAvailable   = "Available"
 	conditionProgressing = "Progressing"
@@ -79,8 +78,6 @@ type FreeswitchClusterReconciler struct {
 	Now func() time.Time
 	// SIPProbes reads the SIP prober's results; nil means no SIP signal.
 	SIPProbes SIPProbeResults
-	// Resolver resolves spec.backends.sources names; nil means the cluster's DNS.
-	Resolver NameResolver
 	// ProbeEvents, when set, delivers fleets whose SIP signal changed (the SIP prober's Events).
 	ProbeEvents <-chan event.GenericEvent
 	// NodeLeases reads when each node's lease was last seen renewed; nil means a node is lost only by its Ready
@@ -213,11 +210,9 @@ func (r *FreeswitchClusterReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	r.fillStatus(&fsc, cfg, sts, pods, decision, status)
 	// A failover that failed is retried, but the status is written first, so it goes on showing the fleet.
 	healthAfter, failoverErr := r.syncHealth(ctx, &fsc, fleet, cfg, pods, nodes, status)
-	// Where the backends' calls go and who may place them: retried as a failover is, after the status is written.
-	backendsAfter, backendsErr := r.syncOutboundAnnotations(ctx, &fsc, pods, status)
-	requeue = minPositive(minPositive(requeue, healthAfter), backendsAfter)
+	requeue = minPositive(requeue, healthAfter)
 	setWriteProblem(&status.Conditions, fsc.Generation, confErr, stsErr)
-	retryErr := errors.Join(stsErr, failoverErr, backendsErr)
+	retryErr := errors.Join(stsErr, failoverErr)
 	recordFleet(fleet, fleetObservation{
 		desired: cfg.replicas, pods: pods, outdated: decision.Outdated, conditions: status.Conditions,
 		maxDrainSeconds: cfg.maxDrainSeconds, now: r.now(),
@@ -730,20 +725,6 @@ func (r *FreeswitchClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 
-	if err := mgr.GetFieldIndexer().IndexField(ctx, &sipv1alpha1.FreeswitchCluster{}, backendServiceField, func(o client.Object) []string {
-		fsc := o.(*sipv1alpha1.FreeswitchCluster)
-		if fsc.Spec.Backends == nil {
-			return nil
-		}
-		names := make([]string, 0, len(fsc.Spec.Backends.ServiceRefs))
-		for _, ref := range fsc.Spec.Backends.ServiceRefs {
-			names = append(names, ref.Name)
-		}
-		return names
-	}); err != nil {
-		return err
-	}
-
 	// A referenced ConfigMap's change (or its creation, when a cluster waits for it) reaches every cluster using it.
 	configToClusters := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
 		var list sipv1alpha1.FreeswitchClusterList
@@ -771,19 +752,11 @@ func (r *FreeswitchClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return nil
 		}
 		key := types.NamespacedName{Namespace: o.GetNamespace(), Name: svc}
-		var out []reconcile.Request
 		var fsc sipv1alpha1.FreeswitchCluster
-		if err := r.Get(ctx, key, &fsc); err == nil {
-			out = append(out, reconcile.Request{NamespacedName: key})
+		if err := r.Get(ctx, key, &fsc); err != nil {
+			return nil
 		}
-		// The fleets whose spec.backends name the Service.
-		var list sipv1alpha1.FreeswitchClusterList
-		if err := r.List(ctx, &list, client.InNamespace(o.GetNamespace()), client.MatchingFields{backendServiceField: svc}); err == nil {
-			for _, f := range list.Items {
-				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: f.Namespace, Name: f.Name}})
-			}
-		}
-		return out
+		return []reconcile.Request{{NamespacedName: key}}
 	})
 
 	nodeToClusters := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {

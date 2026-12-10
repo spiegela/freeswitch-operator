@@ -1,0 +1,47 @@
+name: cdr-failover
+area: tracing
+long: true
+description: >
+  The call detail record of a call Kamailio fails over to a second FreeSWITCH node, from the edge's own capture
+  (Kamailio's and FreeSWITCH's HEP, FreeSWITCH's legs to the backend included). The dispatcher takes the fleet's two
+  nodes in turn: call a lands on one, b on the other. a's node then goes dark, so c, next in turn, is sent there,
+  hears nothing, and Kamailio fails it over to b's node after 5 s. c's record has one failover, a setup time past
+  those 5 s and both legs answered; a's and b's have none. The node stays dark long enough for the operator to fail
+  its member over to the spare, as in node-blip-mid-call, and the scenario waits for the fleet to settle.
+requires: [mock, proxy, fleet, node-blackout, spare-node, sip-trace, call-trace, cdr, edge-capture]
+timeoutMs: 600000
+calls:
+  - id: a
+    to: agent
+    steps: [{wait: {ms: 500}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {answered: true}
+      cdr: {outcome: answered, hangup: caller, sipStatus: 200, legs: [200, 200], failovers: 0, talked: true}
+  # After a, so the dispatcher's turn has moved on to the other node.
+  - id: b
+    to: agent
+    startMs: 3000
+    steps: [{wait: {ms: 500}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {answered: true, otherNodeThan: a}
+      cdr: {outcome: answered, hangup: caller, sipStatus: 200, legs: [200, 200], failovers: 0, talked: true}
+  # Sent to a's node, dark: answered by b's after Kamailio's 5 s.
+  - id: c
+    to: agent
+    startAfter: dark
+    steps: [{wait: {ms: 500}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {answered: true, otherNodeThan: a}
+      cdr: {outcome: answered, hangup: caller, sipStatus: 200, legs: [200, 200], failovers: 1, minSetupMs: 5000,
+        talked: true}
+actions:
+  # Dark for longer than c's failover and the operator's (as node-blip-mid-call's node is).
+  - name: dark
+    afterEnded: b
+    blackoutNodeOf: {of: a, forMs: 35000}
+  - waitFailover: {of: a, timeoutMs: 45000}
+  - waitNode: {of: a, state: Ready, timeoutMs: 120000}
+  - waitFleetCurrent: {timeoutMs: 300000}

@@ -113,9 +113,6 @@ loadmodule "dialplan.so"
 # After tm and rr: uac answers peers' challenges (uac_auth) and rewrites From and To toward them, restoring them in
 # the dialog's later requests (restore_mode auto, through Record-Route parameters).
 loadmodule "uac.so"
-# Outbound calls only (dlg_manage in route[FROM_NODE_INVITE]): each counted in profiles, for the fleets' outbound
-# limits, Peers' caps and the outbound gauges.
-loadmodule "dialog.so"
 {{- if .Capture}}
 loadmodule "siptrace.so"
 {{- end}}
@@ -171,9 +168,6 @@ modparam("htable", "htable", "peer=>size=8;dbtable=peer;")
 modparam("htable", "htable", "route=>size=10;dbtable=route;")
 # The credentials each Peer's challenges are answered with (<peer>::user, ::pass, ::realm), from the fleet's Secret.
 modparam("htable", "htable", "cred=>size=8;dbtable=cred;")
-# Rules' kill switches the operator sets over JSON-RPC (htable.sets, "1" or "0") as soon as a route changes, ahead of
-# the route table's r::<rule>::suspended, which the kubelet takes a minute or more to update; by when they expire.
-modparam("htable", "htable", "suspended=>size=4;autoexpire=3600;")
 # A RewriteNumber filter's regex and replacement, one dialplan ID per rule, named by the rule's route htable entry;
 # and each number format's rule each way (IDs below 1000), named by the peer htable's p::<peer>::dpfrom and ::dpto
 # and f::<set>::dpfrom and ::dpto.
@@ -185,12 +179,6 @@ modparam("uac", "auth_username_avp", "$avp(auth_user)")
 modparam("uac", "auth_password_avp", "$avp(auth_pass)")
 modparam("uac", "auth_realm_avp", "$avp(auth_realm)")
 modparam("uac", "restore_mode", "auto")
-
-# Outbound calls (and inbound calls routed on to a Peer) in profiles: fleet_out by the backends' fleet's dispatcher
-# set, peer_out by the Peer, route_out by the rule. The counts are this Kamailio's: a standby that takes over starts
-# from zero. A dialog whose BYE never passes ends after 4 hours.
-modparam("dialog", "profiles_with_value", "fleet_out;peer_out;route_out")
-modparam("dialog", "default_timeout", 14400)
 
 # A failed check answers the request and returns false, rather than ending the script there, so it can be counted.
 modparam("sanity", "autodrop", 0)
@@ -209,14 +197,7 @@ modparam("tm", "remap_503_500", 0)
 #                                             sanity (sanity's own 4xx), uri_scheme (416), untrusted_source
 #                                             (dropped unanswered: not a peer or one of our nodes),
 #                                             unmatched_peer (403), route (a SIPRoute's Reject, or 503 when none of
-#                                             its backends resolves), suspended (a rule's kill switch, 403); and a
-#                                             node's new requests: no_route (403: no outbound rule, or not an INVITE
-#                                             or a Peer's OPTIONS), caller_id (403), fleet_limit (503),
-#                                             destination (403: every Peer's allowedDestinations refused the number),
-#                                             peer_limit (503: every Peer left was at its maxCalls), no_destination
-#                                             (503: no Peer had a destination up)
-#   kamailio_caller_id_total{route,outcome}   outbound calls' caller IDs: kept (in the rule's list), replaced (by
-#                                             its default), refused
+#                                             its backends resolves)
 #   kamailio_node_silent_timeouts_total       a node didn't answer a request within DS_FR_TIMER
 #   kamailio_silent_drops_total{cause}        every node tried stayed silent and the caller got 408: cause request
 #                                             when a node answered another call meanwhile (the nodes are up and
@@ -231,13 +212,6 @@ modparam("xhttp_prom", "prom_counter", "name=silent_drops_total; label=cause")
 #                                             stops: set at its first change, so a destination that has never
 #                                             changed (or is never probed) has no series
 modparam("xhttp_prom", "prom_gauge", "name=peer_destination_up; label=peer:uri")
-modparam("xhttp_prom", "prom_counter", "name=caller_id_total; label=route:outcome")
-#   kamailio_outbound_route_calls{route}      calls up (or being set up) by an outbound rule, or an inbound rule to a
-#   kamailio_outbound_fleet_calls{fleet}      Peer; by the fleet whose backends placed them; by the Peer they went to.
-#   kamailio_outbound_peer_calls{peer}        Set from the dialog profiles as calls start and end.
-modparam("xhttp_prom", "prom_gauge", "name=outbound_route_calls; label=route")
-modparam("xhttp_prom", "prom_gauge", "name=outbound_fleet_calls; label=fleet")
-modparam("xhttp_prom", "prom_gauge", "name=outbound_peer_calls; label=peer")
 # When a node last answered anything relayed to it (any reply, 100 Trying included), in seconds since the epoch.
 modparam("pv", "shvset", "node_answered=i:0")
 
@@ -307,7 +281,6 @@ request_route {
 		# (A request sent straight here, with no Route, has none: hdr(Route) would be an error to read.)
 		if (is_present_hf("Route")) {
 			$avp(dpeer) = $(hdr(Route){nameaddr.uri}{uri.param,ep});
-			$avp(drule) = $(hdr(Route){nameaddr.uri}{uri.param,er});
 		}
 		if (loose_route()) {
 			t_set_fr(FR_INV_TIMER, RELAY_FR_TIMER);
@@ -356,25 +329,15 @@ request_route {
 	remove_hf("Route");
 	record_route();
 
-	# From a FreeSWITCH node, out of a dialog, toward a peer, from our fixed address: an OPTIONS to a Peer by name (a
-	# keepalive) goes to its destinations; an INVITE to the Peers of the inbound rule that sent its call, or of the
-	# outbound rule its number takes (route(FROM_NODE_INVITE)). Anything else is refused: default deny. A draining
-	# Kamailio still takes these.
+	# From a FreeSWITCH node toward a peer: relay to the request URI, or to a Peer's destinations when its host is
+	# the Peer's name, from our fixed address. A draining Kamailio still relays these: they belong to calls already
+	# up (a transfer, say).
 	if (route(FROM_NODE)) {
 		t_set_fr(FR_INV_TIMER, RELAY_FR_TIMER);
 		route(TO_PEERS);
-		if (is_method("OPTIONS") && $sht(peer=>set::$rd) != $null) {
-			route(PEER_SET);
-			route(TOWARD_PEER);
-			route(RELAY);
-		}
-		if (!is_method("INVITE")) {
-			$var(code) = 403;
-			$var(reason) = "No Route";
-			$var(why) = "no_route";
-			route(REFUSE);
-		}
-		route(FROM_NODE_INVITE);
+		route(PEER_SET);
+		route(TOWARD_PEER);
+		route(RELAY);
 	}
 
 	if ($shv(draining) == 1) {
@@ -473,16 +436,9 @@ route[SIPROUTE] {
 	return -1;
 }
 
-# Applies the rule in $var(rule): refuses the call (a Reject, or the kill switch), or rewrites its number, adds its
-# headers and X-Edge-Route, and sets $var(ds) to its backends' sets; a rule to a Peer keeps spec.dispatch's, and adds
-# X-Edge-To-Peer for the fleet to bridge the call back out to it.
+# Applies the rule in $var(rule): refuses the call, or rewrites its number, adds its headers and X-Edge-Route, and
+# sets $var(ds) to its backends' sets.
 route[ROUTED] {
-	if (route(SUSPENDED)) {
-		prom_counter_inc("rejected_requests_total", "1", "suspended");
-		xlog("L_INFO", "refused $rm from $si:$sp to $rU: route $var(rule) is suspended (Call-ID $ci)\n");
-		sl_send_reply("403", "Route Suspended");
-		exit;
-	}
 	if ($sht(route=>r::$var(rule)::reject) != $null) {
 		prom_counter_inc("rejected_requests_total", "1", "route");
 		xlog("L_INFO", "refused $rm from $si:$sp to $rU: route $var(rule) (Call-ID $ci)\n");
@@ -502,317 +458,7 @@ route[ROUTED] {
 		$var(i) = $var(i) + 1;
 	}
 	append_hf("X-Edge-Route: $var(rule)\r\n");
-	if ($sht(route=>r::$var(rule)::p::0) != $null) {
-		append_hf("X-Edge-To-Peer: $sht(route=>r::$var(rule)::p::0)\r\n");
-	} else {
-		$var(ds) = $sht(route=>r::$var(rule)::ds);
-	}
-}
-
-# Whether the rule in $var(rule) is suspended: the operator's at-once setting if it has one, else the route table's.
-route[SUSPENDED] {
-	if ($sht(suspended=>$var(rule)) != $null) {
-		if ($sht(suspended=>$var(rule)) == "1") {
-			return 1;
-		}
-		return -1;
-	}
-	if ($sht(route=>r::$var(rule)::suspended) != $null) {
-		return 1;
-	}
-	return -1;
-}
-
-# A new INVITE from a node ($var(nodeset)): an inbound rule's call bridged back out to its Peer (X-Edge-Route names a
-# rule whose first Peer is the Request-URI host; FreeSWITCH copies the header from the call's inbound leg, and the
-# backend context removes it from backends' calls), with the caller's number passed through; or a call a backend
-# placed, which an outbound rule must allow (route(OUTBOUND)). Either goes to the rule's Peers in order, each with
-# its own number format, hosts, destination limits, cap and credentials (route(NEXT_PEER), branch_route[TO_PEER]),
-# counted in the dialog profiles.
-route[FROM_NODE_INVITE] {
-	$avp(inbound) = $null;
-	if ($hdr(X-Edge-Route) != $null && $sht(route=>r::$hdr(X-Edge-Route)::p::0) != $null && $sht(route=>r::$hdr(X-Edge-Route)::p::0) == $rd) {
-		$avp(rule) = $hdr(X-Edge-Route);
-		$avp(inbound) = 1;
-		$var(dpa) = 0;
-		$var(dpb) = 0;
-		if ($sht(peer=>f::$var(nodeset)::dpfrom) != $null) {
-			$var(dpa) = $(sht(peer=>f::$var(nodeset)::dpfrom){s.int});
-		}
-		if ($rU != $null) {
-			$var(n) = $rU;
-			route(NUMBER);
-			$rU = $var(n);
-		}
-		$var(n) = $fU;
-		route(NUMBER);
-		$avp(fu) = $var(n);
-		$var(n) = $tU;
-		route(NUMBER);
-		$avp(tu) = $var(n);
-	} else {
-		route(OUTBOUND);
-	}
-	$avp(pi) = 0;
-	$avp(lim) = $null;
-	$avp(dst) = $null;
-	if (!route(NEXT_PEER)) {
-		route(NO_PEER);
-	}
-	dlg_manage();
-	$dlg_var(rule) = $avp(rule);
-	set_dlg_profile("route_out", "$avp(rule)");
-	if ($avp(inbound) == $null) {
-		$dlg_var(fleet) = $var(nodeset);
-		set_dlg_profile("fleet_out", "$var(nodeset)");
-	}
-	$dlg_var(peer) = $avp(topeer);
-	set_dlg_profile("peer_out", "$avp(topeer)");
-	route(GAUGES);
-	t_set_fr(FR_INV_TIMER, DS_FR_TIMER);
-	t_on_branch("TO_PEER");
-	t_on_failure("PEER_FAILOVER");
-	t_on_reply("PEER_REPLY");
-	route(TOWARD_PEER);
-	route(RELAY);
-}
-
-# A call a backend placed: its dial code taken off and its numbers made E.164 (from the fleet's format), the outbound
-# rule it takes into $avp(rule), checked (Reject, the kill switch), and its caller ID (the rule's SetCallerID) and the
-# fleet's outbound limit. Refuses the call when any says no. The backend can't send another number past the check in
-# P-Asserted-Identity and the like: they go.
-route[OUTBOUND] {
-	remove_hf("P-Asserted-Identity");
-	remove_hf("P-Preferred-Identity");
-	remove_hf("Remote-Party-ID");
-	remove_hf("Privacy");
-	remove_hf("Identity");
-	remove_hf("Diversion");
-	$var(code) = "";
-	if ($rU != $null) {
-		$var(n) = $(rU{s.len});
-		if ($var(n) > 8) {
-			$var(n) = 8;
-		}
-		while ($var(n) > 0 && $var(code) == "") {
-			$var(c) = $(rU{s.substr,0,$var(n)});
-			if ($sht(route=>oc::$var(nodeset)::$var(c)) != $null || $sht(route=>oc::*::$var(c)) != $null) {
-				$var(code) = $var(c);
-				$rU = $(rU{s.substr,$var(n),0});
-			}
-			$var(n) = $var(n) - 1;
-		}
-	}
-	$var(dpa) = 0;
-	$var(dpb) = 0;
-	if ($sht(peer=>f::$var(nodeset)::dpfrom) != $null) {
-		$var(dpa) = $(sht(peer=>f::$var(nodeset)::dpfrom){s.int});
-	}
-	if ($rU != $null && $rU != "") {
-		$var(n) = $rU;
-		route(NUMBER);
-		$rU = $var(n);
-	}
-	$var(n) = $fU;
-	route(NUMBER);
-	$var(cid) = $var(n);
-	if (!route(OUT_RULE)) {
-		$var(code) = 403;
-		$var(reason) = "No Route";
-		$var(why) = "no_route";
-		route(REFUSE);
-	}
-	$avp(rule) = $var(rule);
-	if (route(SUSPENDED)) {
-		$var(code) = 403;
-		$var(reason) = "Route Suspended";
-		$var(why) = "suspended";
-		route(REFUSE);
-	}
-	if ($sht(route=>r::$var(rule)::reject) != $null) {
-		$var(code) = $(sht(route=>r::$var(rule)::reject){s.int});
-		$var(reason) = $sht(route=>r::$var(rule)::reason);
-		$var(why) = "route";
-		route(REFUSE);
-	}
-	if ($sht(route=>r::$var(rule)::dp) != $null) {
-		$var(dpid) = $(sht(route=>r::$var(rule)::dp){s.int});
-		dp_translate("$var(dpid)", "$rU/$rU");
-	}
-	if ($sht(route=>r::$var(rule)::cid::$var(cid)) != $null) {
-		$var(outcome) = "kept";
-	} else if ($sht(route=>r::$var(rule)::cidd) != $null) {
-		$var(outcome) = "replaced";
-		$var(cid) = $sht(route=>r::$var(rule)::cidd);
-	} else {
-		prom_counter_inc("caller_id_total", "1", "$var(rule)", "refused");
-		$var(code) = 403;
-		$var(reason) = "Caller ID Not Allowed";
-		$var(why) = "caller_id";
-		route(REFUSE);
-	}
-	prom_counter_inc("caller_id_total", "1", "$var(rule)", "$var(outcome)");
-	$avp(fu) = $var(cid);
-	$avp(tu) = $rU;
-	# shortcut: two calls arriving together can both pass at limit-1, and go one over; dialog's own locking can't
-	# hold a check-then-add across both. A bounded overshoot, like a failover's.
-	if ($sht(peer=>f::$var(nodeset)::maxout) != $null) {
-		get_profile_size("fleet_out", "$var(nodeset)", "$var(size)");
-		if ($var(size) >= $(sht(peer=>f::$var(nodeset)::maxout){s.int})) {
-			$var(code) = 503;
-			$var(reason) = "Outbound Limit";
-			$var(why) = "fleet_limit";
-			route(REFUSE);
-		}
-	}
-}
-
-# The outbound rule for $rU from the node's fleet ($var(nodeset)) with dial code $var(code), into $var(rule), as
-# route[SIPROUTE] walks inbound ones, the fleet in place of the peer. A code is matched among its own rules only.
-route[OUT_RULE] {
-	if ($rU == $null || $rU == "") {
-		return -1;
-	}
-	if ($var(code) == "") {
-		$var(sa) = $_s($var(nodeset));
-		$var(sb) = "*";
-	} else {
-		$var(sa) = $_s($var(nodeset)~$var(code));
-		$var(sb) = $_s(*~$var(code));
-	}
-	if ($sht(route=>out::$var(sa)::u::$rU) != $null) {
-		$var(rule) = $sht(route=>out::$var(sa)::u::$rU);
-		return 1;
-	}
-	if ($sht(route=>out::$var(sb)::u::$rU) != $null) {
-		$var(rule) = $sht(route=>out::$var(sb)::u::$rU);
-		return 1;
-	}
-	$var(n) = $(rU{s.len});
-	if ($var(n) > 16) {
-		$var(n) = 16;
-	}
-	while ($var(n) > 0) {
-		$var(p) = $(rU{s.substr,0,$var(n)});
-		if ($sht(route=>out::$var(sa)::p::$var(p)) != $null) {
-			$var(rule) = $sht(route=>out::$var(sa)::p::$var(p));
-			return 1;
-		}
-		if ($sht(route=>out::$var(sb)::p::$var(p)) != $null) {
-			$var(rule) = $sht(route=>out::$var(sb)::p::$var(p));
-			return 1;
-		}
-		$var(n) = $var(n) - 1;
-	}
-	return -1;
-}
-
-# Refuses a node's request with $var(code) $var(reason), a Reason header with both, counted as $var(why).
-route[REFUSE] {
-	prom_counter_inc("rejected_requests_total", "1", "$var(why)");
-	xlog("L_INFO", "refused $rm from node $si to $rU: $var(reason) (Call-ID $ci)\n");
-	append_to_reply("Reason: SIP;cause=$var(code);text=\"$var(reason)\"\r\n");
-	sl_send_reply("$var(code)", "$var(reason)");
-	exit;
-}
-
-# The next of the rule's Peers ($avp(rule)'s, from index $avp(pi)) that can take the call: its destination limits
-# allow the number ($rU, E.164 by now), it is under its cap, and it has a destination up, which goes into $du. Sets
-# $avp(topeer) and returns true, or returns false, noting in $avp(dst) and $avp(lim) why Peers were passed over.
-route[NEXT_PEER] {
-	while ($sht(route=>r::$avp(rule)::p::$avp(pi)) != $null) {
-		$var(peer) = $sht(route=>r::$avp(rule)::p::$avp(pi));
-		$avp(pi) = $avp(pi) + 1;
-		$var(ok) = 1;
-		if (!route(DESTINATION_ALLOWED)) {
-			$avp(dst) = 1;
-			$var(ok) = 0;
-		}
-		if ($var(ok) == 1 && $sht(peer=>p::$var(peer)::max) != $null) {
-			get_profile_size("peer_out", "$var(peer)", "$var(size)");
-			if ($var(size) >= $(sht(peer=>p::$var(peer)::max){s.int})) {
-				$avp(lim) = 1;
-				$var(ok) = 0;
-			}
-		}
-		if ($var(ok) == 1 && $sht(peer=>set::$var(peer)) != $null) {
-			$var(set) = $(sht(peer=>set::$var(peer)){s.int});
-			if (ds_select_dst("$var(set)", "8")) {
-				$avp(topeer) = $var(peer);
-				$avp(authed) = $null;
-				return 1;
-			}
-		}
-	}
-	return -1;
-}
-
-# No Peer of the rule could take the call: 503 when one was at its cap, 403 when one refused the number, else 503.
-route[NO_PEER] {
-	if ($avp(lim) != $null) {
-		$var(code) = 503;
-		$var(reason) = "Peer Limit";
-		$var(why) = "peer_limit";
-	} else if ($avp(dst) != $null) {
-		$var(code) = 403;
-		$var(reason) = "Destination Not Allowed";
-		$var(why) = "destination";
-	} else {
-		$var(code) = 503;
-		$var(reason) = "No Peer Destination Available";
-		$var(why) = "no_destination";
-	}
-	route(REFUSE);
-}
-
-# Whether Peer $var(peer)'s allowedDestinations take $rU: the longest prefix it lists decides (1 allowed, 0 except);
-# a Peer without them takes any number.
-route[DESTINATION_ALLOWED] {
-	if ($sht(peer=>p::$var(peer)::ad) == $null) {
-		return 1;
-	}
-	if ($rU == $null) {
-		return -1;
-	}
-	$var(n) = $(rU{s.len});
-	if ($var(n) > 16) {
-		$var(n) = 16;
-	}
-	while ($var(n) > 0) {
-		$var(p) = $(rU{s.substr,0,$var(n)});
-		if ($sht(peer=>p::$var(peer)::ad::$var(p)) != $null) {
-			if ($sht(peer=>p::$var(peer)::ad::$var(p)) == "1") {
-				return 1;
-			}
-			return -1;
-		}
-		$var(n) = $var(n) - 1;
-	}
-	return -1;
-}
-
-# The outbound gauges, from the dialog's profiles. In a dialog's end and failed events it has left them already.
-route[GAUGES] {
-	if ($dlg_var(rule) != $null) {
-		get_profile_size("route_out", "$dlg_var(rule)", "$var(size)");
-		prom_gauge_set("outbound_route_calls", "$var(size)", "$dlg_var(rule)");
-	}
-	if ($dlg_var(fleet) != $null) {
-		get_profile_size("fleet_out", "$dlg_var(fleet)", "$var(size)");
-		prom_gauge_set("outbound_fleet_calls", "$var(size)", "$sht(peer=>f::$dlg_var(fleet)::name)");
-	}
-	if ($dlg_var(peer) != $null) {
-		get_profile_size("peer_out", "$dlg_var(peer)", "$var(size)");
-		prom_gauge_set("outbound_peer_calls", "$var(size)", "$dlg_var(peer)");
-	}
-}
-
-event_route[dialog:end] {
-	route(GAUGES);
-}
-
-event_route[dialog:failed] {
-	route(GAUGES);
+	$var(ds) = $sht(route=>r::$var(rule)::ds);
 }
 
 # Whether any set has an active node.
@@ -1065,58 +711,6 @@ branch_route[TO_FLEET] {
 	}
 }
 
-# Each branch toward a Peer of a rule ($avp(topeer), its destination in $du): the call's numbers, E.164 by now, in
-# the Peer's format; the Request-URI host the Peer's own (hosts.requestURI) or the destination's; From with the
-# Peer's From host (an outbound call's with the caller ID and no display name); To with its Request-URI host; and the
-# Peer and rule in Record-Route for the dialog's later requests.
-branch_route[TO_PEER] {
-	$var(dpa) = 0;
-	$var(dpb) = 0;
-	if ($sht(peer=>p::$avp(topeer)::dpto) != $null) {
-		$var(dpb) = $(sht(peer=>p::$avp(topeer)::dpto){s.int});
-	}
-	if ($rU != $null) {
-		$var(n) = $rU;
-		route(NUMBER);
-		$rU = $var(n);
-	}
-	if ($sht(peer=>p::$avp(topeer)::ruri) != $null) {
-		$rd = $sht(peer=>p::$avp(topeer)::ruri);
-		$rp = $null;
-	} else {
-		$rd = $(du{uri.host});
-		if ($(du{uri.port}) != "") {
-			$rp = $(du{uri.port});
-		} else {
-			$rp = $null;
-		}
-	}
-	$var(n) = $avp(fu);
-	route(NUMBER);
-	$var(user) = $var(n);
-	$avp(host) = $sht(peer=>p::$avp(topeer)::from);
-	$var(uri) = $fu;
-	route(URI);
-	if ($avp(inbound) == $null) {
-		uac_replace_from("", "$var(uri)");
-	} else if ($var(uri) != $fu) {
-		uac_replace_from("$var(uri)");
-	}
-	$var(n) = $avp(tu);
-	route(NUMBER);
-	$var(user) = $var(n);
-	$avp(host) = $sht(peer=>p::$avp(topeer)::ruri);
-	$var(uri) = $tu;
-	route(URI);
-	if ($var(uri) != $tu) {
-		uac_replace_to("$var(uri)");
-	}
-	add_rr_param(";ep=$avp(topeer)");
-	if ($sht(cred=>r::$avp(rule)::$avp(topeer)::user) != $null) {
-		add_rr_param(";er=$avp(rule)");
-	}
-}
-
 # Rewrites the number in $var(n): to E.164 by dialplan ID $var(dpa), then from E.164 by $var(dpb) (0: none). A user
 # that isn't a number in the format (a name) matches no rule and stays as it is.
 route[NUMBER] {
@@ -1168,10 +762,6 @@ route[IN_DIALOG] {
 	$var(dpb) = 0;
 	if (route(FROM_NODE)) {
 		$avp(topeer) = $avp(dpeer);
-		$avp(rule) = $null;
-		if ($avp(drule) != $null && $avp(drule) != "") {
-			$avp(rule) = $avp(drule);
-		}
 		route(TOWARD_PEER);
 		t_on_failure("PEER_AUTH");
 		if ($sht(peer=>f::$var(nodeset)::dpfrom) != $null) {
@@ -1289,24 +879,7 @@ failure_route[PEER_FAILOVER] {
 	route(ANSWER_CHALLENGE);
 	if (t_check_status("503") || (t_branch_timeout() && !t_branch_replied())) {
 		$avp(authed) = $null;
-		if ($avp(rule) != $null) {
-			# A rule's Peers: the Peer's next destination, then the next Peer, moved in the dialog's peer profile.
-			if (ds_next_dst()) {
-				t_on_failure("PEER_FAILOVER");
-				t_on_branch("TO_PEER");
-				route(RELAY);
-			}
-			$var(was) = $avp(topeer);
-			if (route(NEXT_PEER)) {
-				unset_dlg_profile("peer_out", "$var(was)");
-				$dlg_var(peer) = $avp(topeer);
-				set_dlg_profile("peer_out", "$avp(topeer)");
-				route(GAUGES);
-				t_on_failure("PEER_FAILOVER");
-				t_on_branch("TO_PEER");
-				route(RELAY);
-			}
-		} else if ($sht(peer=>p::$avp(topeer)::ruri) != $null) {
+		if ($sht(peer=>p::$avp(topeer)::ruri) != $null) {
 			if (ds_next_dst()) {
 				t_on_failure("PEER_FAILOVER");
 				route(RELAY);
@@ -1326,33 +899,21 @@ failure_route[PEER_AUTH] {
 	route(ANSWER_CHALLENGE);
 }
 
-# A 401 or 407 from the peer $avp(topeer), answered once with its credentials (cred htable): the call's rule's for
-# that Peer if it has its own (r::<rule>::<peer>::), else the Peer's; so the node never sees it. With none, or when the
-# answer is challenged again (a wrong password), the challenge goes back to the node.
+# A 401 or 407 from the peer $avp(topeer), answered once with its credentials (cred htable), so the node never sees
+# it. With none, or when the answer is challenged again (a wrong password), the challenge goes back to the node.
 route[ANSWER_CHALLENGE] {
-	if (!t_check_status("401|407") || $avp(authed) != $null) {
-		return;
-	}
-	$var(ck) = $avp(topeer);
-	if ($avp(rule) != $null && $sht(cred=>r::$avp(rule)::$avp(topeer)::user) != $null) {
-		$var(ck) = "r::" + $avp(rule) + "::" + $avp(topeer);
-	}
-	if ($sht(cred=>$var(ck)::user) == $null) {
+	if (!t_check_status("401|407") || $avp(authed) != $null || $sht(cred=>$avp(topeer)::user) == $null) {
 		return;
 	}
 	$avp(authed) = 1;
-	$avp(auth_user) = $sht(cred=>$var(ck)::user);
-	$avp(auth_pass) = $sht(cred=>$var(ck)::pass);
-	if ($sht(cred=>$var(ck)::realm) != $null) {
-		$avp(auth_realm) = $sht(cred=>$var(ck)::realm);
+	$avp(auth_user) = $sht(cred=>$avp(topeer)::user);
+	$avp(auth_pass) = $sht(cred=>$avp(topeer)::pass);
+	if ($sht(cred=>$avp(topeer)::realm) != $null) {
+		$avp(auth_realm) = $sht(cred=>$avp(topeer)::realm);
 	}
 	if (uac_auth()) {
 		xlog("L_INFO", "answered Peer $avp(topeer)'s $T_reply_code for $rm (Call-ID $ci)\n");
 		t_on_failure("PEER_FAILOVER");
-		# A rule's new call: the retry is a new branch, which needs its From and To written again.
-		if ($avp(rule) != $null && !has_totag()) {
-			t_on_branch("TO_PEER");
-		}
 		route(RELAY);
 	}
 	xlog("L_WARN", "could not answer Peer $avp(topeer)'s $T_reply_code for $rm (Call-ID $ci)\n");

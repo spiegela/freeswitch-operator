@@ -48,8 +48,6 @@ func main() {
 		err = reportCard(os.Args[2:])
 	case "blackout":
 		err = blackout(os.Args[2:])
-	case "send":
-		err = send(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -69,8 +67,6 @@ func usage() {
   sipbench validate [scenario files or dirs...]      parse and check scenarios without running them
   sipbench report-card [flags]                       write the report card from run reports and the record
   sipbench blackout -address IP -for DURATION        take this host dark (run on a node, by the runner)
-  sipbench send -to HOST:PORT                        send the raw message in SIPBENCH_SEND_MESSAGE
-                                                     (run in a pod, by the runner)
 
 run -h lists the flags.`)
 }
@@ -134,6 +130,12 @@ func run(args []string) (int, error) {
 	callTracer := fs.String("call-tracer", env("SIPBENCH_CALL_TRACER", ""),
 		"a call tracer's HEP address (host:port) to copy each call's SIP to, which exports its spans to the runner "+
 			"at http://127.0.0.1:4318/v1/traces; adds the call-trace capability. Empty: call-trace scenarios skip")
+	cdrDSN := fs.String("cdr-dsn", env("SIPBENCH_CDR_DSN", ""),
+		"the PostgreSQL the call tracer (-call-tracer) writes its call detail records to, as a pgx connection string; "+
+			"adds the cdr capability. Empty: cdr scenarios skip")
+	edgeCapture := fs.Bool("edge-capture", env("SIPBENCH_EDGE_CAPTURE", "") == envTrue,
+		"the edge sends HEP copies of its SIP to a call tracer writing to -cdr-dsn too; adds the edge-capture "+
+			"capability, for cdr checks on calls through the edge")
 	eslAddr := fs.String("esl", env("SIPBENCH_ESL", "freeswitch:8021"),
 		"FreeSWITCH event socket; empty disables setup/teardown")
 	eslPass := fs.String("esl-password", env("SIPBENCH_ESL_PASSWORD", "ClueCon"), "event socket password")
@@ -148,7 +150,7 @@ func run(args []string) (int, error) {
 	prom := fs.String("prometheus", env("SIPBENCH_PROMETHEUS", ""),
 		"Prometheus HTTP API the scenarios' metric checks query, e.g. http://prometheus:9090; empty skips them")
 	only := fs.String("run", env("SIPBENCH_RUN", ""), "only run scenarios whose name matches this regexp")
-	short := fs.Bool("short", env("SIPBENCH_SHORT", "") == "true", "skip the scenarios marked long")
+	short := fs.Bool("short", env("SIPBENCH_SHORT", "") == envTrue, "skip the scenarios marked long")
 	parallel := fs.Int("parallel", 1, "run up to this many scenarios at once that leave the edge and the network "+
 		"alone (no setup, actions, impairments or metric checks; SIPBENCH_PARALLEL); the rest run one at a time after them")
 	jsonOut := fs.String("json", env("SIPBENCH_JSON", ""),
@@ -172,7 +174,7 @@ func run(args []string) (int, error) {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lv}))
 	slog.SetDefault(log) // the SIP and media libraries log through the default logger
 	// SIPBENCH_SIP_DEBUG=true logs every SIP message sent and received (at debug level, so with -log-level debug).
-	sip.SIPDebug = os.Getenv("SIPBENCH_SIP_DEBUG") == "true"
+	sip.SIPDebug = os.Getenv("SIPBENCH_SIP_DEBUG") == envTrue
 
 	ss, err := load(fs.Args())
 	if err != nil {
@@ -195,13 +197,9 @@ func run(args []string) (int, error) {
 		if fl, err = fleet.Connect(*fleetRef); err != nil {
 			return 2, err
 		}
-		if !capSet["fleet"] {
-			capSet["fleet"] = true
-			capList = append(capList, "fleet")
-		}
-		if *blackoutImage != "" && !capSet[scenario.BlackoutCapability] {
-			capSet[scenario.BlackoutCapability] = true
-			capList = append(capList, scenario.BlackoutCapability)
+		offer(capSet, &capList, "fleet")
+		if *blackoutImage != "" {
+			offer(capSet, &capList, scenario.BlackoutCapability)
 		}
 		// Crash and move scenarios check the fleet recovers its calls when FreeSWITCH starts: on a fleet that
 		// doesn't, they'd fail on what it can't do, so they're skipped instead.
@@ -211,18 +209,21 @@ func run(args []string) (int, error) {
 		if rerr != nil {
 			return 2, fmt.Errorf("reading whether the fleet recovers its calls: %w", rerr)
 		}
-		if recovers && !capSet[scenario.CallRecoveryCapability] {
-			capSet[scenario.CallRecoveryCapability] = true
-			capList = append(capList, scenario.CallRecoveryCapability)
+		if recovers {
+			offer(capSet, &capList, scenario.CallRecoveryCapability)
 		}
 	}
-	if *lkAgent != "" && !capSet[scenario.LiveKitCapability] {
-		capSet[scenario.LiveKitCapability] = true
-		capList = append(capList, scenario.LiveKitCapability)
+	if *lkAgent != "" {
+		offer(capSet, &capList, scenario.LiveKitCapability)
 	}
-	if *callTracer != "" && !capSet[scenario.CallTraceCapability] {
-		capSet[scenario.CallTraceCapability] = true
-		capList = append(capList, scenario.CallTraceCapability)
+	if *callTracer != "" {
+		offer(capSet, &capList, scenario.CallTraceCapability)
+		if *cdrDSN != "" {
+			offer(capSet, &capList, scenario.CDRCapability)
+			if *edgeCapture {
+				offer(capSet, &capList, scenario.EdgeCaptureCapability)
+			}
+		}
 	}
 	slices.Sort(capList)
 
@@ -230,7 +231,7 @@ func run(args []string) (int, error) {
 	defer stop()
 
 	r := runner.New(runner.Config{
-		Edge: *edge, MockURL: *mockURL, MockSIP: *mockSIP, LKAgentURL: *lkAgent, CallTracer: *callTracer,
+		Edge: *edge, MockURL: *mockURL, MockSIP: *mockSIP, LKAgentURL: *lkAgent, CallTracer: *callTracer, CDRDSN: *cdrDSN,
 		ESL: *eslAddr, ESLPassword: *eslPass, TargetListen: *target, Caps: capSet, Fleet: fl, BlackoutImage: *blackoutImage,
 		PrometheusURL: strings.TrimRight(*prom, "/"), Log: log,
 	})
@@ -368,3 +369,14 @@ func runAll(ctx context.Context, r *runner.Runner, ss []*scenario.Scenario, para
 	}
 	return out
 }
+
+// offer adds a capability the run provides, unless -caps named it already.
+func offer(capSet map[string]bool, capList *[]string, c string) {
+	if !capSet[c] {
+		capSet[c] = true
+		*capList = append(*capList, c)
+	}
+}
+
+// envTrue is the value that turns on a boolean set from the environment.
+const envTrue = "true"

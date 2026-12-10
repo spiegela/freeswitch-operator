@@ -4,8 +4,8 @@ description: >
   A Peer shaped like TeamUp: it sends national numbers (10 digits) and takes 1 plus 10 with no +, from a name
   (sbc.instruments.com), not an address, and challenges every call (407). Its 10-digit called and calling numbers
   reach the backend in E.164, stamped X-Edge-Refer: edge, with its Diversion unchanged; a calling
-  number already in E.164 is kept, and a 20-character name passes unchanged. A call an inbound route sends to it
-  (FreeSWITCH back out through Kamailio to the mock, playing TeamUp) reaches it as 1 plus 10 from sbc.instruments.com, with the
+  number already in E.164 is kept, and a 20-character name passes unchanged. A call to it (FreeSWITCH back out
+  through Kamailio to the mock, playing TeamUp) reaches it as 1 plus 10 from sbc.instruments.com, with the
   challenge answered at the edge from the Peer's Secret, our User-Agent, and none of the edge's own headers. No
   Kamailio restart or roll.
 requires: [proxy, fleet, mock]
@@ -18,13 +18,6 @@ peers:
     destinations:
       - endpoint: mock
         healthCheck: false
-routes:
-  - name: to-teamup
-    rules:
-      - name: back
-        matches: [{number: {prefix: "+15555550101"}}]
-        backendRefs: [{kind: Peer, name: teamup}]
-    expect: {Accepted: "True", ResolvedRefs: "True"}
 backend:
   routes:
     "+15555550100":
@@ -77,7 +70,7 @@ calls:
       tonesHeard: [1000]
       backend: {answered: true}
   - id: one-plus-ten-out
-    to: "5555550101"
+    to: peer+teamup++15555550101
     from: "5555550123"
     steps: [{wait: {ms: 1500}}, {hangup: {}}]
     expect:

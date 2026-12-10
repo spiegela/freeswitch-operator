@@ -37,22 +37,10 @@ func runScript(t *testing.T, name, status, sofia string, env ...string) (int, st
 		}
 	}
 	// The command is fs_cli's last argument; FAKE_ARGS, when set, collects every call's arguments. FAKE_MISS, when
-	// set, names a file the first call creates, answering nothing. A bgapi reload answers at once, and FreeSWITCH's
-	// global variable (a file in FAKE_STATE, or bin) gets its output in the background once FAKE_GATE exists (when
-	// set): "<id> <deprecation line>\n+OK acl reloaded", or with FAKE_RELOAD_FAILS a -ERR, and with FAKE_RELOAD_QUIET
-	// no deprecation line, so +OK follows the id.
+	// set, names a file the first call creates, answering nothing.
 	fake := "#!/bin/sh\nfor a; do last=$a; done\n[ -n \"$FAKE_ARGS\" ] && echo \"$*\" >>\"$FAKE_ARGS\"\n" +
-		"if [ -n \"$FAKE_MISS\" ] && [ ! -e \"$FAKE_MISS\" ]; then : >\"$FAKE_MISS\"; exit 1; fi\n" +
-		"state=${FAKE_STATE:-'" + bin + "'}\ncase \"$last\" in\n  status) cat '" + bin + "/status.out' ;;\n  'sofia status') cat '" + bin + "/sofia.out' ;;\n" +
-		"  'global_getvar freeswitch_operator_reload_'*) cat \"$state/${last#* }\" 2>/dev/null || echo '-ERR no reply' ;;\n" +
-		"  'global_setvar freeswitch_operator_reload_'*=) v=${last#* }; rm -f \"$state/${v%=}\"; echo +OK ;;\n" +
-		"  'bgapi expand global_setvar freeswitch_operator_reload_'*'${reloadacl(reloadxml)}')\n" +
-		"    v=${last#bgapi expand global_setvar }; v=${v%%=*}; id=${last#*=}; id=${id%% *}\n" +
-		"    r='+OK acl reloaded'; [ -n \"$FAKE_RELOAD_FAILS\" ] && r='-ERR [broken]'\n" +
-		"    [ -z \"$FAKE_RELOAD_QUIET\" ] && r=\"This option is deprecated, we now always reloadxml.\n$r\"\n" +
-		"    ( n=0; while [ -n \"$FAKE_GATE\" ] && [ ! -e \"$FAKE_GATE\" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done\n" +
-		"      printf '%s %s\\n' \"$id\" \"$r\" >\"$state/$v\" ) </dev/null >/dev/null 2>&1 &\n" +
-		"    echo '+OK Job-UUID: 1' ;;\nesac\n"
+		"if [ -n \"$FAKE_MISS\" ] && [ ! -e \"$FAKE_MISS\" ]; then : >\"$FAKE_MISS\"; exit 1; fi\ncase \"$last\" in\n  status) cat '" + bin + "/status.out' ;;\n  'sofia status') cat '" + bin + "/sofia.out' ;;\n" +
+		"  'reloadacl reloadxml') [ -z \"$FAKE_RELOAD_FAILS\" ] && echo '+OK acl reloaded' ;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(bin, "fs_cli"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -118,121 +106,35 @@ func TestReadyScriptRunsTheStartupChecks(t *testing.T) {
 func TestReadyScriptLoadsKamailiosAddresses(t *testing.T) {
 	dir := t.TempDir()
 	sources, loaded, args := filepath.Join(dir, "sources"), filepath.Join(dir, "loaded"), filepath.Join(dir, "args")
-	ready := readyWithReloads(t, dir, sources, loaded, args)
+	ready := func(extra ...string) (int, string) {
+		return runScript(t, readyScriptName, fsReady, sofiaTwoProfiles, append([]string{"FS_SIP_PORT=5060",
+			"FS_KAMAILIO_SOURCES_FILE=" + sources, "FS_KAMAILIO_SOURCES_LOADED=" + loaded, "FAKE_ARGS=" + args}, extra...)...)
+	}
+	reloads := func() int {
+		b, _ := os.ReadFile(args)
+		return strings.Count(string(b), "reloadacl reloadxml")
+	}
 	if code, out := ready(); code == 0 || !strings.Contains(out, "Kamailio") {
 		t.Fatalf("no list yet: exit %d %q", code, out)
 	}
 	if err := os.WriteFile(sources, []byte("10.0.0.5\n10.0.0.6"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := ready("FAKE_RELOAD_QUIET=1"); code != 0 || reloads(args) != 1 {
-		t.Fatalf("new list, +OK right after the id: exit %d %q, %d reloads", code, out, reloads(args))
+	if code, out := ready("FAKE_RELOAD_FAILS=1"); code == 0 || !strings.Contains(out, "reloading") {
+		t.Fatalf("failed reload: exit %d %q", code, out)
 	}
-	if code, out := ready(); code != 0 || reloads(args) != 1 {
-		t.Fatalf("same list: exit %d %q, %d reloads, want no more", code, out, reloads(args))
+	if code, out := ready(); code != 0 || reloads() != 2 {
+		t.Fatalf("new list: exit %d %q, %d reloads", code, out, reloads())
+	}
+	if code, out := ready(); code != 0 || reloads() != 2 {
+		t.Fatalf("same list: exit %d %q, %d reloads, want no more", code, out, reloads())
 	}
 	if err := os.WriteFile(sources, []byte("10.0.0.7"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := ready(); code != 0 || reloads(args) != 2 {
-		t.Fatalf("changed list: exit %d %q, %d reloads", code, out, reloads(args))
+	if code, out := ready(); code != 0 || reloads() != 3 {
+		t.Fatalf("changed list: exit %d %q, %d reloads", code, out, reloads())
 	}
-}
-
-// A reload slower than the probe's timeout isn't issued again by the probes that wait for it, and the node turns
-// ready once it lands.
-func TestReadyScriptWaitsOutASlowReload(t *testing.T) {
-	dir := t.TempDir()
-	sources, loaded, args, gate := filepath.Join(dir, "sources"), filepath.Join(dir, "loaded"), filepath.Join(dir, "args"),
-		filepath.Join(dir, "landed")
-	if err := os.WriteFile(sources, []byte("10.0.0.5"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ready := readyWithReloads(t, dir, sources, loaded, args)
-	start := time.Now()
-	for i := range 2 {
-		if code, out := ready("FAKE_GATE=" + gate); code == 0 || !strings.Contains(out, "still reloading") {
-			t.Fatalf("probe %d with the reload in flight: exit %d %q", i+1, code, out)
-		}
-	}
-	if took := time.Since(start); took <= time.Duration(probeTimeoutSeconds)*time.Second {
-		t.Fatalf("the reload was in flight for only %s, not longer than the probe's timeout", took)
-	}
-	if err := os.WriteFile(gate, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(300 * time.Millisecond)
-	if code, out := ready("FAKE_GATE=" + gate); code != 0 || reloads(args) != 1 {
-		t.Fatalf("reload landed: exit %d %q, %d reloads, want 1", code, out, reloads(args))
-	}
-}
-
-// A list that changes while its reload is in flight is reloaded at once, and the node turns ready on the newer
-// reload's answer even when the older reload finishes last.
-func TestReadyScriptReloadsAListChangedMidReload(t *testing.T) {
-	dir := t.TempDir()
-	sources, loaded, args := filepath.Join(dir, "sources"), filepath.Join(dir, "loaded"), filepath.Join(dir, "args")
-	first, second := filepath.Join(dir, "first-landed"), filepath.Join(dir, "second-landed")
-	write := func(f, body string) {
-		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(sources, "10.0.0.5")
-	ready := readyWithReloads(t, dir, sources, loaded, args)
-	if code, out := ready("FAKE_GATE=" + first); code == 0 || !strings.Contains(out, "still reloading") {
-		t.Fatalf("first list in flight: exit %d %q", code, out)
-	}
-	time.Sleep(time.Second) // ids are seconds
-	write(sources, "10.0.0.6")
-	if code, out := ready("FAKE_GATE=" + second); code == 0 || !strings.Contains(out, "still reloading") || reloads(args) != 2 {
-		t.Fatalf("changed list in flight: exit %d %q, %d reloads", code, out, reloads(args))
-	}
-	write(second, "")
-	time.Sleep(300 * time.Millisecond)
-	write(first, "")
-	time.Sleep(300 * time.Millisecond)
-	if code, out := ready(); code != 0 || reloads(args) != 2 {
-		t.Fatalf("both landed, the first last: exit %d %q, %d reloads", code, out, reloads(args))
-	}
-}
-
-// A reload that fails never records the list as loaded: each probe says why and issues it again.
-func TestReadyScriptRetriesAFailedReload(t *testing.T) {
-	dir := t.TempDir()
-	sources, loaded, args := filepath.Join(dir, "sources"), filepath.Join(dir, "loaded"), filepath.Join(dir, "args")
-	if err := os.WriteFile(sources, []byte("10.0.0.5"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ready := readyWithReloads(t, dir, sources, loaded, args)
-	for i := range 2 {
-		if code, out := ready("FAKE_RELOAD_FAILS=1"); code == 0 || !strings.Contains(out, "failed: -ERR [broken]") ||
-			reloads(args) != i+1 {
-			t.Fatalf("probe %d with a failing reload: exit %d %q, %d reloads", i+1, code, out, reloads(args))
-		}
-	}
-	if _, err := os.Stat(loaded); err == nil {
-		t.Fatal("a failed reload recorded the list as loaded")
-	}
-	if code, out := ready(); code != 0 || reloads(args) != 3 {
-		t.Fatalf("reload fixed: exit %d %q, %d reloads", code, out, reloads(args))
-	}
-}
-
-// readyWithReloads runs the ready script on the given list and loaded copy, keeping FreeSWITCH's global variable
-// across runs in dir and collecting fs_cli's calls in args.
-func readyWithReloads(t *testing.T, dir, sources, loaded, args string) func(...string) (int, string) {
-	return func(extra ...string) (int, string) {
-		return runScript(t, readyScriptName, fsReady, sofiaTwoProfiles, append([]string{"FS_SIP_PORT=5060",
-			"FS_KAMAILIO_SOURCES_FILE=" + sources, "FS_KAMAILIO_SOURCES_LOADED=" + loaded, "FAKE_ARGS=" + args,
-			"FAKE_STATE=" + dir}, extra...)...)
-	}
-}
-
-// reloads counts the reloads issued to the fake fs_cli.
-func reloads(args string) int {
-	b, _ := os.ReadFile(args)
-	return strings.Count(string(b), "bgapi")
 }
 
 // One slow or lost fs_cli answer doesn't fail readiness, which fails on one failed check (so a drain takes the pod

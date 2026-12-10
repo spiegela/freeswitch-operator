@@ -199,10 +199,6 @@ func (f *fanoutNotifier) ReloadHTable(ctx context.Context, name string, want []s
 	return f.each(func(n DispatcherNotifier) error { return n.ReloadHTable(ctx, name, want) })
 }
 
-func (f *fanoutNotifier) Suspend(ctx context.Context, rules map[string]bool) error {
-	return f.each(func(n DispatcherNotifier) error { return n.Suspend(ctx, rules) })
-}
-
 func (f *fanoutNotifier) ReloadDialplan(ctx context.Context, want []string) error {
 	return f.each(func(n DispatcherNotifier) error { return n.ReloadDialplan(ctx, want) })
 }

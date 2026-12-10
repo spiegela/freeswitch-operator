@@ -19,7 +19,7 @@
     <param name="sip-ip" value="$${local_ip_v4}"/>
     <param name="rtp-ip" value="$${bind_address}"/>
     <param name="sip-port" value="5080"/>
-    <param name="apply-inbound-acl" value="backend"/>
+    <param name="apply-inbound-acl" value="bench"/>
     <param name="auth-calls" value="false"/>
     <!-- vars.xml. enable-chat-api-proto stays unset: FreeSWITCH 1.11.3+ then refuses a MESSAGE to api+<command>. -->
     <param name="enable-chat" value="$${enable_chat}"/>

@@ -74,7 +74,7 @@ sleep 3
 
 invite() { # case [from-octet]: prints the first final reply (not 100 Trying), or nothing
   local m
-  m=$(printf 'INVITE sip:+15550100@carrier-a SIP/2.0\r\nVia: SIP/2.0/UDP 172.30.0.%s:5060;branch=z9hG4bK-peers-%s\r\nFrom: <sip:t@172.30.0.20>;tag=1\r\nTo: <sip:+15550100@carrier-a>\r\nX-Edge-Route: dests/to-a\r\nCall-ID: peers-%s\r\nCSeq: 1 INVITE\r\nContact: <sip:t@172.30.0.20:5060>\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n' \
+  m=$(printf 'INVITE sip:+15550100@carrier-a SIP/2.0\r\nVia: SIP/2.0/UDP 172.30.0.%s:5060;branch=z9hG4bK-peers-%s\r\nFrom: <sip:t@172.30.0.20>;tag=1\r\nTo: <sip:+15550100@carrier-a>\r\nCall-ID: peers-%s\r\nCSeq: 1 INVITE\r\nContact: <sip:t@172.30.0.20:5060>\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n' \
     "${2:-20}" "$1" "$1")
   docker run --rm --network "$net" --ip "172.30.0.${2:-20}" busybox:1.37 \
     sh -c "printf '$m' | nc -u -w 8 -p 5060 172.30.0.10 5060" 2>/dev/null | tr -d '\r' | grep '^SIP/2.0' | grep -v '^SIP/2.0 100' | head -1 || true

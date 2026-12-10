@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -47,21 +46,20 @@ import (
 )
 
 type fakeNotifier struct {
-	mu        sync.Mutex
-	inactive  []string
-	reloads   int
-	loaded    map[int32][]string           // the sets the last reload asked for
-	token     string                       // the bearer token the notifier was built with
-	stale     int                          // reloads still to come that find the old file, as before the kubelet syncs it
-	admitted  []string                     // addresses admitted ahead of a reload, each once
-	sources   []string                     // the address rows the last permissions reload asked for
-	matches   []string                     // the peermatch entries the last htable reload asked for
-	routes    []string                     // the route entries the last route htable reload asked for
-	dialplan  []string                     // the rules the last dialplan reload asked for
-	peers     []string                     // the peer htable entries the last reload asked for
-	cred      []string                     // the cred htable entries (password digests) the last reload asked for
-	targets   map[int32][]dispatcherTarget // what dispatcher.list answers (Targets)
-	suspended map[string]bool              // the kill switches set at once (Suspend)
+	mu       sync.Mutex
+	inactive []string
+	reloads  int
+	loaded   map[int32][]string           // the sets the last reload asked for
+	token    string                       // the bearer token the notifier was built with
+	stale    int                          // reloads still to come that find the old file, as before the kubelet syncs it
+	admitted []string                     // addresses admitted ahead of a reload, each once
+	sources  []string                     // the address rows the last permissions reload asked for
+	matches  []string                     // the peermatch entries the last htable reload asked for
+	routes   []string                     // the route entries the last route htable reload asked for
+	dialplan []string                     // the rules the last dialplan reload asked for
+	peers    []string                     // the peer htable entries the last reload asked for
+	cred     []string                     // the cred htable entries (password digests) the last reload asked for
+	targets  map[int32][]dispatcherTarget // what dispatcher.list answers (Targets)
 }
 
 func (f *fakeNotifier) Targets(context.Context) (map[int32][]dispatcherTarget, error) {
@@ -83,16 +81,6 @@ func (f *fakeNotifier) ReloadHTable(_ context.Context, name string, want []strin
 	default:
 		f.matches = want
 	}
-	return nil
-}
-
-func (f *fakeNotifier) Suspend(_ context.Context, rules map[string]bool) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.suspended == nil {
-		f.suspended = map[string]bool{}
-	}
-	maps.Copy(f.suspended, rules)
 	return nil
 }
 

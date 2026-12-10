@@ -252,11 +252,7 @@ func Handle( //nolint:gocyclo // one dispatch over every script step; splitting 
 			if reason == "" {
 				reason = script.Reason(s.Reject.Code)
 			}
-			var hdrs []sip.Header
-			if s.Reject.Q850 > 0 {
-				hdrs = append(hdrs, sip.NewHeader("Reason", fmt.Sprintf("Q.850;cause=%d", s.Reject.Q850)))
-			}
-			err = d.Respond(s.Reject.Code, reason, nil, hdrs...)
+			err = d.Respond(s.Reject.Code, reason, nil)
 			l.update(func(c *Call) { c.Rejected = s.Reject.Code })
 			finished = true
 		case s.EarlyMedia != nil:

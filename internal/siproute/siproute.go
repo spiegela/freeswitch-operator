@@ -22,27 +22,6 @@ func UserKey(scope, user string) string { return "in::" + scope + "::u::" + user
 // PrefixKey is the key of a number prefix match.
 func PrefixKey(scope, prefix string) string { return "in::" + scope + "::p::" + prefix }
 
-// MaxDialCode is the longest dial code the outbound walk tries, as the API allows.
-const MaxDialCode = 8
-
-// OutUserKey is the key of an outbound exact user match; scope is a fleet's dispatcher set, or AnyPeer, followed by
-// "~<code>" for a match with a dial code (OutScope).
-func OutUserKey(scope, user string) string { return "out::" + scope + "::u::" + user }
-
-// OutPrefixKey is the key of an outbound number prefix match.
-func OutPrefixKey(scope, prefix string) string { return "out::" + scope + "::p::" + prefix }
-
-// OutScope is an outbound match's scope: the fleet's dispatcher set (or AnyPeer for any fleet), and its dial code.
-func OutScope(set, code string) string {
-	if code == "" {
-		return set
-	}
-	return set + "~" + code
-}
-
-// CodeKey marks a dial code that rules from the fleet's set (or AnyPeer) name.
-func CodeKey(set, code string) string { return "oc::" + set + "::" + code }
-
 // RuleKey is the key of one of a rule's settings: ds (the ds_select_routes rule string), reject and reason, dp (its
 // dialplan ID), h::<n> (a header line).
 func RuleKey(id, field string) string { return "r::" + id + "::" + field }
@@ -68,44 +47,6 @@ func Lookup(table map[string]string, peer, user string) (id, key string, ok bool
 		for _, s := range scopes {
 			if id, ok := table[PrefixKey(s, user[:n])]; ok {
 				return id, PrefixKey(s, user[:n]), true
-			}
-		}
-	}
-	return "", "", false
-}
-
-// DialCode is the dial code Kamailio takes off the front of user, a call from the fleet with dispatcher set set: the
-// longest the table names for that set or for any, and the number that is left; "" and user when none.
-func DialCode(table map[string]string, set, user string) (code, rest string) {
-	for n := min(len(user), MaxDialCode); n > 0; n-- {
-		c := user[:n]
-		if _, ok := table[CodeKey(set, c)]; ok {
-			return c, user[n:]
-		}
-		if _, ok := table[CodeKey(AnyPeer, c)]; ok {
-			return c, user[n:]
-		}
-	}
-	return "", user
-}
-
-// LookupOut returns the outbound rule the table gives a call to user (its dial code already taken off, and the number
-// made E.164) from the fleet with dispatcher set set, with dial code code, and the key that picked it: as Lookup, with
-// the fleet in place of the peer.
-func LookupOut(table map[string]string, set, code, user string) (id, key string, ok bool) {
-	if user == "" {
-		return "", "", false
-	}
-	scopes := []string{OutScope(set, code), OutScope(AnyPeer, code)}
-	for _, s := range scopes {
-		if id, ok := table[OutUserKey(s, user)]; ok {
-			return id, OutUserKey(s, user), true
-		}
-	}
-	for n := min(len(user), MaxPrefix); n > 0; n-- {
-		for _, s := range scopes {
-			if id, ok := table[OutPrefixKey(s, user[:n])]; ok {
-				return id, OutPrefixKey(s, user[:n]), true
 			}
 		}
 	}

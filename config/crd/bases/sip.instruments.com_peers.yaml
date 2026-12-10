@@ -48,34 +48,6 @@ spec:
           spec:
             description: spec defines the desired state of Peer
             properties:
-              allowedDestinations:
-                description: |-
-                  allowedDestinations limits the numbers the edge calls at the peer (a customer PBX: nothing international or
-                  premium rate): an E.164 number must start with one of prefixes and none of except, the longer prefix
-                  deciding. A refused number skips the peer; with no other left, the call gets 403 Destination Not Allowed.
-                  Unset: any number its routes send. docs/outbound.md has a recommended list for NANP.
-                properties:
-                  except:
-                    description: 'except: prefixes within those it must not start
-                      with.'
-                    items:
-                      pattern: ^\+[0-9]{1,15}$
-                      type: string
-                    maxItems: 256
-                    type: array
-                    x-kubernetes-list-type: set
-                  prefixes:
-                    description: prefixes the number must start with.
-                    items:
-                      pattern: ^\+[0-9]{1,15}$
-                      type: string
-                    maxItems: 64
-                    minItems: 1
-                    type: array
-                    x-kubernetes-list-type: set
-                required:
-                - prefixes
-                type: object
               authSecretRef:
                 description: |-
                   authSecretRef names a Secret, in the Peer's namespace, with the credentials (keys username and password, and
@@ -188,15 +160,6 @@ spec:
                 x-kubernetes-validations:
                 - message: set exactly one of header and calledNumbers
                   rule: has(self.header) != has(self.calledNumbers)
-              maxCalls:
-                description: |-
-                  maxCalls caps the calls the edge has up with the peer at once, both outbound calls and inbound calls routed to
-                  it: over it, the peer is skipped in a rule's failover order, and the call gets 503 Peer Limit when no other is
-                  left. For a customer PBX, so a fault on our side can't spend its trunk. Unset: no cap. The count is the
-                  active Kamailio's, and starts from zero when a standby takes over.
-                format: int32
-                minimum: 1
-                type: integer
               numbers:
                 description: |-
                   numbers is how the peer writes numbers, each way. Numbers from the peer are made E.164 (the Request-URI, From

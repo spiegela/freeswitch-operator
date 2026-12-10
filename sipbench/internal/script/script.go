@@ -46,8 +46,6 @@ type Ring struct {
 type Reject struct {
 	Code   int    `yaml:"code" json:"code"`
 	Reason string `yaml:"reason,omitempty" json:"reason,omitempty"`
-	// Q850 adds a Reason header with this Q.850 cause, as a carrier gives one.
-	Q850 int `yaml:"q850,omitempty" json:"q850,omitempty"`
 }
 
 // EarlyMedia sends 183 Session Progress with SDP and plays a tone before answering.

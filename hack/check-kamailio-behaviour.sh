@@ -116,7 +116,6 @@ INVITE sip:+15555550100@teamup SIP/2.0
 Via: SIP/2.0/UDP 172.30.0.31:5098;branch=z9hG4bK-b3
 From: <sip:+15555550123@172.30.0.31>;tag=2
 To: <sip:+15555550100@teamup>
-X-Edge-Route: beh/to-teamup
 Call-ID: beh-teamup-out
 CSeq: 1 INVITE
 Contact: <sip:fs@172.30.0.31:5098>
@@ -146,7 +145,6 @@ INVITE sip:15555550100@zoomish SIP/2.0
 Via: SIP/2.0/UDP 172.30.0.32:5098;branch=z9hG4bK-b4
 From: <sip:15555550123@172.30.0.32>;tag=3
 To: <sip:15555550100@zoomish>
-X-Edge-Route: beh/to-zoomish
 Call-ID: beh-zoomish-out
 CSeq: 1 INVITE
 Contact: <sip:fs@172.30.0.32:5098>

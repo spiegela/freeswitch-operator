@@ -163,10 +163,6 @@ func (f *fakeFleet) ExternalAddresses(context.Context) (map[string]string, error
 
 // StartBlackout takes the node dark at once: the pod reports having started long enough ago that the runner
 // counts the node dark straight away.
-func (f *fakeFleet) StartSender(context.Context, string, string, string, string, string) (string, error) {
-	return "", errors.New("fakeFleet: no sender pods")
-}
-
 func (f *fakeFleet) StartBlackout(_ context.Context, node string, d time.Duration, image string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
