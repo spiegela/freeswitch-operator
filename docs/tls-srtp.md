@@ -8,7 +8,9 @@ backend profile. The review's [decisions](#decided-in-review), with their reason
 
 Why now: an enterprise PBX peer that requires both TLS and SRTP is the next trunk to move, and every outside peer
 live on the deployment this edge replaces uses TLS with SRTP. #53 and #54 gate moving any of those trunks. Carrier
-trunks stay on UDP with plain RTP, and both stay per-peer choices.
+trunks stay on UDP with plain RTP, and both stay per-peer choices. Media never passes through Kamailio, so TLS
+doesn't protect it: a Peer on plain RTP sends its audio in the clear between the peer and FreeSWITCH. Which Peers do
+that is shown, counted, and can be refused per cluster ([media policy](#media-policy)).
 
 ## What the edge has to cope with
 
@@ -49,6 +51,12 @@ From the TLS handshakes captured on the deployment this edge replaces (about 86,
 8. **cert-manager is part of the cluster baseline,** installed with the rest of the Kubernetes distribution, never by
    the operator or a scenario. kind installs it with the cluster, so every kind run has it
    ([decided in review](#decided-in-review), question 11).
+9. **Plain media is visible, and a cluster can refuse it.** Every Peer says whether its media is encrypted, calls are
+   counted per Peer as SRTP or plain, and `KamailioCluster.spec.media.minimumEncryption: Required` refuses a Peer on
+   plain RTP unless it names why ([media policy](#media-policy)).
+10. **SDES keys are only as safe as what carries and stores them.** A Peer whose TLS suite has no forward secrecy is
+    flagged, and every place that keeps keys is handled like recorded audio ([ciphers](#ciphers),
+    [capture](#failover-address-pools-and-the-call-tracer)).
 
 ## Certificates
 
@@ -277,6 +285,15 @@ configurable per peer, and need not be).
   still gets one. Only a client that offers nothing better gets a legacy suite. Each legacy suite in use is named in
   the `KamailioCluster`'s `TLSLegacyCiphers` condition (`True`, with the Peers that asked for it), so it is visible
   and is removed when its last Peer goes ([decision 3](#decided-in-review)).
+- **`AES256-SHA` has no forward secrecy, and that reaches the SRTP keys.** With RSA key exchange, anyone who records
+  that Peer's TLS and later gets the edge's private key can read the SIP, so the SDES keys in it, so the recorded
+  audio. The operator's `Certificate` makes a new key on every renewal (`rotationPolicy: Always`), which bounds a
+  leaked key to the calls of one certificate's life, as long as old keys don't outlive it elsewhere (etcd backups,
+  copies of the Secret; #64's `docs/data-handling.md` lists them). A shorter `cert-manager.io/duration` narrows it
+  further while such a Peer exists. A Peer whose `ciphers` include a suite without forward secrecy and whose
+  `media.encryption` isn't `None` gets `TLSForwardSecrecy=False`, naming the suite, and `TLSLegacyCiphers`'s message
+  says so. The fix is the peer moving to ECDHE. Until then the condition is the record that the risk is known
+  ([decision 17](#decided-in-review)).
 
 ## Requests back over the peer's connection
 
@@ -319,6 +336,48 @@ back over it. Its Contact names where it listens, which may be a private address
 - **No DTLS-SRTP.** No peer uses it, and it is WebRTC's model. FreeSWITCH supports it, so it can come with the first
   peer that does.
 
+### Media policy
+
+A call's media goes straight between the peer and FreeSWITCH's pool address, never through Kamailio, so TLS on the
+signaling doesn't protect it. A Peer on `None`, or on `Optional` when the peer offers no keys, sends its audio in the
+clear over the public network. For a deployment that carries health data that has to be a decision someone made and
+can see, not a default nobody noticed ([decision 16](#decided-in-review)).
+
+```yaml
+kind: KamailioCluster
+metadata: {name: edge}
+spec:
+  media:
+    minimumEncryption: Required             # None (the default) | Required
+---
+kind: Peer
+metadata: {name: carrier-a}
+spec:
+  parentRefs: [{name: edge}]
+  transport: UDP
+  media:
+    encryption: None
+    plainRTPReason: "Carrier offers no SRTP on this trunk; accepted in risk assessment RA-12"
+```
+
+- **Every Peer says whether its media is encrypted.** `MediaEncrypted` is `True` for `Required`, and `False` for
+  `None` (reason `PlainRTP`) and `Optional` (reason `PlainRTPPossible`), with `plainRTPReason` in the message when it
+  is set.
+- **The cluster lists them.** `status.media.plainPeers` names each Peer that can send plain RTP, with its reason, so
+  one `kubectl get kamailiocluster -o yaml` answers which trunks carry audio unencrypted.
+- **Each call is counted by what it got.** `kamailio_media_calls_total{peer, media="srtp|rtp"}`, from the SDP answer
+  Kamailio relays (an `a=crypto` line in it, or none). An `Optional` Peer falling back to plain RTP shows up as a
+  count, not as a missing one.
+- **`minimumEncryption: Required` refuses plain Peers that don't say why.** A Peer below it with no `plainRTPReason`
+  gets `Accepted=False` (reason `EncryptionBelowMinimum`) and isn't rendered into the tables, so its requests are
+  dropped unanswered like any unknown source's ([peers](peers.md)), and the edge places no calls to it. With a reason
+  it is accepted, and listed in `plainPeers`. The reason is free text meant to point at whatever accepts the risk; the
+  operator only checks that it isn't empty. CEL refuses `plainRTPReason` on a `Required` Peer. The floor is the
+  controller's, since CEL can't see the cluster from a Peer.
+- **Setting the floor on a running cluster** refuses Peers without a reason at once. `status.media.plainPeers` shows
+  beforehand which ones need a reason or a change.
+- **The default is `None`,** today's behaviour. The docs say a deployment carrying health data sets `Required`.
+
 ### How a call gets SRTP
 
 #54 proposed an `X-Edge-*` flag that FreeSWITCH reads, like the REFER flag. That works for a call from a peer,
@@ -340,8 +399,8 @@ across Peers with different settings. So the SDP is shaped where the Peer is kno
 - **In-dialog offers follow the same rule** (re-INVITE, UPDATE, the re-INVITE recovery sends, an offer in a 200 with
   its answer in the ACK). The dialog's Peer is in its Record-Route (`;ep=`, as now). A new Record-Route parameter
   marks calls FreeSWITCH placed, whose answers are rewritten back to `RTP/AVP`.
-- **Counted:** refusals as `rejected_requests_total{reason="srtp_required"}`, and SRTP calls per Peer as
-  `kamailio_srtp_calls_total{peer}`.
+- **Counted:** refusals as `rejected_requests_total{reason="srtp_required"}`, and every call per Peer as SRTP or plain
+  in `kamailio_media_calls_total{peer, media}` ([media policy](#media-policy)).
 
 ### Recovery
 
@@ -371,6 +430,11 @@ new `a=crypto`, which SDES allows mid-call. Otherwise it keeps its keys, and the
 - **SDES keys are in the capture.** The HEP copies, and the SIP between Kamailio and FreeSWITCH, carry `a=crypto`
   lines in clear on the private network. Anyone holding a capture of the SIP and of a call's SRTP could decrypt the
   call ([decision 8](#decided-in-review)). The call tracer doesn't export SDP bodies. A Homer collector stores them.
+- **Stored keys are handled like recorded audio.** A Homer store, and FreeSWITCH's tracked rows (which hold each
+  leg's keys for [recovery](#recovery)), can decrypt any SRTP someone captured. They get the access control and
+  retention recorded audio would. Tracked rows go when the call ends (#64). A Homer store's retention is the
+  deployment's, and #64's `docs/data-handling.md` lists it with every other place keys are kept
+  ([decision 18](#decided-in-review)).
 
 ## What a peer must allow
 
@@ -392,11 +456,14 @@ On top of [what a peer allow-lists](peers.md#what-a-peer-allow-lists) and
   `Certificate`'s own when it isn't `Ready`), `CertificateAnnotations` (`UnsupportedAnnotation`),
   `CertificateConflict`, `TLSLegacyCiphers`, and `status.tables` gains `tls` (the hash of the `tls.cfg` copy each pod
   loaded, [below](#what-the-checks-found)).
-- **Peer status:** `ResolvedRefs=False` for a missing `caSecretRef`, `TLSVerification=False` for `verify: None`, and
-  `TLSConnectionShared=True` when another TLS Peer has a destination at the same address and port. `Available`
-  already covers destinations that can't be connected to.
+- **`KamailioCluster` media status:** `status.media.plainPeers`, each Peer that can send plain RTP with its reason.
+- **Peer status:** `ResolvedRefs=False` for a missing `caSecretRef`, `TLSVerification=False` for `verify: None`,
+  `TLSConnectionShared=True` when another TLS Peer has a destination at the same address and port,
+  `MediaEncrypted`, `TLSForwardSecrecy=False` for an SRTP Peer allowed a suite without forward secrecy, and
+  `Accepted=False` with reason `EncryptionBelowMinimum`. `Available` already covers destinations that can't be
+  connected to.
 - **Metrics:** TLS connections open per pod (from `tls.info`), handshake failures logged with the remote address,
-  and the SRTP counters above.
+  and the SRTP and media counters above.
 - **Alerts:** `EdgeCertificateExpiresSoon` (21 days), `EdgeCertificateNotReady` (the Secret has a certificate the
   operator won't serve).
 
@@ -506,7 +573,8 @@ expired certificate.
 | `tls-proxy-node-lost` | `proxy-node-lost-mid-call` over TLS: the peer reconnects to the standby, and our BYE reaches it |
 | `srtp-call-in`, `srtp-call-out` | calls from and to the SRTP peer have SRTP audio both ways |
 | `srtp-plain-refused` | a plain offer from the SRTP peer gets `488`; the mock confirms the edge never sent it one |
-| `srtp-optional` | an `Optional` peer: a call with keys is SRTP, and one without is plain |
+| `srtp-optional` | an `Optional` peer: a call with keys is SRTP, and one without is plain, and `kamailio_media_calls_total` counts one of each |
+| `srtp-minimum-encryption` | under `minimumEncryption: Required`, a `None` Peer with no reason is refused and its call is dropped unanswered; with a reason it is accepted, takes calls, and is listed in `plainPeers` |
 | `srtp-none` | a `None` peer gets no `a=crypto`, though FreeSWITCH offered it |
 | `srtp-failover-across-peers` | a rule's `Required` Peer is down, so the `None` Peer takes the call, with plain RTP |
 | `srtp-node-lost-mid-call` | `node-lost-mid-call` with an SRTP peer: audio both ways after recovery |
@@ -530,11 +598,13 @@ Both PRs stack on #104 until it merges, and rebase after #52 (transfers), which 
    `public-tls` listener and `route[TLS_PROBE]`, the project's Kamailio image, `TLS Required`, `set_contact_alias` and the `conn` fallback, the connection
    lifetime. `make check-kamailio-tls`, the TLS mocks and the `tls-*` scenarios. Docs: this file's TLS half moves
    into `kamailio.md` and `peers.md`.
-2. **SRTP (#54, closes it).** `Peer.spec.media.encryption` (with its CEL rule), Kamailio's SDP check and per-branch
-   shaping, `X-Edge-Media`, sipbench's FreeSWITCH config (`rtp_secure_media_outbound=optional` on the bridge to
-   Kamailio, the `trunks` extension reading the header), the FreeSWITCH check above, the runner's SRTP, the SRTP
-   mock and the `srtp-*` scenarios, and the recovery check. FreeSWITCH's config is sipbench's: a FreeSWITCH config
-   of your own needs the same two lines, and the docs say so.
+2. **SRTP (#54, closes it).** `Peer.spec.media.encryption` and `plainRTPReason` (with their CEL rules),
+   `KamailioCluster.spec.media.minimumEncryption`, `MediaEncrypted`, `TLSForwardSecrecy`, `status.media.plainPeers`
+   and `kamailio_media_calls_total`, Kamailio's SDP check and per-branch shaping, `X-Edge-Media`, sipbench's
+   FreeSWITCH config (`rtp_secure_media_outbound=optional` on the bridge to Kamailio, the `trunks` extension reading
+   the header), the FreeSWITCH check above, the runner's SRTP, the SRTP mock and the `srtp-*` scenarios, and the
+   recovery check. FreeSWITCH's config is sipbench's: a FreeSWITCH config of your own needs the same two lines, and
+   the docs say so.
 
 The PBX peer needs both PRs. Each stands on its own: TLS without SRTP is useful to a peer that wants TLS and plain
 RTP.
@@ -620,3 +690,21 @@ After the build's first checks ([what the checks found](#what-the-checks-found))
 14. **Accept the address-reuse limits, and make them visible.** One connection per address is Kamailio's design. A
     profile change closes the Peer's connections. Two TLS Peers at one address get `TLSConnectionShared`, not a
     refusal, as both may be right (one peer reached under two names), and the operator can't tell.
+
+Aaron asked on 2026-12-09 for the media gaps found when the design was read against HIPAA's transmission-security
+rule to be closed in the design:
+
+15. **Every call is counted as SRTP or plain** (`kamailio_media_calls_total{peer, media}`), and every Peer carries
+    `MediaEncrypted`. Media goes straight to FreeSWITCH, so a plain leg is audio in the clear on the public network.
+    *Rejected:* counting SRTP calls only (an `Optional` Peer falling back shows up as nothing).
+16. **A cluster floor, `minimumEncryption`, with exceptions named per Peer** (`plainRTPReason`). Carrier trunks that
+    offer no SRTP can still be carried, but only as a named exception that status lists.
+    *Rejected:* SRTP required of every Peer (a carrier with no SRTP couldn't be carried at all); a floor with no
+    exceptions (the same); a second `KamailioCluster` for plain carriers (the fleet and pool addresses twice).
+17. **The `AES256-SHA` Peer's SRTP keys: key rotation and a condition, not a refusal.** Without forward secrecy a later
+    leak of the edge's key exposes recorded calls, so the key rotates on each renewal and `TLSForwardSecrecy` records
+    the risk until the peer moves to ECDHE.
+    *Rejected:* refusing SRTP over a suite without forward secrecy (that peer's calls would go plain, which is worse).
+18. **Stored SDES keys are handled like recorded audio:** a Homer store and FreeSWITCH's tracked rows, listed in #64's
+    `docs/data-handling.md` with their retention and who can read them. Stripping keys from the capture stays
+    rejected, as in question 8.
