@@ -88,6 +88,8 @@ the same pieces by hand:
   and LiveKit's webhooks: every transaction on every hop, failover branches, the bridged leg, the LiveKit room and
   its participants.
 - `ghcr.io/spiegela/call-tracer`, exporting to any OTLP/HTTP endpoint (Jaeger, Tempo, VictoriaTraces).
+- One call detail record per call ([details](docs/cdr.md)), to PostgreSQL, a signed webhook or OTLP logs, with each
+  leg's final SIP status and the backend's own conversation id.
 
 **sipbench** ([details](sipbench/README.md))
 - 61 scenarios through the real edge configuration, with mocks behind it: basic calls, failures and fallbacks,
@@ -139,9 +141,11 @@ flowchart LR
 | [Metrics and alerts](docs/metrics.md) | Every metric, the alert rules, scraping |
 | [Dashboards](docs/dashboards.md) | The Grafana dashboards for Kamailio, FreeSWITCH and the operator, with screenshots |
 | [Call tracing](docs/call-tracing.md) | One trace per call from HEP captures and LiveKit webhooks: setup, nesting, running the tracer |
+| [Call detail records](docs/cdr.md) | One record per call from the call tracer: fields, schema, sinks, limits |
 | [Peers](docs/peers.md) | Recognising a peer by source, DNS name or shared-source rule; the design for the rest of per-peer behaviour, outbound registrations and inside-network peers |
 | [Routes](docs/routes.md) | The `SIPRoute` resource: matches, filters, backends, precedence and conflicts, status, `kubectl sip route` |
 | [TLS and SRTP](docs/tls-srtp.md) | Design for #53 and #54: the edge's certificate and its rotation, TLS on Kamailio and per Peer, requests over a peer's connection, SRTP per Peer and the media policy, failover and capture, open questions |
+| [Outbound calls](docs/outbound.md) | Design (#51): routes to peers, caller ID policy, default deny, admission, PBX peers, the backend ACL |
 | [Development](docs/development.md) | Building, testing, the edge on kind, the report card |
 | [sipbench](sipbench/README.md) | The test bench: scenarios, mocks, impairments, the conformance record |
 | [Deploying with Flux](deploy/flux/README.md) | An example fleet repository layout |

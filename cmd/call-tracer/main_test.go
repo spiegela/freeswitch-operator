@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -50,12 +51,30 @@ func TestRun(t *testing.T) {
 	if v := os.Getenv("CALL_TRACER_TEST_OTLP"); v != "" {
 		otlp = v
 	}
+	var records []calltrace.Record
+	cdrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var rec calltrace.Record
+		if r.Header.Get("X-CDR-Signature") != calltrace.SignCDR([]byte("cdrsecret"), r.Header.Get("X-CDR-Timestamp"), body) ||
+			json.Unmarshal(body, &rec) != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		records = append(records, rec)
+	}))
+	defer cdrSrv.Close()
 	hepAddr, httpAddr := freeAddr(t, "udp"), freeAddr(t, "tcp")
 	t.Setenv("LIVEKIT_KEYS", "APItest: testsecret")
+	t.Setenv("CDR_WEBHOOK_SECRET", "cdrsecret")
+	t.Setenv("CDR_POSTGRES_DSN", "")
 	done := make(chan error, 1)
 	go func() {
-		done <- run(slog.New(slog.DiscardHandler), hepAddr, httpAddr, otlp, "1=kamailio,2=freeswitch", "X-CID",
-			time.Second, time.Minute, time.Hour, 100)
+		done <- run(slog.New(slog.DiscardHandler), options{hepListen: hepAddr, httpListen: httpAddr, otlp: otlp,
+			names: "1=kamailio,2=freeswitch", header: "X-CID", grace: time.Second, setup: time.Minute,
+			maxAge: time.Hour, maxCalls: 100, clusters: "1=KamailioCluster/proxy,2=FreeswitchCluster/edge",
+			conversationHeader: "X-Conversation-ID", cdrWebhook: cdrSrv.URL})
 	}()
 	waitFor(t, func() bool {
 		r, err := http.Get("http://" + httpAddr + "/healthz")
@@ -114,7 +133,7 @@ func TestRun(t *testing.T) {
 	if code := hook(`{"event":"room_finished",`+room+`}`, `{}`); code != http.StatusUnauthorized {
 		t.Errorf("a body that doesn't match its signature: %d, want 401", code)
 	}
-	sip(900, lk, fsOut, ok(leg, "1 INVITE"), 2)
+	sip(900, lk, fsOut, ok(leg, "1 INVITE")+"\nX-Conversation-ID: conv-"+callID, 2)
 	sip(905, fsIn, kam, ok(callID, "1 INVITE"), 2, 1)
 	sip(910, kam, carrier, ok(callID, "1 INVITE"), 1)
 	byeMsg := "BYE sip:x SIP/2.0\nFrom: <sip:a@b>;tag=caller\nTo: <sip:c@d>;tag=callee\nCall-ID: " + callID +
@@ -133,11 +152,15 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("trace %x", calltrace.TraceIDFor(callID))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(records) != 1 || records[0].ConversationID != "conv-"+callID || records[0].Outcome != "answered" ||
+		records[0].KamailioCluster != "proxy" || records[0].FreeswitchCluster != "edge" || len(records[0].Legs) != 2 {
+		t.Errorf("CDRs: %+v", records)
+	}
 	if otlp != srv.URL {
 		return
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	got := strings.Join(spans, " ")
 	for _, want := range []string{"kamailio/call", "kamailio/INVITE", "kamailio/INVITE to freeswitch",
 		"freeswitch/INVITE", "kamailio/BYE", "livekit/room", "livekit/sip participant"} {
@@ -172,4 +195,12 @@ func waitFor(t *testing.T, f func() bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("timed out")
+}
+
+func TestRunNeedsTracesOrRecords(t *testing.T) {
+	t.Setenv("CDR_POSTGRES_DSN", "")
+	err := run(slog.New(slog.DiscardHandler), options{})
+	if err == nil || !strings.Contains(err.Error(), "-otlp-endpoint") {
+		t.Errorf("no traces endpoint and no CDR sink: %v", err)
+	}
 }

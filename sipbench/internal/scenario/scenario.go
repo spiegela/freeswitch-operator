@@ -387,6 +387,9 @@ type Expect struct {
 	// CallTrace checks the trace the call tracer made of this call from HEP copies of those messages; the scenario
 	// must require CallTraceCapability and sip-trace.
 	CallTrace *CallTraceExpect `yaml:"callTrace,omitempty"`
+	// CDR checks the call detail record the call tracer wrote for this call, from HEP copies of those messages;
+	// the scenario must require CDRCapability and sip-trace.
+	CDR *CDRExpect `yaml:"cdr,omitempty"`
 	// AudioBack bounds when the call's audio came back, both ways, after the outage a failover recovered it from:
 	// when each tone in tonesHeard, at the caller and at the backend, came back after its longest gap. The scenario
 	// must wait for a failover (waitFailover), and for afterDarkMs take a node dark (blackoutNodeOf); the last of each
@@ -649,6 +652,38 @@ type CallTraceExpect struct {
 	Invites int `yaml:"invites,omitempty"`
 }
 
+// CDRCapability is what a run must provide for expect.cdr: the call tracer of CallTraceCapability writing its call
+// detail records to a PostgreSQL the runner reads (-cdr-dsn), with -cdr-conversation-header=X-Conversation-ID. The
+// runner puts a conversation id on each such call's INVITE and looks the record up by it, as a backend would.
+const CDRCapability = "cdr"
+
+// EdgeCaptureCapability is what a run must provide for expect.cdr on a call through the edge: Kamailio and the
+// FreeSWITCH fleet send HEP copies of their SIP, the backend legs included, to a call tracer writing to the same
+// PostgreSQL as CDRCapability's (on kind, deploy/kind/call-tracer.yaml). That record has every hop, so it shows
+// failovers, the node and the backend leg; the runner sends no copies of such a call itself. A call at the mock
+// still gets its record from the runner's copies.
+const EdgeCaptureCapability = "edge-capture"
+
+// CDRExpect is what a call's detail record (docs/cdr.md) must say.
+type CDRExpect struct {
+	// Outcome: answered, busy, no_answer, cancelled, refused or failed.
+	Outcome string `yaml:"outcome"`
+	// Hangup: caller, callee, or empty, which it must be.
+	Hangup string `yaml:"hangup,omitempty"`
+	// SIPStatus is the final status of the caller's INVITE (0: unchecked).
+	SIPStatus int `yaml:"sipStatus,omitempty"`
+	// Legs are each leg's final status, in order (empty: unchecked).
+	Legs []int `yaml:"legs,omitempty"`
+	// Incomplete: the record says complete false. Unset means it must say true.
+	Incomplete bool `yaml:"incomplete,omitempty"`
+	// Talked: the record has a talk time; unset, it must not.
+	Talked bool `yaml:"talked,omitempty"`
+	// MinSetupMs bounds the record's setup time from below (a failover's wait, say).
+	MinSetupMs int `yaml:"minSetupMs,omitempty"`
+	// Failovers is how many nodes the edge tried before the last one (unset: unchecked).
+	Failovers *int `yaml:"failovers,omitempty"`
+}
+
 // LiveKitExpect checks what the stand-in LiveKit agent saw of a call: the participant LiveKit SIP brought into its
 // room for the call, and the data packets that participant sent.
 type LiveKitExpect struct {
@@ -884,14 +919,14 @@ func (s *Scenario) expand() {
 }
 
 // NeedsTrace reports whether the scenario's calls keep all their SIP on their own socket and record it: when the
-// runner's SIP layer impairs them, or the scenario checks their messages or their call trace. Such a scenario requires
+// runner's SIP layer impairs them, or the scenario checks their messages, call trace or detail record. Such a scenario requires
 // sip-trace.
 func (s *Scenario) NeedsTrace() bool {
 	if slices.ContainsFunc(s.Impaired, (*netem.Impairment).SIPLayer) {
 		return true
 	}
 	for _, c := range s.Calls {
-		if len(c.Expect.SIP) > 0 || c.Expect.CallTrace != nil {
+		if len(c.Expect.SIP) > 0 || c.Expect.CallTrace != nil || c.Expect.CDR != nil {
 			return true
 		}
 	}
@@ -1088,6 +1123,12 @@ func (s *Scenario) validateCallCaps() error {
 		}
 		if c.Expect.CallTrace != nil && !slices.Contains(s.Requires, CallTraceCapability) {
 			return fmt.Errorf("call %q: expect.callTrace needs requires: [%s]", c.ID, CallTraceCapability)
+		}
+		if c.Expect.CDR != nil && !slices.Contains(s.Requires, CDRCapability) {
+			return fmt.Errorf("call %q: expect.cdr needs requires: [%s]", c.ID, CDRCapability)
+		}
+		if c.Expect.CDR != nil && c.At != AtMock && !slices.Contains(s.Requires, EdgeCaptureCapability) {
+			return fmt.Errorf("call %q: expect.cdr through the edge needs requires: [%s]", c.ID, EdgeCaptureCapability)
 		}
 	}
 	return nil

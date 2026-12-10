@@ -417,6 +417,41 @@ cases:
     status: covered
     scenarios: [call-trace-ack-missing]
 
+  - id: sb-cdr-records
+    ref: cdr-records
+    title: Each way a call ends gives one call detail record with its outcome
+    area: call-release
+    component: call-tracer
+    expect: >
+      Answered and hung up by either side, busy, rung out, cancelled by the caller, or challenged and then answered:
+      the call tracer writes one record per call to PostgreSQL, which the conversation id on the call finds, with
+      the outcome, the side that hung up and each leg's final status.
+    status: covered
+    scenarios: [cdr-records]
+
+  - id: sb-cdr-refused-by-kamailio
+    ref: cdr-refused-by-kamailio
+    title: A call Kamailio refuses gives a refused call detail record
+    area: call-setup
+    component: call-tracer
+    expect: >
+      A call a Reject route bars gets 403 from Kamailio, and its record (from the edge's capture) says refused,
+      403, with only the caller's leg; a call through the edge that is answered has both legs answered.
+    status: covered
+    scenarios: [cdr-refused-by-kamailio]
+
+  - id: sb-cdr-failover
+    ref: cdr-failover
+    title: A call failed over to a second node has one record, with the failover
+    area: resilience
+    component: call-tracer
+    expect: >
+      From Kamailio's and FreeSWITCH's capture, a call Kamailio sends to a dark node and fails over to another after
+      5 s gives one record: answered, one failover, a setup time past the 5 s, the caller's and the backend's legs
+      both answered.
+    status: covered
+    scenarios: [cdr-failover]
+
   - id: sb-registrar-mocks
     ref: registrar-mock-all
     title: The registrar mocks keep every contact, only the latest, or only the first
