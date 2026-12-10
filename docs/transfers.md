@@ -10,10 +10,10 @@ sends `NOTIFY 200` at once, drops the backend, and bridges the caller to `TRANSF
 doesn't answer, the caller hears the fallback tone and is hung up. The backend has already been told the transfer
 worked. Headers the backend puts on the REFER are lost. A REFER passed to a peer is a bench-only `deflect`.
 
-## Mark's requirements
+## Requirements
 
-From Mark's review of the SBC config (2026-12-01): what went into #52's body, its transfer findings comment, and the
-transfer rows of the trunk table. Each row says where this design covers it and the sipbench scenario that checks it.
+From #52's body, its transfer findings comment, and the transfer rows of the trunk table. Each row says where this
+design covers it and the sipbench scenario that checks it.
 
 | Requirement | Covered in | sipbench |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ transfer rows of the trunk table. Each row says where this design covers it and 
 | A peer that needs `+1` and its own host on the Refer-To | [Passed to the peer](#passed-to-the-peer) | `transfer-pass` |
 | User-to-User kept as a header on a passed REFER (PBX screen pops) | [Passed to the peer](#passed-to-the-peer) | `transfer-pass` |
 | A passed REFER to a short extension (`7555`) arrives untouched, with User-to-User | [Extensions](#extensions), [decision 10](#decided-in-review) | `transfer-pass` |
-| Replaces at the edge for a peer that needs it | [Replaces](#attended-transfers-and-replaces) (two readings, one to confirm with Mark) | `transfer-attended`, `transfer-replaces-from-peer` |
+| Replaces at the edge for a peer that needs it | [Replaces](#attended-transfers-and-replaces) (two readings, which one is still to confirm) | `transfer-attended`, `transfer-replaces-from-peer` |
 | Bridged transfer with fallback: busy, no answer, `603`, unroutable | [The path](#the-path), [what a transfer can reach](#what-a-transfer-can-reach) | `transfer-edge-fallback` |
 | `202` and no `NOTIFY` counts as a failed transfer, with the caller kept if possible | [Passed to the peer](#passed-to-the-peer), [decision 2](#decided-in-review) | `transfer-pass-fallback` |
 | PSTN targets on that carrier handled at the edge | [Decision 3](#decided-in-review) | `transfer-pass-edge-prefix` |
@@ -223,7 +223,7 @@ spec:
 ## Attended transfers and Replaces
 
 #52 asks for "Replaces at the edge" for a cloud phone platform that needs it. That could mean either of two things,
-and this design covers both. To confirm with Mark which one the platform does. If it sends a REFER whose Replaces
+and this design covers both. Which one the platform does is still to confirm. If it sends a REFER whose Replaces
 names one of its own dialogs, that is a third case, not designed here.
 
 - **The backend's attended REFER is handled at the edge, never passed** ([below](#a-backends-attended-refer)).
@@ -397,8 +397,8 @@ final status in the `NOTIFY` and a leg placed toward a carrier peer.
 
 ## Decided in review
 
-Aaron accepted the recommended answer to each question on 2026-12-07. The reasons stay here. One point stays open:
-which Replaces case the cloud phone platform needs, to confirm with Mark
+Each question took its recommended answer on 2026-12-07. The reasons stay here. One point stays open:
+which Replaces case the cloud phone platform needs
 ([attended transfers and Replaces](#attended-transfers-and-replaces)).
 
 1. **The REFER's headers: patch our FreeSWITCH build,** so the blind path copies the REFER's `X-` and User-to-User
@@ -436,7 +436,7 @@ which Replaces case the cloud phone platform needs, to confirm with Mark
    nodes.
    *Rejected:* same node only (fails at random); Replaces through Kamailio (it doesn't see the backend's dialog).
 9. **`spec.callerName: Remove | Pass` on the Peer,** default `Remove`, for every call to it. A PBX shows the name to
-   the person answering; carriers use CNAM whatever we send. Mark's requirement that the IVR's caller name survive
+   the person answering; carriers use CNAM whatever we send. The requirement that the IVR's caller name survive
    onto the new leg is met where the receiving Peer is `Pass`: every PBX peer that takes the IVR's transfers sets it,
    and `transfer-pbx-hairpin` checks the name arrives.
    *Rejected:* always removing it; passing it on transfer legs only.
