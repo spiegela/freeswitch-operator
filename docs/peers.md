@@ -94,10 +94,13 @@ spec:
   never does.
 - **Live.** Destinations are rows of the dispatcher list and of the `peer` htable (each Peer's set, each
   destination's Peer), reloaded over JSON-RPC: no restart, no roll.
-- **How a call reaches them, until outbound routing (#51).** A request from a FreeSWITCH node whose Request-URI host
-  is a Peer's name goes to the Peer's set, the destination's address replacing the name: FreeSWITCH bridges to
-  `sip:<user>@carrier-a` through Kamailio. A SIPRoute can't name a Peer as a backend yet: an inbound call routed to a
-  peer goes through FreeSWITCH and then that outbound path, which #51 builds.
+- **How a call reaches them:** a SIPRoute rule names the Peer as a backend ([outbound calls](outbound.md)): an
+  outbound rule for calls the backends place, or an inbound rule, whose calls FreeSWITCH bridges back out through
+  Kamailio to `sip:<user>@<peer>`. Either goes to the Peer's set, the destination's address replacing the name.
+  Since #51 a node's request to a Peer by name that no rule allows is refused (`403 No Route`); OPTIONS still go.
+- **`spec.maxCalls`** caps the calls the edge sends the Peer at once (`503 Peer Limit` when every Peer of the rule is
+  full), and **`spec.allowedDestinations`** (`prefixes`, and `except`; the longer prefix wins) the numbers it may be
+  sent (`403 Destination Not Allowed`): a customer PBX's guard ([PBX peers](outbound.md#pbx-peers)).
 
 `make check-kamailio-peers` runs the template against stand-in destinations in the pinned image: failover in order,
 the probes taking a dead destination out and the gauge following, an unprobed one never sent an OPTIONS. sipbench's
@@ -164,7 +167,7 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
   `X-Edge-Refer: edge|pass` (built: on a call from the peer, and on the peer's answer to a call to it).
   FreeSWITCH's dialplan reads them. With `edge`, it sets `force_transfer_context` and places the transfer itself,
   as sipbench does today. With `pass`, it passes the REFER on to the peer (#80; sipbench's bench dialplan does it
-  for a call to a Peer). Toward a peer, Kamailio removes them again.
+  for a call bridged to a Peer). Toward a peer, Kamailio removes them again.
 
 ### What #48 built
 
@@ -176,7 +179,9 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
   Referred-By all get it. A rule matches 4 to 15 digits only, so names (up to 20 characters), SIP user names and
   short codes pass untouched.
 - **`spec.hosts`**: `from` replaces the From host toward the peer (restored on the way back), `requestURI` the
-  Request-URI and To host, while the call still goes to the peer's destination.
+  Request-URI and To host, while the call still goes to the peer's destination. A REFER passed to the peer gets
+  them too: `requestURI` in its Refer-To, `from` in its Referred-By, with the Refer-To's headers (an embedded
+  `User-to-User`) kept ([transfers](transfers.md#passed-to-the-peer)).
 - **`spec.authSecretRef`**: the operator copies the Secret's `username`, `password` and optional `realm` into the
   `cred` htable, in the fleet's own Secret (`<kc>-kamailio-credentials`), never its ConfigMap; status and the
   reload check carry only keyed digests. Kamailio answers the peer's first 401 or 407 to a call, or to a request

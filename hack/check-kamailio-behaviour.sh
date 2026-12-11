@@ -12,7 +12,8 @@
 #               east sees the 180 (X-Edge-Refer: edge) but never the 407
 #   zoomish-out west's call reaches zoomish as +1 plus 10, Request-URI and To host zoom.example.test, with the
 #               Peer recorded in Record-Route (ep=zoomish); west gets X-Edge-Refer: pass
-#   refer-out   a REFER in that dialog, from west: Refer-To and Referred-By reach zoomish with +1
+#   refer-out   a REFER in that dialog, from west: Refer-To and Referred-By reach zoomish with +1, Refer-To at its
+#               hosts.requestURI with its embedded User-to-User kept
 #   hack/check-kamailio-behaviour.sh <rendered config dir> <kamailio image>
 set -euo pipefail
 CFG_DIR="$1"
@@ -116,6 +117,7 @@ INVITE sip:+15555550100@teamup SIP/2.0
 Via: SIP/2.0/UDP 172.30.0.31:5098;branch=z9hG4bK-b3
 From: <sip:+15555550123@172.30.0.31>;tag=2
 To: <sip:+15555550100@teamup>
+X-Edge-Route: beh/to-teamup
 Call-ID: beh-teamup-out
 CSeq: 1 INVITE
 Contact: <sip:fs@172.30.0.31:5098>
@@ -145,6 +147,7 @@ INVITE sip:15555550100@zoomish SIP/2.0
 Via: SIP/2.0/UDP 172.30.0.32:5098;branch=z9hG4bK-b4
 From: <sip:15555550123@172.30.0.32>;tag=3
 To: <sip:15555550100@zoomish>
+X-Edge-Route: beh/to-zoomish
 Call-ID: beh-zoomish-out
 CSeq: 1 INVITE
 Contact: <sip:fs@172.30.0.32:5098>
@@ -167,13 +170,13 @@ To: <sip:15555550100@zoomish>;tag=peer
 Call-ID: beh-refer-out
 CSeq: 2 REFER
 Contact: <sip:fs@172.30.0.32:5098>
-Refer-To: <sip:15555550199@172.30.0.32>
+Refer-To: <sip:15555550199@172.30.0.32?User-to-User=0a0b%3Bencoding%3Dhex>
 Referred-By: <sip:15555550123@172.30.0.32>
 Max-Forwards: 70
 
 EOF
 has "zoomish's REFER" "$(got peer beh-refer-out)" "REFER sip:\+15555550100@172.30.0.41:5060 SIP/2.0" \
-  "Refer-To: <sip:\+15555550199@172.30.0.32>" "Referred-By: <sip:\+15555550123@172.30.0.32>" "User-Agent: edge"
+  "Refer-To: <sip:\+15555550199@zoom\.example\.test\?User-to-User=0a0b%3Bencoding%3Dhex>" "Referred-By: <sip:\+15555550123@172.30.0.32>" "User-Agent: edge"
 
 if [[ $rc != 0 ]]; then
   echo "--- kamailio log"

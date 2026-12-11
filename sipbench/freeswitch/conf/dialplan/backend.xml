@@ -1,12 +1,39 @@
 <include>
   <!--
-    Calls the backend places toward the far end (outbound from the assistant). Not covered by the bench yet:
-    they're refused until outbound routing is designed.
+    Calls the backend places toward the far end (docs/outbound.md). The backend profile admits only the fleet's
+    backends (acl.conf.xml's "backend" list). Each call goes out through the trunks profile to the Kamailio that
+    dispatches to the fleet, which checks it against the outbound routes and sends it to the route's Peer; the
+    called number and From go as the backend sent them. With no Kamailio (compose), it's refused.
   -->
   <context name="backend">
-    <extension name="outbound-not-configured">
-      <condition field="destination_number" expression="^.*$">
-        <action application="respond" data="403 Outbound not configured"/>
+    <extension name="outbound-unconfigured">
+      <condition field="${kamailio_address}" expression="^none$">
+        <action application="respond" data="503 Outbound Not Configured"/>
+      </condition>
+    </extension>
+
+    <extension name="outbound">
+      <condition field="destination_number" expression="^(.+)$">
+        <!-- FreeSWITCH copies the backend's X- headers onto the leg out. X-Edge-* are the edge's: a backend can't
+             claim an inbound rule's bridge (X-Edge-Route) or anything else the edge reads. -->
+        <action application="unset" data="sip_h_X-Edge-Route"/>
+        <action application="unset" data="sip_h_X-Edge-To-Peer"/>
+        <action application="unset" data="sip_h_X-Edge-Peer"/>
+        <action application="unset" data="sip_h_X-Edge-Refer"/>
+        <!-- The caller ID is the From the backend sent: FreeSWITCH would otherwise take a P-Asserted-Identity's
+             number, which the edge's caller ID check then sees instead (it strips the header either way). -->
+        <action application="set" data="effective_caller_id_number=${sip_from_user}"/>
+        <action application="set" data="hangup_after_bridge=true"/>
+        <action application="set" data="continue_on_fail=true"/>
+        <action application="set" data="inherit_codec=true"/>
+        <!-- A REFER from the backend transfers the far end's leg (transfers context); its own leg waits for the
+             outcome, as on an inbound call. -->
+        <action application="set" data="confirm_blind_transfer=true"/>
+        <action application="bridge" data="{force_transfer_context=transfers,force_transfer_dialplan=XML}sofia/trunks/$1@${kamailio_address}"/>
+        <!-- Reached only when the call failed: the peer's own status (or Kamailio's refusal) goes back to the
+             backend, not FreeSWITCH's mapping of the hangup cause, with the Q.850 cause. -->
+        <action application="set" data="proto_specific_hangup_cause=${last_bridge_proto_specific_hangup_cause}"/>
+        <action application="hangup" data="${originate_disposition}"/>
       </condition>
     </extension>
   </context>

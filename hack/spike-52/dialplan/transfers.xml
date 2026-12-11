@@ -1,0 +1,114 @@
+<include>
+  <!-- THROWAWAY (#52 spike). The transferee's contexts. -->
+
+  <!-- Bridged at the edge: ack true when the target answers, else copy its status and ack false (fallback). -->
+  <context name="spike-edge">
+    <!-- The target's own final status; a ring-out (FreeSWITCH's CANCEL, no final status) is 480. -->
+    <extension name="failed-status">
+      <condition field="destination_number" expression="^failed$"/>
+      <condition field="${last_bridge_proto_specific_hangup_cause}" expression="^sip:([3-6][0-9][0-9])$">
+        <action application="set" data="sip_invite_failure_status=$1"/>
+        <action application="set" data="sip_invite_failure_phrase=Spike Phrase"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="failed-no-answer">
+      <condition field="destination_number" expression="^failed$"/>
+      <condition field="${originate_disposition}" expression="^(NO_ANSWER|ALLOTTED_TIMEOUT|NO_USER_RESPONSE)$">
+        <action application="set" data="sip_invite_failure_status=480"/>
+        <action application="set" data="sip_invite_failure_phrase=Spike Phrase"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="failed-other">
+      <condition field="destination_number" expression="^failed$">
+        <action application="set" data="sip_invite_failure_status=500"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="transfer">
+      <condition field="destination_number" expression="^(.+)$">
+        <action application="set" data="hangup_after_bridge=true"/>
+        <action application="set" data="continue_on_fail=true"/>
+        <action application="set" data="call_timeout=4"/>
+        <action application="set" data="bridge_pre_execute_aleg_app=blind_transfer_ack"/>
+        <action application="set" data="bridge_pre_execute_aleg_data=true"/>
+        <action application="bridge" data="sofia/trunks/$1@$${transfer_host}"/>
+        <action application="set" data="sip_invite_failure_phrase=Spike Phrase"/>
+        <action application="transfer" data="failed XML spike-edge"/>
+      </condition>
+    </extension>
+  </context>
+
+  <!-- Passed, as FreeSWITCH does it out of the box: deflect, which waits up to 10 s for a final NOTIFY. -->
+  <context name="spike-deflect">
+    <extension name="deflect">
+      <condition field="${sip_refer_to}" expression="^&lt;?(sip:[^&gt;]+)&gt;?">
+        <action application="log" data="NOTICE spike-deflect: deflect to $1"/>
+        <action application="deflect" data="$1"/>
+        <action application="log" data="NOTICE spike-deflect: after deflect, target status ${sip_refer_target_status_code}"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+  </context>
+
+  <!-- Passed, with the wait loop: deflect returns at once, the loop reads the peer's final NOTIFY, and a scheduled
+       transfer ends the wait. -->
+  <context name="spike-wait">
+    <extension name="await-done">
+      <condition field="destination_number" expression="^await$"/>
+      <condition field="${sip_refer_target_status_code}" expression="^200$">
+        <action application="sched_cancel"/>
+        <action application="log" data="NOTICE spike-wait: NOTIFY 200"/>
+        <action application="blind_transfer_ack" data="true"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="await-failed">
+      <condition field="destination_number" expression="^await$"/>
+      <condition field="${sip_refer_target_status_code}" expression="^([1-6][0-9][0-9])$">
+        <action application="sched_cancel"/>
+        <action application="log" data="NOTICE spike-wait: NOTIFY $1"/>
+        <action application="set" data="sip_invite_failure_status=$1"/>
+        <action application="set" data="sip_invite_failure_phrase=Spike Phrase"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="refer-refused">
+      <condition field="destination_number" expression="^await$"/>
+      <condition field="${sip_refer_status_code}" expression="^([3-6][0-9][0-9])$">
+        <action application="sched_cancel"/>
+        <action application="log" data="NOTICE spike-wait: REFER refused $1"/>
+        <action application="set" data="sip_invite_failure_status=$1"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="await-loop">
+      <condition field="destination_number" expression="^await$">
+        <action application="sleep" data="250"/>
+        <action application="transfer" data="await XML spike-wait"/>
+      </condition>
+    </extension>
+    <extension name="notify-timeout">
+      <condition field="destination_number" expression="^notify-timeout$">
+        <action application="log" data="NOTICE spike-wait: no final NOTIFY"/>
+        <action application="set" data="sip_invite_failure_status=408"/>
+        <action application="blind_transfer_ack" data="false"/>
+        <action application="park"/>
+      </condition>
+    </extension>
+    <extension name="pass">
+      <condition field="${sip_refer_to}" expression="^&lt;?(sip:[^&gt;]+)&gt;?">
+        <action application="set" data="sip_refer_continue_after_reply=true"/>
+        <action application="sched_transfer" data="+4 notify-timeout XML spike-wait"/>
+        <action application="deflect" data="$1"/>
+        <action application="transfer" data="await XML spike-wait"/>
+      </condition>
+    </extension>
+  </context>
+</include>

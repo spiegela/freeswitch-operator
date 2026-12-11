@@ -96,6 +96,9 @@ type Peer struct {
 	// Auth is what the edge answers the Peer's digest challenges with: the runner keeps it in a Secret,
 	// "<name>-auth", the Peer's spec.authSecretRef.
 	Auth *PeerAuth `yaml:"auth,omitempty"`
+	// MaxCalls and AllowedDestinations are the Peer's spec.maxCalls and spec.allowedDestinations (calls out).
+	MaxCalls            *int           `yaml:"maxCalls,omitempty"`
+	AllowedDestinations map[string]any `yaml:"allowedDestinations,omitempty"`
 }
 
 // PeerAuth is a Peer's digest credentials. Realm, when set, is the only realm they answer.
@@ -108,8 +111,9 @@ type PeerAuth struct {
 // PeerDestination is one of a Peer's destinations: a SIP endpoint the runner serves for the scenario, which answers
 // OPTIONS with 200, and an INVITE with 200 and an SDP offer of silence, and records the calls that reach it.
 type PeerDestination struct {
-	// Endpoint names it: a lower-case letter, a to z, on port PeerEndpointPort plus its place in the alphabet; or
-	// PeerEndpointMock, the mock backend, which then plays the peer (its routes' require and challenge).
+	// Endpoint names it: a lower-case letter, a to z, on port PeerEndpointPort plus its place in the alphabet;
+	// PeerEndpointMock, the mock backend, which then plays the peer (its routes' require and challenge); or
+	// PeerEndpointTarget, the runner's transfer target.
 	Endpoint string `yaml:"endpoint"`
 	// HealthCheck is the destination's healthCheck: false, and Kamailio must never probe it.
 	HealthCheck *bool `yaml:"healthCheck,omitempty"`
@@ -120,6 +124,10 @@ const PeerEndpointPort = 5091
 
 // PeerEndpointMock as a destination's endpoint is the mock backend's SIP address: the scenario must require mock.
 const PeerEndpointMock = "mock"
+
+// PeerEndpointTarget as a destination's endpoint is the runner's transfer target (its expect.target), for a
+// transfer placed through Kamailio.
+const PeerEndpointTarget = "target"
 
 // PeerAvailable is a Peer's Available condition message to wait for.
 type PeerAvailable struct {
@@ -139,6 +147,9 @@ type SIPRoute struct {
 	// Expect are conditions the route must have, by type ("True" or "False"), on every KamailioCluster once loaded:
 	// Accepted, ResolvedRefs, Conflicted.
 	Expect map[string]string `yaml:"expect,omitempty"`
+	// Secrets are credentials the runner keeps in Secrets of these names while the route exists, for its
+	// backendRefs' authSecretRef.
+	Secrets map[string]PeerAuth `yaml:"secrets,omitempty"`
 }
 
 // RouteBackendFleet as a SIPRoute backendRef's name is the run's FreeswitchCluster.
@@ -201,7 +212,14 @@ const (
 	// message sets one), past Kamailio, as anything else in the cluster could: what the node takes from a source
 	// that isn't Kamailio. Raw messages only; the scenario must require fleet.
 	AtNode = "node"
+	// AtBackend places a call into an Active FreeSWITCH member's backend profile (BackendPort), as one of the fleet's
+	// backends does: a call out through the edge (docs/outbound.md). Calls only; the scenario must require fleet,
+	// and the runner must be one of the fleet's spec.backends.
+	AtBackend = "backend"
 )
+
+// BackendPort is the FreeSWITCH backend profile's SIP port, where backends place their calls out.
+const BackendPort = 5080
 
 // Target configures the runner's transfer target.
 type Target struct {
@@ -219,7 +237,7 @@ type Call struct {
 	ID string `yaml:"id"`
 	// To is the user dialled at the edge.
 	To string `yaml:"to"`
-	// At is where the call is placed: edge (default) or mock (AtMock).
+	// At is where the call is placed: edge (default), mock (AtMock) or backend (AtBackend).
 	At string `yaml:"at,omitempty"`
 	// Auth answers a 401 or 407 with digest credentials.
 	Auth *Auth `yaml:"auth,omitempty"`
@@ -341,7 +359,8 @@ type Expect struct {
 	ReferStatus int `yaml:"referStatus,omitempty"`
 	// Destination is the peer endpoint the call reached (Peer destinations), and no other.
 	Destination string `yaml:"destination,omitempty"`
-	// ResponseHeaders must be on the final response. An empty value means present with any value.
+	// ResponseHeaders must be on the final response: X- headers, and Reason. An empty value means present with any
+	// value.
 	ResponseHeaders map[string]string `yaml:"responseHeaders,omitempty"`
 	TonesHeard      []float64         `yaml:"tonesHeard,omitempty"`
 	TonesNotHeard   []float64         `yaml:"tonesNotHeard,omitempty"`
@@ -493,6 +512,10 @@ type Raw struct {
 	// Port sends the message to this port on At's host instead of its own: another profile of a FreeSWITCH node,
 	// say. {{edge}} names the same address.
 	Port int `yaml:"port,omitempty"`
+	// From is where the message comes from: the runner (default), or RawFromNodePod, a pod the runner starts on the
+	// node of the Active member it sends to (at: node), on the pod network: a pod that isn't a backend, on a node
+	// with none. Over UDP, with expect.status only; it needs the runner's image (its blackout image).
+	From string `yaml:"from,omitempty"`
 	// Message is the message as sent, after placeholders are filled in: {{edge}} (the edge's host:port as the
 	// runner reaches it), {{local}} / {{localHost}} / {{localPort}} (the runner's end of the connection),
 	// {{transport}} (UDP or TCP, for Via), {{branch}} (a fresh z9hG4bK branch), {{callId}}, {{tag}}, {{bench}}
@@ -508,6 +531,9 @@ type Raw struct {
 	HangupAfterMs int       `yaml:"hangupAfterMs,omitempty"`
 	Expect        RawExpect `yaml:"expect"`
 }
+
+// RawFromNodePod as a raw message's from sends it from a pod on the node it goes to.
+const RawFromNodePod = "node-pod"
 
 // RawExpect is what must come back for a raw message. Give status, noResponse, or closed.
 type RawExpect struct {
@@ -618,6 +644,16 @@ type Action struct {
 	// The operator fences the node; the runner unfences it when the scenario ends. It needs the "spare-node"
 	// capability.
 	FailOverOf string `yaml:"failOverOf,omitempty"`
+	// SuspendRule sets the kill switch (spec.rules[].suspended) of a rule of one of the scenario's routes, as a
+	// person would: the route is updated, and the action ends there.
+	SuspendRule *SuspendRule `yaml:"suspendRule,omitempty"`
+}
+
+// SuspendRule names a rule, by its name, and whether it is to be suspended.
+type SuspendRule struct {
+	Route     string `yaml:"route"`
+	Rule      string `yaml:"rule"`
+	Suspended bool   `yaml:"suspended"`
 }
 
 // SpareNodeCapability is what a run must provide for MoveFreeswitchOf: an edge node the fleet doesn't use, which
@@ -861,6 +897,7 @@ func (a *Action) Kind() string {
 	add(a.MoveName != nil, "moveName")
 	add(a.DownDestination != "", "downDestination")
 	add(a.WaitPeerAvailable != nil, "waitPeerAvailable")
+	add(a.SuspendRule != nil, "suspendRule")
 	if len(kinds) != 1 {
 		return ""
 	}
@@ -1223,8 +1260,12 @@ func (s *Scenario) validateAt() error {
 			if !strings.HasPrefix(what, "raw ") || !slices.Contains(s.Requires, "fleet") {
 				return fmt.Errorf("%s: at: node is for raw messages, and needs requires: [fleet]", what)
 			}
+		case AtBackend:
+			if strings.HasPrefix(what, "raw ") || !slices.Contains(s.Requires, "fleet") {
+				return fmt.Errorf("%s: at: backend is for calls, and needs requires: [fleet]", what)
+			}
 		default:
-			return fmt.Errorf("%s: at must be %s, %s or %s", what, AtEdge, AtMock, AtNode)
+			return fmt.Errorf("%s: at must be %s, %s, %s or %s", what, AtEdge, AtMock, AtNode, AtBackend)
 		}
 	}
 	return nil
@@ -1251,6 +1292,9 @@ func (s *Scenario) validateRaw() error {
 		if x.Port < 0 || x.Port > 65535 {
 			return fmt.Errorf("raw %q: port must be 1 to 65535", x.ID)
 		}
+		if err := x.validateFrom(); err != nil {
+			return err
+		}
 		e := x.Expect
 		if e.Status == 0 && !e.NoResponse && !e.Closed {
 			return fmt.Errorf("raw %q: expect needs status, noResponse or closed", x.ID)
@@ -1269,6 +1313,24 @@ func (s *Scenario) validateRaw() error {
 		}
 	}
 	return nil
+}
+
+// validateFrom checks where a raw message is sent from: the runner, or a pod on the node, which can only send
+// over udp and report the status.
+func (x Raw) validateFrom() error {
+	e := x.Expect
+	switch x.From {
+	case "":
+		return nil
+	case RawFromNodePod:
+		if x.At != AtNode || (x.Transport != "" && x.Transport != "udp") || e.Status == 0 || e.NoResponse || e.Closed || len(e.Provisional) > 0 ||
+			e.WithinMs > 0 || len(e.Headers) > 0 || len(e.Copied) > 0 || e.KamailioReply || e.Backend != nil {
+			return fmt.Errorf("raw %q: from: %s goes at: node over udp, and checks expect.status only", x.ID, RawFromNodePod)
+		}
+		return nil
+	default:
+		return fmt.Errorf("raw %q: from must be %s, or left out", x.ID, RawFromNodePod)
+	}
 }
 
 func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyclo // one case per action kind
@@ -1446,6 +1508,9 @@ func (s *Scenario) validateDestinations(peers map[string]bool) error {
 				if !slices.Contains(s.Requires, "mock") {
 					return fmt.Errorf("peer %q: endpoint %s needs requires: [mock]", p.Name, PeerEndpointMock)
 				}
+				continue
+			}
+			if d.Endpoint == PeerEndpointTarget {
 				continue
 			}
 			if len(d.Endpoint) != 1 || d.Endpoint[0] < 'a' || d.Endpoint[0] > 'z' || endpoints[d.Endpoint] {

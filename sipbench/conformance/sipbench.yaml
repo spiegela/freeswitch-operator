@@ -643,3 +643,134 @@ cases:
       and a caller's REFER to a national number reaches it as E.164 (+1), which it carries out. No restart, no roll.
     status: covered
     scenarios: [peer-zoom-shape]
+
+  # --- Calls out (#51, docs/outbound.md): the runner places calls into a node's backend profile, as a backend ------
+
+  - id: sb-outbound-to-peer
+    ref: outbound-to-peer
+    title: A backend's call reaches its outbound rule's Peer in the Peer's format, and fails over to the next Peer
+    area: call-setup
+    component: edge
+    expect: >
+      A call placed into a node's 5080 reaches the rule's Peer with the called and calling numbers in the Peer's
+      format, From at the Peer's host with no display name, and none of the edge's headers; when the first Peer's
+      destination doesn't answer, the call goes on to the rule's next Peer. No restart, no roll.
+    status: covered
+    scenarios: [outbound-to-peer]
+
+  - id: sb-outbound-caller-id
+    ref: outbound-caller-id
+    title: A call out keeps a listed caller ID, gets the rule's default for any other, or is refused
+    area: identity
+    component: proxy
+    expect: >
+      A listed calling number goes out as it is; an unlisted one is replaced by the rule's default, or refused with
+      403 under a rule with no default; a backend's P-Asserted-Identity never reaches the Peer. Both outcomes are
+      counted.
+    status: covered
+    scenarios: [outbound-caller-id]
+
+  - id: sb-outbound-no-route
+    ref: outbound-no-route
+    title: A call out that no outbound rule allows gets 403 at the edge
+    area: security
+    component: proxy
+    expect: An unrouted destination gets 403, reaches no Peer, and is counted; a routed one gets through.
+    status: covered
+    scenarios: [outbound-no-route]
+
+  - id: sb-outbound-fleet-limit
+    ref: outbound-fleet-limit
+    title: A fleet's calls out are capped at its maxOutboundCalls
+    area: capacity
+    component: proxy
+    expect: >
+      With the fleet's limit of calls out up, the next gets 503 at the edge and is counted; once they end, calls go
+      out again.
+    status: covered
+    scenarios: [outbound-fleet-limit]
+
+  - id: sb-outbound-dial-code
+    ref: outbound-dial-code
+    title: A tenant's dial code picks the outbound rule and is stripped
+    area: call-setup
+    component: proxy
+    expect: >
+      A known code in front of the number takes that code's rule, whose Peer gets the number without it; no code
+      takes the general rule; an unknown code matches nothing and gets 403. (The code's form is an unconfirmed
+      assumption, docs/outbound.md.)
+    status: covered
+    scenarios: [outbound-dial-code]
+
+  - id: sb-outbound-sip-user
+    ref: outbound-sip-user
+    title: A call out to a SIP user name reaches the voice AI Peer
+    area: call-setup
+    component: proxy
+    expect: A backend's call to a user name an outbound rule names reaches that rule's Peer, at the Peer's host.
+    status: covered
+    scenarios: [outbound-sip-user]
+
+  - id: sb-outbound-suspended
+    ref: outbound-suspended
+    title: A suspended outbound rule refuses new calls at once and leaves calls in progress alone
+    area: call-setup
+    component: operator
+    expect: >
+      Within a second of the rule's suspension a new call on it gets 403, while a call already up continues and ends
+      normally; unsuspended, it takes calls again. No restart, no roll.
+    status: covered
+    scenarios: [outbound-suspended]
+
+  - id: sb-outbound-outcomes
+    ref: outbound-outcomes
+    title: A Peer's final answer to a call out reaches the backend unchanged
+    area: error-handling
+    component: edge
+    expect: >
+      Busy (486), no answer (480), a 404 and a 503 from the Peer reach the backend with the same code and a Reason
+      header.
+    status: covered
+    scenarios: [outbound-outcomes]
+
+  - id: sb-outbound-pbx
+    ref: outbound-pbx
+    title: A PBX Peer gets the From it expects, only the destinations it allows, and no more calls than its cap
+    area: security
+    component: proxy
+    expect: >
+      A domestic call reaches the PBX with From at its host; an international and a premium-rate number get 403 at
+      the edge; over the Peer's maxCalls a call gets 503. Each refusal is counted.
+    status: covered
+    scenarios: [outbound-pbx]
+
+  - id: sb-outbound-route-credentials
+    ref: outbound-route-credentials
+    title: A route's own credentials answer a Peer's challenge instead of the Peer's
+    area: security
+    component: proxy
+    expect: >
+      A Peer challenging a call out on a route with its own authSecretRef gets that route's credentials, and the
+      backend never sees the challenge.
+    status: covered
+    scenarios: [outbound-route-credentials]
+
+  - id: sb-route-to-peer
+    ref: route-to-peer
+    title: An inbound route sends some of a Peer's numbers to another Peer, through the fleet
+    area: call-setup
+    component: edge
+    expect: >
+      Four numbers from one Peer reach the voice AI Peer (FreeSWITCH bridges each back out through Kamailio), and
+      the rest reach the fleet's backend.
+    status: covered
+    scenarios: [route-to-peer]
+
+  - id: sb-raw-backend-only-from-backends
+    ref: raw-backend-only-from-backends
+    title: A node's backend profile takes calls only from the fleet's backends
+    area: security
+    component: freeswitch
+    expect: An INVITE to a node's 5080 from a pod that isn't a backend, on a node with none, gets 403.
+    status: covered
+    scenarios: [raw-backend-only-from-backends]

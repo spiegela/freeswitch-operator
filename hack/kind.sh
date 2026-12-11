@@ -512,7 +512,7 @@ bench() {
   # report file, the rest to the screen.
   if [ -n "$report" ]; then : >"$report"; fi
   "${KUBECTL[@]}" -n "$NS" logs -f "$job" | grep -v -i 'ref went negative' \
-    | awk -v out="$report" 'out != "" && /^\{$/ {json = 1} json {print > out; next} {print}' || true
+    | awk -v out="$report" 'out != "" && /^\{$/ {json = 1} json {print > out; next} {print; fflush()}' || true
   if [ -n "$report" ]; then
     if [ ! -s "$report" ]; then
       echo "no JSON report in the runner's log" >&2

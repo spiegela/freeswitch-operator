@@ -60,6 +60,47 @@ spec:
                 items:
                   type: string
                 type: array
+              backends:
+                description: |-
+                  backends are who may place calls through the fleet (its backend-facing profile, 5080): the operator lists
+                  their addresses on each pod (BackendSourcesAnnotation), for the configuration's ACL. Unset: none, so only
+                  loopback can place a call; calls in are unaffected.
+                properties:
+                  serviceRefs:
+                    description: |-
+                      serviceRefs are Services in the fleet's namespace whose ready endpoints are backends: each endpoint's address
+                      and its node's InternalIP (a network that masquerades pod traffic to other nodes, as kind's does, shows a
+                      pod's calls as its node's). Followed as the endpoints change.
+                    items:
+                      description: FleetServiceRef names a Service in the fleet's
+                        namespace.
+                      properties:
+                        name:
+                          description: name of the Service.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  sources:
+                    description: 'sources are backends outside the cluster: CIDRs
+                      or DNS names, as a Peer''s, re-resolved every minute.'
+                    items:
+                      maxLength: 253
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                    x-kubernetes-validations:
+                    - message: each source is a CIDR or a DNS name
+                      rule: self.all(s, isCIDR(s) || s.matches('^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?[.]?$'))
+                type: object
               command:
                 description: command overrides the image's entrypoint.
                 items:
@@ -126,6 +167,16 @@ spec:
                       on the target port of the Service port the URL names, so that every Kamailio hears of each change; any
                       other URL is called as given.
                     type: string
+                  maxOutboundCalls:
+                    description: |-
+                      maxOutboundCalls caps the calls this fleet's backends have out through a KamailioCluster at once (calls a
+                      backend places; inbound calls routed on to a Peer count against the Peer only): over it, a new one gets 503
+                      Outbound Limit, so a runaway campaign can't take the fleet's inbound capacity. A change reaches Kamailio
+                      without a restart. Unset: no limit beyond FreeSWITCH's own. The count is the active Kamailio's, and starts from
+                      zero when a standby takes over.
+                    format: int32
+                    minimum: 1
+                    type: integer
                   numbers:
                     description: |-
                       numbers is how this fleet writes numbers, when it isn't E.164: a KamailioCluster writes the Request-URI, From
@@ -804,6 +855,50 @@ spec:
                       type: string
                   type: object
                 type: array
+              transfers:
+                description: |-
+                  transfers shape the transfers a backend asks for with a REFER (docs/transfers.md): what the transfer leg
+                  carries, how long its target rings, and how long a REFER passed to a peer waits for the outcome.
+                properties:
+                  headers:
+                    description: |-
+                      headers are the X- headers a transfer leg carries toward the peer, from the REFER or else the caller's
+                      original INVITE. Kamailio removes any other X- header from the leg; X-CID and User-to-User always stay.
+                    items:
+                      pattern: ^[Xx]-[A-Za-z0-9-]{1,62}$
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: set
+                  hosts:
+                    description: |-
+                      hosts are Refer-To hosts the edge takes as its own, beyond the node's addresses and the Kamailio it sends to:
+                      a Refer-To to any other host is refused (404). DNS names or addresses.
+                    items:
+                      maxLength: 253
+                      pattern: ^[A-Za-z0-9.:-]+$
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: set
+                  notifySeconds:
+                    default: 10
+                    description: |-
+                      notifySeconds is how long a REFER passed to a peer waits for the peer's final NOTIFY before the caller goes
+                      back to the backend.
+                    format: int32
+                    maximum: 60
+                    minimum: 1
+                    type: integer
+                  ringSeconds:
+                    default: 30
+                    description: ringSeconds is how long a transfer's target rings
+                      before the caller goes back to the backend.
+                    format: int32
+                    maximum: 300
+                    minimum: 5
+                    type: integer
+                type: object
             required:
             - image
             type: object
@@ -822,6 +917,13 @@ spec:
           status:
             description: status defines the observed state of FreeswitchCluster
             properties:
+              backendSources:
+                description: backendSources are the addresses and CIDRs written on
+                  each pod for spec.backends (BackendSourcesAnnotation).
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
               conditions:
                 description: |-
                   conditions: Ready (every member ready and current), Available (at least one member takes calls),

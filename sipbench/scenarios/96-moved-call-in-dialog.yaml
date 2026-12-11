@@ -19,6 +19,22 @@ description: >
   make check-kamailio-name: on kind, Kamailio runs on nodes of its own.
 requires: [mock, fleet, spare-node, call-recovery]
 timeoutMs: 300000
+# The transfer goes out through Kamailio by the outbound rules (docs/transfers.md), as in blind-transfer.
+peers:
+  - name: transfer-target
+    # The runner's own address: a Peer's sources close the edge to every other source, the runner's call included.
+    sources: [runner]
+    destinations:
+      - endpoint: target
+        healthCheck: false
+routes:
+  - name: transfer
+    rules:
+      - name: target
+        matches: [{user: {exact: target}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: transfer-target}]
+    expect: {Accepted: "True", ResolvedRefs: "True", Conflicted: "False"}
 backend:
   routes:
     # The REFER comes long after the move and recovery (half a minute on kind).

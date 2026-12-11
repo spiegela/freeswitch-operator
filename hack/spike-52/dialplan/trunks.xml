@@ -1,0 +1,19 @@
+<include>
+  <!--
+    THROWAWAY (#52 spike). Calls from the "caller" go to the backend. The caller picks the case in headers:
+    X-Spike-Confirm (true|false) sets confirm_blind_transfer on the backend's leg; X-Spike-Context names the context
+    the caller is transferred into when the backend REFERs (spike-edge, spike-deflect, spike-wait).
+  -->
+  <context name="trunks">
+    <extension name="to-backend">
+      <condition field="destination_number" expression="^(.+)$">
+        <action application="set" data="hangup_after_bridge=true"/>
+        <action application="set" data="continue_on_fail=true"/>
+        <action application="set" data="force_transfer_context=${sip_h_X-Spike-Context}"/>
+        <action application="set" data="force_transfer_dialplan=XML"/>
+        <action application="bridge" data="{confirm_blind_transfer=${sip_h_X-Spike-Confirm},force_transfer_context=${sip_h_X-Spike-Context},force_transfer_dialplan=XML}sofia/backend/$1@$${backend_host}"/>
+        <action application="hangup" data="NORMAL_CLEARING"/>
+      </condition>
+    </extension>
+  </context>
+</include>

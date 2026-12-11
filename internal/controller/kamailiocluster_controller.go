@@ -49,6 +49,7 @@ import (
 
 	sipv1alpha1 "github.com/spiegela/freeswitch-operator/api/v1alpha1"
 	"github.com/spiegela/freeswitch-operator/internal/addresspool"
+	"github.com/spiegela/freeswitch-operator/internal/siproute"
 )
 
 const (
@@ -141,7 +142,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	routes, err := r.syncRoutes(ctx, &kc, sets, claims)
+	routes, err := r.syncRoutes(ctx, &kc, sets, claims, peerSets)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -204,7 +205,7 @@ func (r *KamailioClusterReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, err
 	}
 	availableAgain := r.syncPeerAvailable(ctx, &kc, fleet, cfg, token, peerSets, pods)
-	requeue = minPositive(minPositive(minPositive(requeue, healthAgain), resolveAgain), availableAgain)
+	requeue = minPositive(minPositive(minPositive(minPositive(requeue, healthAgain), resolveAgain), availableAgain), routes.recheck)
 	status.Replicas = int32(len(pods))
 	status.ReadyReplicas = ready
 	status.UpdatedReplicas = updated
@@ -533,6 +534,8 @@ type dispatchSet struct {
 	starting []string // its pods starting with spec.recovery (StartingAddressesAnnotation), to admit
 	pool     string   // the fleet's SIPAddressPool, if it draws from one
 	numbers  *sipv1alpha1.FleetNumbers
+	maxOut   *int32 // spec.dispatcher.maxOutboundCalls
+	xfer     *sipv1alpha1.FleetTransfers
 }
 
 // loadSets reads each fleet in spec.dispatch, in order. A fleet that can't be used is left out and described in
@@ -559,7 +562,7 @@ func (r *KamailioClusterReconciler) loadSets(ctx context.Context, kc *sipv1alpha
 			continue
 		}
 		byID[id] = d.FreeswitchCluster
-		s := dispatchSet{cluster: d.FreeswitchCluster, setID: id, pool: addressPoolName(fsc.Spec.ExternalAddress), numbers: fsc.Spec.Dispatcher.Numbers}
+		s := dispatchSet{cluster: d.FreeswitchCluster, setID: id, pool: addressPoolName(fsc.Spec.ExternalAddress), numbers: fsc.Spec.Dispatcher.Numbers, maxOut: fsc.Spec.Dispatcher.MaxOutboundCalls, xfer: fsc.Spec.Transfers}
 		var cm corev1.ConfigMap
 		if err := r.Get(ctx, types.NamespacedName{Namespace: kc.Namespace, Name: fsc.Spec.Dispatcher.ConfigMapName}, &cm); err == nil {
 			// Only the FreeswitchCluster's own list: a ConfigMap of that name it doesn't control isn't its.
@@ -646,6 +649,13 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	maps.Copy(want, peerWant)
 	peers, wantPeers := peerTable(peerSets, behaviour.entries)
 	dialplan, wantDialplan := dialplanTable(behaviour, routes)
+	if len(routes.cred) > 0 {
+		behaviour.cred = maps.Clone(behaviour.cred)
+		if behaviour.cred == nil {
+			behaviour.cred = map[string]string{}
+		}
+		maps.Copy(behaviour.cred, routes.cred)
+	}
 	cred, wantCred := behaviour.credTable()
 	addresses, wantAddresses := addressTable(claims)
 	matches, wantMatches := peerMatchTable(claims)
@@ -698,9 +708,19 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 		return 0, err
 	}
 	credHash := tableHash(tables[slices.IndexFunc(tables, func(t kamailioTable) bool { return t.secret })])
+	wasSuspended, err := r.suspendedRules(ctx, kc)
+	if err != nil {
+		return 0, err
+	}
 	cm, err := r.writeTables(ctx, kc, fleet, sets, want, data, credHash, notifier)
 	if err != nil {
 		return 0, err
+	}
+	if changed := suspensionChanges(wasSuspended, routes.suspended); len(changed) > 0 && notifier != nil {
+		// Best effort: the route table brings the pods there too, once the kubelet has updated it.
+		if err := notifier.Suspend(ctx, changed); err != nil {
+			log.Error(err, "could not set routes' kill switches at once; the route table will", "rules", changed)
+		}
 	}
 	if notifier != nil {
 		// The fleets' pods recovering calls as they start re-invite them before the list names them; admitted again on
@@ -792,6 +812,38 @@ func (r *KamailioClusterReconciler) writeCredentials(ctx context.Context, kc *si
 		return controllerutil.SetControllerReference(kc, s, r.Scheme)
 	})
 	return err
+}
+
+// suspendedRules are the rules whose kill switch is on in the route table the fleet's ConfigMap holds now.
+func (r *KamailioClusterReconciler) suspendedRules(ctx context.Context, kc *sipv1alpha1.KamailioCluster) ([]string, error) {
+	var cm corev1.ConfigMap
+	if err := r.Get(ctx, types.NamespacedName{Namespace: kc.Namespace, Name: kamailioDispatcherName(kc)}, &cm); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	var out []string
+	for k := range siproute.ParseHTable(cm.Data[routeTableKey]) {
+		if id, ok := strings.CutSuffix(k, "::suspended"); ok && strings.HasPrefix(id, "r::") {
+			out = append(out, strings.TrimPrefix(id, "r::"))
+		}
+	}
+	return out, nil
+}
+
+// suspensionChanges are the kill switches that differ between two lists of suspended rules: on for a rule only in
+// now, off for one only in was.
+func suspensionChanges(was, now []string) map[string]bool {
+	out := map[string]bool{}
+	for _, id := range now {
+		if !slices.Contains(was, id) {
+			out[id] = true
+		}
+	}
+	for _, id := range was {
+		if !slices.Contains(now, id) {
+			out[id] = false
+		}
+	}
+	return out
 }
 
 // writeTables writes the fleet's tables to its ConfigMap when one changed (or the credentials, whose keyed hash it
