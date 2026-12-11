@@ -49,13 +49,28 @@ const (
 	PeerReasonDestinationsDown = "DestinationsDown"
 
 	// PeerResolvedRefs, in a status.parents entry, is False when spec.authSecretRef names a Secret that doesn't
-	// exist or lacks username or password: the peer's challenges are then passed back to the caller. Only a Peer
-	// with an authSecretRef has it.
+	// exist or lacks username or password (the peer's challenges are then passed back to the caller), or when
+	// spec.tls.caSecretRef names one that doesn't exist or has no certificates in ca.crt (TLS connections to the peer
+	// then fail). Only a Peer with either has it.
 	PeerResolvedRefs = "ResolvedRefs"
 	// PeerReasonResolvedRefs: the Secret holds the credentials.
 	PeerReasonResolvedRefs = "ResolvedRefs"
 	// PeerReasonRefNotResolved: the Secret is missing, or lacks a key.
 	PeerReasonRefNotResolved = "RefNotResolved"
+
+	// PeerTLSVerification is False while spec.tls.verify is None: the certificate the peer presents isn't checked.
+	// Only such a Peer has it.
+	PeerTLSVerification = "TLSVerification"
+	// PeerReasonVerificationOff: spec.tls.verify is None.
+	PeerReasonVerificationOff = "VerificationOff"
+
+	// PeerTLSConnectionShared, in a status.parents entry, is True when another TLS Peer of the parent has a
+	// destination at the same address and port. Kamailio keeps one connection per address, opened with the profile
+	// (CA, verify, ciphers) of whichever Peer connected first, so the other Peer's settings may not apply. Only such
+	// a Peer has it.
+	PeerTLSConnectionShared = "TLSConnectionShared"
+	// PeerReasonSharedDestination: a destination's address and port are another TLS Peer's too.
+	PeerReasonSharedDestination = "SharedDestination"
 
 	// PeerSetIDMin is the first dispatcher set ID a Peer's destinations take; fleets keep 1-99.
 	PeerSetIDMin = 100
@@ -70,6 +85,8 @@ type PeerParentRef struct {
 }
 
 // PeerSpec defines the desired state of Peer.
+// +kubebuilder:validation:XValidation:rule="!has(self.transport) || !has(self.destinations) || self.destinations.all(d, !d.uri.contains(';transport=') || d.uri.endsWith(';transport=' + self.transport.lowerAscii()))",message="a destination's transport must be spec.transport"
+// +kubebuilder:validation:XValidation:rule="!has(self.tls) || (has(self.transport) && self.transport == 'TLS')",message="tls needs transport TLS"
 type PeerSpec struct {
 	// parentRefs are the KamailioClusters that take calls from this peer, in its namespace.
 	// +kubebuilder:validation:MinItems=1
@@ -145,6 +162,72 @@ type PeerSpec struct {
 	// Unset: any number its routes send. docs/outbound.md has a recommended list for NANP.
 	// +optional
 	AllowedDestinations *PeerAllowedDestinations `json:"allowedDestinations,omitempty"`
+
+	// transport the edge uses toward the peer, and requires from it. Its destinations without a transport parameter
+	// get it, and one that names another is refused. With TLS, requests from the peer's sources that don't arrive
+	// over TLS get 403 TLS Required, so the peer can't be downgraded to plain SIP. Unset: each destination's URI
+	// says (UDP without one), and the peer may send over any transport, as before.
+	// +optional
+	Transport *PeerTransport `json:"transport,omitempty"`
+
+	// tls is how the edge checks the peer when it connects to it over TLS. Needs transport TLS. Unset: the chain and
+	// the destination's host are checked against the image's public roots, with the default suites.
+	// +optional
+	TLS *PeerTLS `json:"tls,omitempty"`
+}
+
+// PeerTransport is the transport the edge uses with a peer.
+// +kubebuilder:validation:Enum=UDP;TCP;TLS
+type PeerTransport string
+
+const (
+	PeerTransportUDP PeerTransport = "UDP"
+	PeerTransportTCP PeerTransport = "TCP"
+	PeerTransportTLS PeerTransport = "TLS"
+)
+
+// PeerTLSVerify is how much of a peer's certificate the edge checks.
+// +kubebuilder:validation:Enum=Full;ChainOnly;None
+type PeerTLSVerify string
+
+const (
+	// PeerTLSVerifyFull checks the chain and the name (serverName, or the destination's host).
+	PeerTLSVerifyFull PeerTLSVerify = "Full"
+	// PeerTLSVerifyChainOnly checks the chain alone, for a destination given by address whose certificate names
+	// something else.
+	PeerTLSVerifyChainOnly PeerTLSVerify = "ChainOnly"
+	// PeerTLSVerifyNone checks nothing. The Peer's parent entry says so in a TLSVerification condition.
+	PeerTLSVerifyNone PeerTLSVerify = "None"
+)
+
+// PeerTLS is how the edge checks a peer's certificate, and the suites it may use with it.
+type PeerTLS struct {
+	// serverName the edge sends (SNI) and checks the certificate for. Unset: each destination's host.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^([A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?[.])*[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?$`
+	// +optional
+	ServerName string `json:"serverName,omitempty"`
+
+	// caSecretRef names a Secret or kubernetes.io/tls Secret, in the Peer's namespace, whose ca.crt holds the roots
+	// to trust for this peer, in place of the image's public roots: a peer on a private CA is pinned to it.
+	// +optional
+	CASecretRef *PeerSecretRef `json:"caSecretRef,omitempty"`
+
+	// verify is how much of the certificate is checked. A destination whose certificate fails can't be connected
+	// to: its probes fail and it leaves rotation, as a dead one does.
+	// +kubebuilder:default=Full
+	// +optional
+	Verify PeerTLSVerify `json:"verify,omitempty"`
+
+	// ciphers are TLS 1.2 suites, by their OpenSSL names, this peer may use besides the edge's defaults (ECDHE with
+	// AES-GCM or ChaCha20-Poly1305): for a peer that can only do an older suite, such as AES256-SHA. Offered only to
+	// this peer when the edge connects; accepted from any client while a Peer lists it (the KamailioCluster's
+	// TLSLegacyCiphers condition names each). An RSA key exchange suite needs an RSA certificate.
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:Pattern=`^[A-Z0-9][A-Z0-9-]{2,63}$`
+	// +listType=set
+	// +optional
+	Ciphers []string `json:"ciphers,omitempty"`
 }
 
 // PeerAllowedDestinations are E.164 prefixes a peer may be called at.
@@ -242,11 +325,11 @@ const (
 
 // PeerDestination is one signaling address of a peer.
 type PeerDestination struct {
-	// uri of the destination: sip:<host>[:<port>][;transport=udp|tcp]. A host name is resolved by Kamailio when it
+	// uri of the destination: sip:<host>[:<port>][;transport=udp|tcp|tls]. A host name is resolved by Kamailio when it
 	// loads the set.
 	// +kubebuilder:validation:MinLength=5
 	// +kubebuilder:validation:MaxLength=256
-	// +kubebuilder:validation:Pattern=`^sip:(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?)(:[0-9]{1,5})?(;transport=(udp|tcp))?$`
+	// +kubebuilder:validation:Pattern=`^sip:(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?)(:[0-9]{1,5})?(;transport=(udp|tcp|tls))?$`
 	URI string `json:"uri"`
 
 	// healthCheck: Kamailio probes the destination with OPTIONS (every 10 s; two misses take it out of rotation,

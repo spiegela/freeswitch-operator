@@ -532,6 +532,60 @@ spec:
                     minimum: 1
                     type: integer
                 type: object
+              tls:
+                description: |-
+                  tls adds a SIP over TLS listener on the peer side (#53). Kamailio ends TLS: toward FreeSWITCH it stays plain
+                  SIP on the private network. Adding it, or changing its port or serverName, rolls the pods once; a new
+                  certificate, or a Peer's TLS settings, reach them live (tls.reload). With a cert-manager issuer named in the
+                  cluster's annotations (cert-manager.io/issuer or cert-manager.io/cluster-issuer), the operator creates and
+                  owns the Certificate that writes the Secret; docs/tls-srtp.md lists the annotations it honours.
+                properties:
+                  certificateSecretRef:
+                    description: |-
+                      certificateSecretRef names the kubernetes.io/tls Secret, in the cluster's namespace, holding the certificate
+                      (tls.crt: the leaf, then its intermediates) and its key (tls.key). The operator checks it (the key matches, the
+                      leaf names serverName, it is in date, the chain is complete) before copying it to the fleet's own Secret, so a
+                      bad one is never served. Unset with a cert-manager issuer: <name>-kamailio-tls. Unset without one: no
+                      certificate, and CertificateReady says so.
+                    properties:
+                      name:
+                        description: name of the Secret.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  dnsNames:
+                    description: |-
+                      dnsNames are further names the certificate holds, besides serverName (another name peers use). With a
+                      cert-manager issuer they are the Certificate's names after serverName.
+                    items:
+                      maxLength: 253
+                      pattern: ^(\*[.])?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: set
+                  port:
+                    default: 5061
+                    description: port Kamailio takes SIP over TLS on, on the peer
+                      side only.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                  serverName:
+                    description: |-
+                      serverName is the name peers are given for the edge: advertised in Record-Route and Via toward them, taken as
+                      Kamailio's own, and the name the certificate must hold. It has to resolve to status.signalingAddresses; the
+                      operator doesn't manage DNS.
+                    maxLength: 253
+                    pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$
+                    type: string
+                required:
+                - serverName
+                type: object
               tolerations:
                 description: tolerations for those nodes.
                 items:
@@ -631,7 +685,10 @@ spec:
                   Progressing (a rolling update is under way), Degraded (fewer ready members than replicas), SetConflict
                   (a fleet in dispatch is left out: missing, without spec.dispatcher, or sharing another's setID) and
                   MembersHealthy (no pod Suspect or Failed, and no failover waiting for a pod to take over) and Deprecated (the
-                  spec uses a field that is going away: spec.trustedPeers, which Peers replace).
+                  spec uses a field that is going away: spec.trustedPeers, which Peers replace). With spec.tls: CertificateReady
+                  (a checked certificate is served), CertificateAnnotations (every cert-manager.io/* annotation is one the
+                  operator honours), CertificateConflict (a Certificate the operator doesn't own writes the same Secret) and
+                  TLSLegacyCiphers (suites beyond the defaults that Peers asked for).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -936,6 +993,49 @@ spec:
                   asks the pods to reload reloadDelaySeconds later.
                 format: date-time
                 type: string
+              tls:
+                description: tls is the certificate the edge serves, with spec.tls.
+                properties:
+                  chain:
+                    description: chain is the served chain, leaf first, for peers
+                      that pin a root or an intermediate.
+                    items:
+                      description: CertificateInfo describes one certificate of a
+                        chain.
+                      properties:
+                        issuer:
+                          description: issuer's distinguished name.
+                          type: string
+                        notAfter:
+                          description: notAfter is when it expires.
+                          format: date-time
+                          type: string
+                        sha256:
+                          description: sha256 fingerprint of the DER certificate,
+                            in hex.
+                          type: string
+                        subject:
+                          description: subject's distinguished name.
+                          type: string
+                      required:
+                      - issuer
+                      - notAfter
+                      - sha256
+                      - subject
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  dnsNames:
+                    description: dnsNames the served leaf holds.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  notAfter:
+                    description: notAfter is when the served leaf certificate expires.
+                    format: date-time
+                    type: string
+                type: object
               updateRevision:
                 description: updateRevision is the revision pods are being moved to.
                 type: string

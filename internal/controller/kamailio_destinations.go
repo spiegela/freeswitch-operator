@@ -100,7 +100,10 @@ func setIDOf(sets []peerSet, peer string) *int32 {
 // peerDispatcherList renders the Peers' sets as dispatcher.list lines, to follow the fleets', and the URIs in each.
 // The list order is the failover order: the priority algorithm (8) takes the highest priority first. Each
 // destination is probed (flag 8) unless it asked for no health checks, and is sent to from the "public" listener.
-func peerDispatcherList(sets []peerSet) (string, map[int32][]string) {
+// A TLS Peer's destinations are sent to from "public-tls" when tls (the fleet has its TLS listener), and probed by
+// route[TLS_PROBE] instead, with the Peer's client profile, which the dispatcher's own probes can't carry: flag 0,
+// active until a probe fails. Without the listener they are inactive (flag 1): nothing could reach them.
+func peerDispatcherList(sets []peerSet, tls bool) (string, map[int32][]string) {
 	var b strings.Builder
 	uris := map[int32][]string{}
 	for _, s := range sets {
@@ -108,23 +111,39 @@ func peerDispatcherList(sets []peerSet) (string, map[int32][]string) {
 		uris[s.setID] = []string{}
 		fmt.Fprintf(&b, "# set %d: Peer %s\n", s.setID, s.peer.Name)
 		for i, d := range dests {
-			flags := kamailioProbingFlag
-			if d.HealthCheck != nil && !*d.HealthCheck {
+			uri := peerDestinationURI(s.peer, d)
+			flags, sock := kamailioProbingFlag, "public"
+			switch {
+			case isTLSPeer(s.peer) && tls:
+				flags, sock = "0", "public-tls"
+			case isTLSPeer(s.peer):
+				flags = "1"
+			case d.HealthCheck != nil && !*d.HealthCheck:
 				flags = "0"
 			}
-			fmt.Fprintf(&b, "%d %s %s %d duid=%s-%d;sockname=public\n", s.setID, d.URI, flags, len(dests)-i, s.peer.Name, i)
-			uris[s.setID] = append(uris[s.setID], d.URI)
+			fmt.Fprintf(&b, "%d %s %s %d duid=%s-%d;sockname=%s\n", s.setID, uri, flags, len(dests)-i, s.peer.Name, i, sock)
+			uris[s.setID] = append(uris[s.setID], uri)
 		}
 	}
 	return b.String(), uris
 }
 
+// peerDestinationURI is a destination's URI as Kamailio holds it: with the Peer's spec.transport when the URI names
+// none (the API refuses one that names another).
+func peerDestinationURI(p *sipv1alpha1.Peer, d sipv1alpha1.PeerDestination) string {
+	if p.Spec.Transport == nil || strings.Contains(d.URI, ";transport=") {
+		return d.URI
+	}
+	return d.URI + ";transport=" + strings.ToLower(string(*p.Spec.Transport))
+}
+
 // peerTable renders the peer htable: each Peer's set (set::<peer>) and each destination's Peer (dst::<uri>), with
-// the Peers' and fleets' behaviour keys (renderPeerBehaviour).
+// the Peers' and fleets' behaviour keys (renderPeerBehaviour). With tls, each TLS destination route[TLS_PROBE] probes
+// (all but those that asked for no health checks) names its Peer under tlsp::<uri>.
 //
 // shortcut: a URI two Peers share names the older one, for the gauge's peer label; key dst:: by set if the
 // dispatcher's event routes ever see one.
-func peerTable(sets []peerSet, behaviour map[string]string) (content string, want []string) {
+func peerTable(sets []peerSet, behaviour map[string]string, tls bool) (content string, want []string) {
 	entries := maps.Clone(behaviour)
 	if entries == nil {
 		entries = map[string]string{}
@@ -132,8 +151,12 @@ func peerTable(sets []peerSet, behaviour map[string]string) (content string, wan
 	for _, s := range sets {
 		entries["set::"+s.peer.Name] = strconv.Itoa(int(s.setID))
 		for _, d := range s.peer.Spec.Destinations {
-			if _, ok := entries["dst::"+d.URI]; !ok {
-				entries["dst::"+d.URI] = s.peer.Name
+			uri := peerDestinationURI(s.peer, d)
+			if _, ok := entries["dst::"+uri]; !ok {
+				entries["dst::"+uri] = s.peer.Name
+			}
+			if tls && isTLSPeer(s.peer) && (d.HealthCheck == nil || *d.HealthCheck) {
+				entries["tlsp::"+uri] = s.peer.Name
 			}
 		}
 	}
@@ -192,7 +215,8 @@ func destinationsUp(s peerSet, views []map[int32][]dispatcherTarget) (up, total 
 				continue
 			}
 			ok = true
-			i := slices.IndexFunc(targets, func(t dispatcherTarget) bool { return t.URI == d.URI })
+			uri := peerDestinationURI(s.peer, d)
+			i := slices.IndexFunc(targets, func(t dispatcherTarget) bool { return t.URI == uri })
 			if i < 0 || targets[i].inactive() || strings.HasPrefix(targets[i].Flags, "D") {
 				upEverywhere = false
 			}

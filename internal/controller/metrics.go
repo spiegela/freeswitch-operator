@@ -34,7 +34,13 @@ const (
 	reloadError     = "error"
 )
 
-var fleetLabels = []string{"kind", "namespace", "name"}
+// kindLabel is the label (and, elsewhere, the field) that names a kind.
+const kindLabel = "kind"
+
+// nameLabel is an object's name, as a metric label and as an object reference's key.
+const nameLabel = "name"
+
+var fleetLabels = []string{kindLabel, "namespace", nameLabel}
 
 // poolLabel names a SIPAddressPool in its series.
 const poolLabel = "pool"
@@ -153,6 +159,11 @@ var (
 		Name: "freeswitch_operator_address_pool_provider_calls_total",
 		Help: "Calls to the pool's provider by call (observe, bind, unbind or prune) and result (ok or error).",
 	}, []string{poolLabel, "call", "result"})
+	certificateExpiry = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "freeswitch_operator_certificate_expiry_timestamp_seconds",
+		Help: "When the certificate a KamailioCluster serves on its TLS listener expires (Unix time); the series " +
+			"exists while it serves one.",
+	}, fleetLabels)
 	poolLastObserved = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "freeswitch_operator_address_pool_last_observed_timestamp_seconds",
 		Help: "When the pool last read its provider successfully (Unix time). It rereads every 5 minutes.",
@@ -165,7 +176,7 @@ func init() {
 		fleetMaxDrainSeconds, fleetDrainStarted, fleetDrainDuration,
 		dispatcherListUpdates, dispatcherDestinations, dispatcherReloads, dispatcherSetInactive, dispatcherPendingReload,
 		peerDestination, memberHealth, memberSignal, memberFailoverHeld, failovers, failoverInProgressGauge, sipProbes,
-		poolAddresses, poolNodesWaiting, poolAwaitingAgent, poolProviderCalls, poolLastObserved,
+		certificateExpiry, poolAddresses, poolNodesWaiting, poolAwaitingAgent, poolProviderCalls, poolLastObserved,
 	)
 }
 
@@ -181,7 +192,7 @@ func (f fleetRef) labels(extra ...string) []string {
 }
 
 func (f fleetRef) partial() prometheus.Labels {
-	return prometheus.Labels{"kind": f.kind, "namespace": f.namespace, "name": f.name}
+	return prometheus.Labels{kindLabel: f.kind, "namespace": f.namespace, nameLabel: f.name}
 }
 
 // fleetObservation is what one reconcile saw of a fleet.
@@ -328,6 +339,19 @@ func recordFleet(f fleetRef, o fleetObservation) {
 	drains.observe(f, o.pods, o.now)
 }
 
+// recordCertificate sets the served certificate's expiry. Without spec.tls the fleet has neither that series nor a
+// CertificateReady one, which recordFleet would otherwise leave behind at its last value.
+func recordCertificate(f fleetRef, tls bool, st *sipv1alpha1.KamailioTLSStatus) {
+	if !tls {
+		fleetCondition.DeleteLabelValues(f.labels(conditionCertificateReady)...)
+	}
+	if st == nil || st.NotAfter == nil {
+		certificateExpiry.DeleteLabelValues(f.labels()...)
+		return
+	}
+	certificateExpiry.WithLabelValues(f.labels()...).Set(float64(st.NotAfter.Unix()))
+}
+
 // recordDestinations replaces the fleet's per-set destination counts.
 // recordPeerDestinations replaces the fleet's freeswitch_operator_peer_destination series with sets' destinations.
 func recordPeerDestinations(f fleetRef, sets []peerSet) {
@@ -386,7 +410,7 @@ func forgetFleet(f fleetRef) {
 		fleetDesiredReplicas, fleetMembersGauge, fleetOutdatedMembers, fleetCondition, fleetPodReplacements,
 		fleetMaxDrainSeconds, fleetDrainStarted, dispatcherListUpdates, dispatcherDestinations, dispatcherReloads,
 		fleetDrainDuration, dispatcherSetInactive, dispatcherPendingReload, peerDestination,
-		memberHealth, memberSignal, memberFailoverHeld, failovers, failoverInProgressGauge, sipProbes,
+		memberHealth, memberSignal, memberFailoverHeld, failovers, failoverInProgressGauge, sipProbes, certificateExpiry,
 	} {
 		v.DeletePartialMatch(f.partial())
 	}

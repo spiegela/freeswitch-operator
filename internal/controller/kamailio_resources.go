@@ -33,6 +33,7 @@ type kamailioSettings struct {
 	sipPort         int32
 	rpcPort         int32
 	metricsPort     int32
+	tlsPort         int32 // 0 without spec.tls
 	addressSource   sipv1alpha1.ExternalAddressSource
 	addressPool     string // the SIPAddressPool, when addressSource is AddressPool
 	requireAddress  bool
@@ -72,6 +73,12 @@ func resolveKamailio(kc *sipv1alpha1.KamailioCluster) kamailioSettings {
 	}
 	if s.Metrics.Port != 0 {
 		out.metricsPort = s.Metrics.Port
+	}
+	if s.TLS != nil {
+		out.tlsPort = 5061
+		if s.TLS.Port != 0 {
+			out.tlsPort = s.TLS.Port
+		}
 	}
 	if s.ExternalAddress.Source != "" {
 		out.addressSource = s.ExternalAddress.Source
@@ -392,6 +399,9 @@ func buildKamailioStatefulSet(kc *sipv1alpha1.KamailioCluster, configName, confi
 		Lifecycle: &corev1.Lifecycle{
 			PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: script(kamailioDrainScriptName)}},
 		},
+	}
+	if cfg.tlsPort != 0 {
+		container.Ports = append(container.Ports, corev1.ContainerPort{Name: "sip-tls", Protocol: corev1.ProtocolTCP, ContainerPort: cfg.tlsPort, HostPort: cfg.tlsPort})
 	}
 
 	podSpec := corev1.PodSpec{
