@@ -39,6 +39,9 @@ languages/mod_lua \
 loggers/mod_console loggers/mod_logfile loggers/mod_syslog \
 say/mod_say_en"
 
+# CI caches the packages below, so a fix Debian releases later never reaches the image and publish.yml's CVE scan
+# fails on it. Set this to today's date to install them afresh.
+ARG PACKAGES_AS_OF=2026-12-16
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --quiet --no-install-recommends \
       autoconf automake ca-certificates g++ gcc git libtool libtool-bin make pkg-config \

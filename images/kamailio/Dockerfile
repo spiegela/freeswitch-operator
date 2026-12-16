@@ -1,6 +1,6 @@
 # The edge's Kamailio: the pinned kamailio-ci image with its tls module rebuilt from the same release's source,
 # plus patches/: today, verify_server_name, so a client profile checks the name in the peer's certificate (#53,
-# docs/tls-srtp.md). Only tls.so changes; everything else is upstream's image as pinned.
+# docs/tls-srtp.md). Only tls.so changes, and app_python3 is dropped; everything else is upstream's image as pinned.
 #
 # Drop this image, and go back to kamailio-ci itself, once a Kamailio release the edge can run includes
 # verify_server_name (upstream f9ef0ddd23, on master since 2026-10-23; not in 6.0.9 or 6.1.6).
@@ -30,5 +30,8 @@ RUN for p in /patches/*.patch; do git apply --verbose "$p"; done \
 
 FROM ${KAMAILIO_BASE}
 # apk upgrade: security fixes Alpine has released since the base was built, libssl3 among them.
-RUN apk upgrade --no-cache
+# app_python3 and its libpython go: the edge runs no Python, and the base copied libpython in without its package, so
+# apk upgrade can't patch it.
+RUN apk upgrade --no-cache \
+ && rm /usr/lib/kamailio/modules/app_python3.so /usr/lib/libpython3*.so*
 COPY --from=build /tls.so /usr/lib/kamailio/modules/tls.so
