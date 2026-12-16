@@ -94,16 +94,21 @@ func TestBackendSources(t *testing.T) {
 }
 
 func TestTransfersInfo(t *testing.T) {
+	pods := []corev1.Pod{
+		{Status: corev1.PodStatus{HostIP: "10.0.0.5", PodIPs: []corev1.PodIP{{IP: "10.1.0.8"}}}},
+		{Status: corev1.PodStatus{HostIP: "10.0.0.5", PodIPs: []corev1.PodIP{{IP: "10.1.0.7"}}}},
+		{}, // not scheduled yet
+	}
 	for _, tc := range []struct {
 		t    *sipv1alpha1.FleetTransfers
 		want string
 	}{
-		{nil, "ring=30\nnotify=10\nhosts="},
-		{&sipv1alpha1.FleetTransfers{Headers: []string{"X-A"}}, "ring=30\nnotify=10\nhosts="},
+		{nil, "ring=30\nnotify=10\nhosts=\nnodes=10.0.0.5 10.1.0.7 10.1.0.8"},
+		{&sipv1alpha1.FleetTransfers{Headers: []string{"X-A"}}, "ring=30\nnotify=10\nhosts=\nnodes=10.0.0.5 10.1.0.7 10.1.0.8"},
 		{&sipv1alpha1.FleetTransfers{RingSeconds: 45, NotifySeconds: 5, Hosts: []string{"sip.edge.example", "10.0.0.9"}},
-			"ring=45\nnotify=5\nhosts=sip.edge.example 10.0.0.9"},
+			"ring=45\nnotify=5\nhosts=sip.edge.example 10.0.0.9\nnodes=10.0.0.5 10.1.0.7 10.1.0.8"},
 	} {
-		if got := transfersInfo(tc.t); got != tc.want {
+		if got := transfersInfo(tc.t, pods); got != tc.want {
 			t.Errorf("transfersInfo(%+v) = %q, want %q", tc.t, got, tc.want)
 		}
 	}

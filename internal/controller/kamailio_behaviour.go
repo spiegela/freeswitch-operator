@@ -41,13 +41,14 @@ type numberRule struct {
 }
 
 // formatRule is the rule that rewrites a number in format f (with country code cc) to E.164 (dir "from"), or an
-// E.164 number into f (dir "to"), or nil for E.164 itself. Only digits make a number: a name, a SIP user name or a
-// short code (3 digits or fewer) matches no rule, and passes as it is.
-func formatRule(dir string, f sipv1alpha1.NumberFormat, cc string) *numberRule {
+// E.164 number into f (dir "to"), or nil for E.164 itself. Only digits make a number: a name, a SIP user name, a
+// short code (3 digits or fewer) or an extension (ext digits or fewer) matches no rule, and passes as it is.
+func formatRule(dir string, f sipv1alpha1.NumberFormat, cc string, ext int32) *numberRule {
 	r := &numberRule{key: dir + ":" + string(f)}
+	shortest := max(4, int(ext)+1) // digits a number has at least
 	switch f {
 	case sipv1alpha1.NumberFormatE164NoPlus:
-		r.regex, r.repl = `^([1-9][0-9]{3,14})$`, `+\1`
+		r.regex, r.repl = `^([1-9][0-9]{`+strconv.Itoa(shortest-1)+`,14})$`, `+\1`
 		if dir == "to" {
 			r.regex, r.repl = `^\+([1-9][0-9]{3,14})$`, `\1`
 		}
@@ -55,12 +56,15 @@ func formatRule(dir string, f sipv1alpha1.NumberFormat, cc string) *numberRule {
 		r.key += ":" + cc
 		// The national number is what E.164's 15 digits leave after the country code.
 		n := strconv.Itoa(15 - len(cc))
-		r.regex, r.repl = `^([0-9]{4,`+n+`})$`, `+`+cc+`\1`
+		r.regex, r.repl = `^([0-9]{`+strconv.Itoa(shortest)+`,`+n+`})$`, `+`+cc+`\1`
 		if dir == "to" {
 			r.regex, r.repl = `^\+`+cc+`([0-9]{4,`+n+`})$`, `\1`
 		}
 	default:
 		return nil
+	}
+	if dir == "from" && shortest > 4 {
+		r.key += ":x" + strconv.Itoa(shortest-1)
 	}
 	return r
 }
@@ -84,6 +88,8 @@ type peerCredentials struct{ username, password, realm string }
 //	p::<peer>::from     the From host toward the peer
 //	p::<peer>::ruri     the Request-URI and To host toward the peer
 //	p::<peer>::refer    edge or pass: X-Edge-Refer
+//	p::<peer>::re::<prefix>   1 for each of spec.referAtEdge.prefixes
+//	p::<peer>::name     pass when spec.callerName is Pass
 //	p::<peer>::max      spec.maxCalls
 //	p::<peer>::tls      1 for a TLS Peer: its requests must come over TLS, and the edge connects with its profile
 //	p::<peer>::tlsname  spec.tls.serverName (unset: each destination's host)
@@ -92,13 +98,14 @@ type peerCredentials struct{ username, password, realm string }
 //	f::<set>::name      the fleet's name, for the outbound gauge
 //	f::<set>::maxout    spec.dispatcher.maxOutboundCalls
 //	f::<set>::xh::<x-header, lower case>   1 for each of spec.transfers.headers: kept on the fleet's transfer legs
+//	f::<set>::notify    spec.transfers.notifySeconds: how long a passed REFER's outcome is awaited
 //	cred <peer>::user, ::pass, ::realm
 func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds map[string]peerCredentials) peerBehaviour {
 	b := peerBehaviour{entries: map[string]string{}, cred: map[string]string{}}
 	rules := map[string]*numberRule{} // by the rule's key
 	uses := map[string]string{}       // peer htable key to rule key
-	use := func(key, dir string, f sipv1alpha1.NumberFormat, cc string) {
-		if r := formatRule(dir, f, cc); r != nil {
+	use := func(key, dir string, f sipv1alpha1.NumberFormat, cc string, ext int32) {
+		if r := formatRule(dir, f, cc, ext); r != nil {
 			rules[r.key] = r
 			uses[key] = r.key
 		}
@@ -106,8 +113,8 @@ func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds 
 	for _, p := range peers {
 		k := "p::" + p.Name + "::"
 		if n := p.Spec.Numbers; n != nil {
-			use(k+"dpfrom", "from", n.Inbound, n.CountryCode)
-			use(k+"dpto", "to", n.Outbound, n.CountryCode)
+			use(k+"dpfrom", "from", n.Inbound, n.CountryCode, n.ExtensionDigits)
+			use(k+"dpto", "to", n.Outbound, n.CountryCode, n.ExtensionDigits)
 		}
 		if h := p.Spec.Hosts; h != nil && h.From != "" {
 			b.entries[k+"from"] = h.From
@@ -137,6 +144,14 @@ func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds 
 		if p.Spec.Refer == sipv1alpha1.PeerReferPass {
 			b.entries[k+"refer"] = "pass"
 		}
+		if re := p.Spec.ReferAtEdge; re != nil {
+			for _, pre := range re.Prefixes {
+				b.entries[k+"re::"+pre] = "1"
+			}
+		}
+		if p.Spec.CallerName == sipv1alpha1.PeerCallerNamePass {
+			b.entries[k+"name"] = "pass"
+		}
 		if c, ok := creds[p.Name]; ok {
 			b.cred[p.Name+"::user"], b.cred[p.Name+"::pass"] = c.username, c.password
 			if c.realm != "" {
@@ -150,14 +165,16 @@ func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds 
 		if s.maxOut != nil {
 			b.entries[k+"maxout"] = strconv.Itoa(int(*s.maxOut))
 		}
+		_, notify := transferTimes(s.xfer)
+		b.entries[k+"notify"] = strconv.Itoa(int(notify))
 		if s.xfer != nil {
 			for _, h := range s.xfer.Headers {
 				b.entries[k+"xh::"+strings.ToLower(h)] = "1"
 			}
 		}
 		if s.numbers != nil {
-			use(k+"dpfrom", "from", s.numbers.Format, s.numbers.CountryCode)
-			use(k+"dpto", "to", s.numbers.Format, s.numbers.CountryCode)
+			use(k+"dpfrom", "from", s.numbers.Format, s.numbers.CountryCode, s.numbers.ExtensionDigits)
+			use(k+"dpto", "to", s.numbers.Format, s.numbers.CountryCode, s.numbers.ExtensionDigits)
 		}
 	}
 	used := map[int]bool{}

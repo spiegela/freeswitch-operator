@@ -29,25 +29,33 @@ func TestFormatRules(t *testing.T) {
 		f      sipv1alpha1.NumberFormat
 		cc, in string
 		want   string
+		ext    int32
 	}{
-		{"from", national, "1", "5555550100", "+15555550100"}, // TeamUp's 10 digits
-		{"to", national, "1", "+15555550100", "5555550100"},
-		{"to", national, "1", "+445555550100", "+445555550100"}, // another country's number stays E.164
-		{"from", noPlus, "", "15555550100", "+15555550100"},
-		{"to", noPlus, "", "+15555550100", "15555550100"},                       // TeamUp takes 1 plus 10
-		{"from", national, "1", "SUPPORT0123456789ABC", "SUPPORT0123456789ABC"}, // a 20-character name
-		{"from", national, "1", "agent-42", "agent-42"},                         // a SIP user name
-		{"from", national, "1", "911", "911"},                                   // a short code
-		{"from", noPlus, "", "12345678901234567890", "12345678901234567890"},    // too long to be a number
-		{"from", sipv1alpha1.NumberFormatE164, "", "5555550100", "5555550100"},
+		{dir: "from", f: national, cc: "1", in: "5555550100", want: "+15555550100"}, // TeamUp's 10 digits
+		{dir: "to", f: national, cc: "1", in: "+15555550100", want: "5555550100"},
+		{dir: "to", f: national, cc: "1", in: "+445555550100", want: "+445555550100"}, // another country's number stays E.164
+		{dir: "from", f: noPlus, in: "15555550100", want: "+15555550100"},
+		{dir: "to", f: noPlus, in: "+15555550100", want: "15555550100"},                               // TeamUp takes 1 plus 10
+		{dir: "from", f: national, cc: "1", in: "SUPPORT0123456789ABC", want: "SUPPORT0123456789ABC"}, // a 20-character name
+		{dir: "from", f: national, cc: "1", in: "agent-42", want: "agent-42"},                         // a SIP user name
+		{dir: "from", f: national, cc: "1", in: "911", want: "911"},                                   // a short code
+		{dir: "from", f: noPlus, in: "12345678901234567890", want: "12345678901234567890"},            // too long to be a number
+		{dir: "from", f: sipv1alpha1.NumberFormatE164, in: "5555550100", want: "5555550100"},
+		{dir: "from", f: noPlus, in: "7555", want: "+7555"}, // an extension, rewritten unless extensionDigits says so
+		{dir: "from", f: noPlus, in: "7555", want: "7555", ext: 4},
+		{dir: "from", f: noPlus, in: "75550", want: "+75550", ext: 4},
+		{dir: "from", f: national, cc: "1", in: "7555", want: "7555", ext: 4},
+		{dir: "from", f: national, cc: "1", in: "5555550100", want: "+15555550100", ext: 4},
+		{dir: "to", f: noPlus, in: "+15555550100", want: "15555550100", ext: 4},
+		{dir: "from", f: national, cc: "1", in: "911", want: "911", ext: 2}, // fewer than 3 changes nothing
 	} {
-		if got := applyRule(formatRule(tc.dir, tc.f, tc.cc), tc.in); got != tc.want {
+		if got := applyRule(formatRule(tc.dir, tc.f, tc.cc, tc.ext), tc.in); got != tc.want {
 			t.Errorf("%s %s(%s) %q = %q, want %q", tc.dir, tc.f, tc.cc, tc.in, got, tc.want)
 		}
 	}
 	// A number goes out the way it came in: E.164 and back.
 	for _, n := range []string{"5555550100", "2125550199"} {
-		if got := applyRule(formatRule("to", national, "1"), applyRule(formatRule("from", national, "1"), n)); got != n {
+		if got := applyRule(formatRule("to", national, "1", 4), applyRule(formatRule("from", national, "1", 4), n)); got != n {
 			t.Errorf("round trip of %s gave %s", n, got)
 		}
 	}
@@ -59,13 +67,14 @@ func TestRenderPeerBehaviour(t *testing.T) {
 	for k, v := range map[string]string{
 		"p::teamup::from": "sbc.example.test", "p::teamup::refer": "edge",
 		"p::zoomish::ruri": "zoom.example.test", "p::zoomish::refer": "pass",
+		"p::zoomish::re::+1900": "1", "p::zoomish::name": "pass", "f::1::notify": "10", "f::2::notify": "3",
 	} {
 		if b.entries[k] != v {
 			t.Errorf("%s = %q, want %q", k, b.entries[k], v)
 		}
 	}
 	// zoomish writes E.164, so it has no rule; east (no format) neither.
-	for _, k := range []string{"p::zoomish::dpfrom", "p::zoomish::dpto", "f::1::dpto", "p::zoomish::from", "p::teamup::ruri"} {
+	for _, k := range []string{"p::zoomish::dpfrom", "p::zoomish::dpto", "f::1::dpto", "p::zoomish::from", "p::teamup::ruri", "p::teamup::name", "p::teamup::re::+1900"} {
 		if v, ok := b.entries[k]; ok {
 			t.Errorf("%s = %q, want none", k, v)
 		}
