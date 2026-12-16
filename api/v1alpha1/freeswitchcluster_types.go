@@ -47,8 +47,8 @@ const (
 	// holds), or "none". The pod reads it from its downward-API volume.
 	KamailioAddressAnnotation = "sip.instruments.com/kamailio-address"
 	// TransfersAnnotation is set by the operator on each FreeSWITCH pod: spec.transfers as lines of name=value
-	// (ring, notify, hosts). The pod reads it from its downward-API volume at the readiness reload, so a change
-	// doesn't roll the fleet.
+	// (ring, notify, hosts), and the fleet's own addresses (nodes). The pod reads it from its downward-API volume at
+	// the readiness reload, so a change doesn't roll the fleet.
 	TransfersAnnotation = "sip.instruments.com/transfers"
 	// AgentBindAddressesAnnotation is set by the address agent on its own pod: the pools' bind addresses its node
 	// has on an interface, comma-separated and sorted.

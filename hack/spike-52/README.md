@@ -38,7 +38,7 @@ What the build has to add, none of it a change of design:
 
 `images/freeswitch-base/patches/0001-transfer-refer-headers.patch` makes the blind path keep the REFER's `X-` and
 User-to-User headers, and reads the failure `NOTIFY`'s phrase from `sip_invite_failure_phrase`. The checks now
-expect both. On an image built with the patch all 16 pass (`results/patched.txt`). On the stock image four fail:
+expect both. On an image built with the patch all 32 pass (`results/patched.txt`, 2026-12-16). On the stock image four fail:
 the headers, and the phrase in three `NOTIFY`s (`results/stock.txt`).
 
 ## The edge's own transfers context
@@ -47,7 +47,16 @@ Section 1 also runs against sipbench's `dialplan/transfers.xml` (copied in as `e
 names another file), with targets ringing 4 s. Every fallback case then has the backend hang up, as an agent does
 after its closing line, and checks that the caller gets a BYE rather than staying on a parked, silent leg. On the
 stock image (2026-12-09) the edge's context passes all eight; the four failures are the spike context's, above.
-`results/patched.txt` predates these checks.
+
+## Attended transfers without their call, Replaces, and a REFER from the far end (2026-12-16)
+
+Sections 5 to 7, run on the patched image before the second half of #52's build:
+
+| Question | Answer |
+| --- | --- |
+| An attended REFER whose Replaces names no call | The backend gets a failure `NOTIFY` and keeps its call, whether the host is this node's or the other's. It needs the dialplan's help: an INVITE whose Replaces matches nothing runs the context as a new call, with the Call-ID in `sip_replaces_call_id`, and `replaces-nothing` answers it `481` |
+| An INVITE with Replaces on the trunks side | The new leg takes the old one's place with the backend, the old leg gets a BYE, and no dialplan runs |
+| A REFER from the caller, with `confirm_blind_transfer` on the caller's leg | The backend's leg runs the transfers context and talks to the target. The REFER's `X-Edge-Transfer` and `X-Edge-Peer` reach the new leg. The caller gets the outcome in its `NOTIFY`, and the backend back on a failure |
 
 ```sh
 docker build -t freeswitch-base:dev images/freeswitch-base
