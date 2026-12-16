@@ -104,7 +104,7 @@ r=$(invite east ob-kept "sip:+15551230000@$K" '"Agent Smith" <sip:+15550101@172.
   "P-Asserted-Identity: <sip:+15559999999@172.30.0.31>" "Diversion: <sip:+15558888888@x>" "X-Edge-Route: in/to-ai")
 has "carrier-a's INVITE" "$(got peer-a ob-kept)" "INVITE sip:15551230000@172.30.0.41:5060 SIP/2.0" \
   "From: <sip:15550101@sbc.example.test>;tag=ob-kept" "!P-Asserted-Identity:.*" "!Diversion:.*" "!X-Edge-.*" \
-  "Record-Route: <sip:$K;.*ep=carrier-a.*>"
+  "User-Agent: edge" "!<.*" "Record-Route: <sip:$K;.*ep=carrier-a.*>"
 has "east's replies" "$r" "SIP/2.0 486 Busy Here" "Reason: Q.850;cause=17"
 
 echo "replaced"
