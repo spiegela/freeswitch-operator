@@ -64,18 +64,21 @@ func writeTables(t *testing.T, dir string, claims []sourceClaim, routes []sipv1a
 
 // checkBehaviour is check-kamailio-behaviour's edge: teamup (the client, 172.30.0.20) writes national numbers, takes
 // them as 1 plus 10, is reached as sbc.example.test with credentials, and has its transfers placed at the edge;
-// zoomish (on a documentation range) is reached as zoom.example.test and has its REFERs passed on. Fleet east (set 1)
-// takes E.164, west (set 2) E.164 without the +.
+// zoomish (the check's peer, .41) is reached as zoom.example.test with callers' names, and has its REFERs passed on but
+// for +1900 numbers. Fleet east (set 1) takes E.164, west (set 2) E.164 without the +, with extensions of 4 digits, and
+// waits 3 s for a passed REFER's outcome.
 func checkBehaviour() ([]*sipv1alpha1.Peer, []dispatchSet, map[string]peerCredentials) {
 	dest := []sipv1alpha1.PeerDestination{{URI: "sip:172.30.0.41:5060", HealthCheck: ptr.To(false)}}
 	teamup := &sipv1alpha1.Peer{ObjectMeta: metav1.ObjectMeta{Name: "teamup"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.20/32"}, Destinations: dest,
 		Numbers:       &sipv1alpha1.PeerNumbers{Inbound: sipv1alpha1.NumberFormatNational, Outbound: sipv1alpha1.NumberFormatE164NoPlus, CountryCode: "1"},
 		Hosts:         &sipv1alpha1.PeerHosts{From: "sbc.example.test"},
 		AuthSecretRef: &sipv1alpha1.PeerSecretRef{Name: "teamup"}, Refer: sipv1alpha1.PeerReferEdge}}
-	zoomish := &sipv1alpha1.Peer{ObjectMeta: metav1.ObjectMeta{Name: "zoomish"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"203.0.113.0/28"}, Destinations: dest,
+	zoomish := &sipv1alpha1.Peer{ObjectMeta: metav1.ObjectMeta{Name: "zoomish"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"203.0.113.0/28", "172.30.0.41/32"}, Destinations: dest,
 		Numbers: &sipv1alpha1.PeerNumbers{Inbound: sipv1alpha1.NumberFormatE164, Outbound: sipv1alpha1.NumberFormatE164},
-		Hosts:   &sipv1alpha1.PeerHosts{RequestURI: "zoom.example.test"}, Refer: sipv1alpha1.PeerReferPass}}
-	fleets := []dispatchSet{{cluster: "east", setID: 1}, {cluster: "west", setID: 2, numbers: &sipv1alpha1.FleetNumbers{Format: sipv1alpha1.NumberFormatE164NoPlus}}}
+		Hosts:   &sipv1alpha1.PeerHosts{RequestURI: "zoom.example.test"}, Refer: sipv1alpha1.PeerReferPass,
+		ReferAtEdge: &sipv1alpha1.PeerReferAtEdge{Prefixes: []string{"+1900"}}, CallerName: sipv1alpha1.PeerCallerNamePass}}
+	fleets := []dispatchSet{{cluster: "east", setID: 1}, {cluster: "west", setID: 2, xfer: &sipv1alpha1.FleetTransfers{NotifySeconds: 3},
+		numbers: &sipv1alpha1.FleetNumbers{Format: sipv1alpha1.NumberFormatE164NoPlus, ExtensionDigits: 4}}}
 	return []*sipv1alpha1.Peer{teamup, zoomish}, fleets, map[string]peerCredentials{"teamup": {username: "edge", password: "s3cret"}}
 }
 
@@ -125,7 +128,9 @@ func TestKamailioConfigRenders(t *testing.T) {
 		// The nodes' calls to each come from an inbound route to it, as FreeSWITCH bridges them (X-Edge-Route).
 		toPeer := []sipv1alpha1.SIPRoute{testRoute("beh", 0,
 			sipv1alpha1.SIPRouteRule{Name: "to-teamup", Matches: []sipv1alpha1.SIPRouteMatch{user("+15555550100", "")}, BackendRefs: toPeers("teamup")},
-			sipv1alpha1.SIPRouteRule{Name: "to-zoomish", Matches: []sipv1alpha1.SIPRouteMatch{user("+15555550101", "")}, BackendRefs: toPeers("zoomish")})}
+			sipv1alpha1.SIPRouteRule{Name: "to-zoomish", Matches: []sipv1alpha1.SIPRouteMatch{user("+15555550101", "")}, BackendRefs: toPeers("zoomish")},
+			sipv1alpha1.SIPRouteRule{Name: "to-east", Matches: []sipv1alpha1.SIPRouteMatch{user("+15555550177", "")},
+				BackendRefs: []sipv1alpha1.SIPRouteBackendRef{{Kind: sipv1alpha1.SIPRouteBackendFleet, Name: "east"}}})}
 		writeTables(t, filepath.Join(out, "tables-behaviour"), claims, toPeer, fleets, renderPeerBehaviour(peers, fleets, creds),
 			peerSet{peer: peers[0], setID: 100}, peerSet{peer: peers[1], setID: 101})
 		// tables-outbound: check-kamailio-outbound's routes and Peers (checkOutbound).
@@ -269,7 +274,7 @@ func TestKamailioConfigPeerDestinations(t *testing.T) {
 	}
 	// Only a node's request goes to a Peer's set: a peer's requests take the inbound path.
 	node := cfg[strings.Index(cfg, "	if (route(FROM_NODE)) {"):]
-	if node = node[:strings.Index(node, "}")]; !strings.Contains(node, "route(PEER_SET);") {
+	if node = node[:strings.Index(node, "\n\t}\n")]; !strings.Contains(node, "route(PEER_SET);") {
 		t.Errorf("a node's request isn't offered to the Peers' sets:\n%s", node)
 	}
 	if strings.Count(cfg, "route(PEER_SET)") != 1 {

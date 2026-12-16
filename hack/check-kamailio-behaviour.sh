@@ -14,6 +14,15 @@
 #               Peer recorded in Record-Route (ep=zoomish); west gets X-Edge-Refer: pass
 #   refer-out   a REFER in that dialog, from west: Refer-To and Referred-By reach zoomish with +1, Refer-To at its
 #               hosts.requestURI with its embedded User-to-User kept
+#   caller-name teamup gets no display name, in From or Remote-Party-ID; zoomish (callerName Pass) gets it
+#   extension   west's 7555 (extensionDigits 4) reaches zoomish as it is, in a REFER with its User-to-User header
+#   at-edge     a REFER to a +1900 number (zoomish's referAtEdge) is refused 403 Transfer At Edge, and goes no further
+#   pass        passed REFERs' outcomes: zoomish's NOTIFY 486 is busy, its 603 to the REFER rejected, and no final
+#               NOTIFY within west's 3 s no_notify
+#   replaces    teamup's INVITE with Replaces goes to the node that holds its call (east, where its routes would
+#               take it to west); 481 for a call nobody has, or that has ended; 403 for zoomish
+#   from-peer   teamup's REFER reaches west as teamup's (X-Edge-Peer) whatever its Route says; the transfer west
+#               then places goes by the inbound rules, to east, and 403 No Route to a number none names
 #   hack/check-kamailio-behaviour.sh <rendered config dir> <kamailio image>
 set -euo pipefail
 CFG_DIR="$1"
@@ -47,7 +56,7 @@ send() {
   if [[ $1 == client ]]; then
     docker run --rm -i --network "$net" --ip 172.30.0.20 -v "$here/check-kamailio-behaviour-peer.py:/p.py:ro" "$PY" python3 /p.py send 172.30.0.10
   else
-    docker exec -i "fso-$1" python3 /p.py send 172.30.0.10
+    docker exec -i -e WAIT="${WAIT:-2}" "fso-$1" python3 /p.py send 172.30.0.10
   fi
 }
 # got <container> <call-id>: every request that container received in the call, one after another.
@@ -177,6 +186,103 @@ Max-Forwards: 70
 EOF
 has "zoomish's REFER" "$(got peer beh-refer-out)" "REFER sip:\+15555550100@172.30.0.41:5060 SIP/2.0" \
   "Refer-To: <sip:\+15555550199@zoom\.example\.test\?User-to-User=0a0b%3Bencoding%3Dhex>" "Referred-By: <sip:\+15555550123@172.30.0.32>" "User-Agent: edge"
+
+# request <from> <method> <request-uri> <call-id> <cseq> <from header> <to header> [header...]: prints the replies.
+request() {
+  local node=$1 method=$2 ruri=$3 id=$4 seq=$5 from=$6 to=$7 ip=20 extra="" h
+  shift 7
+  case "$node" in east) ip=31 ;; west) ip=32 ;; peer) ip=41 ;; esac
+  for h in "$@"; do extra+="$h"$'\n'; done
+  send "$node" <<EOF
+$method $ruri SIP/2.0
+Via: SIP/2.0/UDP 172.30.0.$ip:5098;branch=z9hG4bK-$id-$seq-$RANDOM
+From: $from
+To: $to
+Call-ID: $id
+CSeq: $seq $method
+${extra}Max-Forwards: 70
+EOF
+}
+K=172.30.0.10
+contact() { echo "Contact: <sip:x@172.30.0.$1:5098>"; }
+metrics_port=$(sed -n "s/^#!define METRICS_PORT //p" "$CFG_DIR/two-sets.cfg")
+metrics() { docker run --rm --network "$net" busybox:1.37 wget -q -O - "http://$K:$metrics_port/metrics"; }
+
+echo "caller-name"
+request east INVITE "sip:+15555550100@teamup" beh-name 1 '"Jane Caller" <sip:+15555550123@172.30.0.31>;tag=n' "<sip:+15555550100@teamup>" \
+  "X-Edge-Route: beh/to-teamup" 'Remote-Party-ID: "Jane Caller" <sip:+15555550123@172.30.0.31>;party=calling' "$(contact 31)" >/dev/null
+has "teamup's INVITE" "$(got peer beh-name)" "From: <sip:15555550123@sbc.example.test>;tag=n" \
+  "Remote-Party-ID: *<sip:\+15555550123@172.30.0.31>;party=calling" "!.*Jane.*"
+request west INVITE "sip:15555550100@zoomish" beh-name-z 1 '"Jane Caller" <sip:15555550123@172.30.0.32>;tag=n' "<sip:15555550100@zoomish>" \
+  "X-Edge-Route: beh/to-zoomish" "$(contact 32)" >/dev/null
+has "zoomish's INVITE" "$(got peer beh-name-z)" "From: \"Jane Caller\" <sip:\+15555550123@172.30.0.32>;tag=n"
+
+# refer <call-id> <refer-to user> [header...]: west passes a REFER on in a dialog with zoomish.
+refer() {
+  local id=$1 user=$2
+  shift 2
+  request west REFER "sip:+15555550100@172.30.0.41:5060" "$id" 2 "<sip:15555550123@172.30.0.32>;tag=3" "<sip:15555550100@zoomish>;tag=peer" \
+    "Route: <sip:$K;lr;ep=zoomish>" "Refer-To: <sip:$user@172.30.0.32>" "$(contact 32)" "$@"
+}
+echo "extension"
+refer beh-ext 7555 "User-to-User: 0a0b;encoding=hex" >/dev/null
+has "zoomish's REFER" "$(got peer beh-ext)" "Refer-To: <sip:7555@zoom\.example\.test>" "User-to-User: 0a0b;encoding=hex"
+echo "at-edge"
+has "west's replies" "$(refer beh-at-edge 19005550100)" "SIP/2.0 403 Transfer At Edge"
+[[ -z $(got peer beh-at-edge) ]] || fail "a REFER for the edge to place reached zoomish"
+
+echo "pass"
+export WAIT=0.2 # within the 3 s
+refer beh-busy 15555550199 >/dev/null
+for code in 100 486 200; do # the last is late: the transfer has its outcome already
+  request peer NOTIFY "sip:x@172.30.0.32:5060" beh-busy "$code" "<sip:15555550100@zoomish>;tag=peer" "<sip:15555550123@172.30.0.32>;tag=3" \
+    "Route: <sip:$K;lr;ep=zoomish>" "Event: refer" "Subscription-State: active" "$(contact 41)" "Content-Type: message/sipfrag" "" "SIP/2.0 $code Whatever" >/dev/null
+done
+unset WAIT
+has "west's replies" "$(refer beh-rejected 15555550603)" "SIP/2.0 603 Decline"
+
+echo "replaces"
+request east INVITE "sip:+15555550177@teamup" beh-held 1 "<sip:+15555550123@172.30.0.31>;tag=h" "<sip:+15555550177@teamup>" \
+  "X-Edge-Route: beh/to-teamup" "Contact: <sip:x@172.30.0.31:5060>" >/dev/null
+R="Replaces: beh-held;to-tag=h;from-tag=peer"
+replace() { # <from> <call-id>: an INVITE with Replaces for beh-held
+  local ip=20
+  [[ $1 == peer ]] && ip=41
+  request "$1" INVITE "sip:5555550177@$K" "$2" 1 "<sip:5555550123@172.30.0.$ip>;tag=r" "<sip:5555550177@$K>" "$(contact $ip)" "${3:-$R}"
+}
+has "teamup's replies" "$(replace client beh-replace)" "SIP/2.0 200 OK"
+has "east's INVITE" "$(got east beh-replace)" "INVITE sip:\+15555550177@$K SIP/2.0" "$R" "X-Edge-Peer: teamup" "From: <sip:\+15555550123@172.30.0.20>;tag=r"
+has "zoomish's replies" "$(replace peer beh-replace-z)" "SIP/2.0 403 Not This Peer's Call"
+has "teamup's replies" "$(replace client beh-replace-none "Replaces: nobody;to-tag=a;from-tag=b")" "SIP/2.0 481 Call/Transaction Does Not Exist"
+request east BYE "sip:x@172.30.0.41:5060" beh-held 2 "<sip:+15555550123@172.30.0.31>;tag=h" "<sip:+15555550177@teamup>;tag=peer" \
+  "Route: <sip:$K;lr;ep=teamup>" >/dev/null
+has "teamup's replies" "$(replace client beh-replace-ended)" "SIP/2.0 481 Call/Transaction Does Not Exist"
+
+echo "from-peer"
+request client INVITE "sip:5555550188@$K" beh-fp 1 "<sip:5555550123@172.30.0.20>;tag=f" "<sip:5555550188@$K>" "$(contact 20)" >/dev/null
+request client REFER "sip:me@172.30.0.32:5060" beh-fp 2 "<sip:5555550123@172.30.0.20>;tag=f" "<sip:5555550188@$K>;tag=peer" \
+  "Route: <sip:$K;lr;ep=zoomish>" "Refer-To: <sip:+15555550177@$K>" "X-Edge-Transfer: edge" "$(contact 20)" >/dev/null
+has "west's REFER" "$(got west beh-fp)" "X-Edge-Transfer: peer" "X-Edge-Peer: teamup" "!X-Edge-Peer: zoomish" "!X-Edge-Transfer: edge" \
+  "Refer-To: <sip:15555550177@$K>"
+transfer() { # <call-id> <number>: the transfer west places for it
+  request west INVITE "sip:$2@$K" "$1" 1 "<sip:15555550188@172.30.0.32>;tag=t" "<sip:$2@$K>" "X-Edge-Transfer: peer" "X-Edge-Peer: teamup" \
+    "X-Junk: no" "$(contact 32)"
+}
+has "west's replies" "$(transfer beh-fp-leg 15555550177)" "SIP/2.0 200 OK"
+has "east's INVITE" "$(got east beh-fp-leg)" "INVITE sip:\+15555550177@$K SIP/2.0" "X-Edge-Transfer: peer" "X-Edge-Peer: teamup" "X-Edge-Refer: edge" "!X-Junk:.*"
+has "west's replies" "$(transfer beh-fp-pstn 15551230000)" "SIP/2.0 403 No Route"
+
+echo "outcomes"
+sleep 8 # west's 3 s for beh-refer-out and beh-ext, which zoomish never notified, and the expiry timer's 5
+has "the metrics" "$(metrics)" 'kamailio_transfers_total\{peer="zoomish", mode="pass", outcome="busy"\} 1( .*)?' \
+  'kamailio_transfers_total\{peer="zoomish", mode="pass", outcome="rejected"\} 1( .*)?' \
+  'kamailio_transfers_total\{peer="zoomish", mode="pass", outcome="no_notify"\} 2( .*)?' \
+  '!kamailio_transfers_total\{peer="zoomish", mode="pass", outcome="completed"\}.*' \
+  'kamailio_transfers_total\{peer="teamup", mode="replaces", outcome="completed"\} 1( .*)?' \
+  'kamailio_transfers_total\{peer="teamup", mode="replaces", outcome="unroutable"\} 2( .*)?' \
+  'kamailio_transfers_total\{peer="zoomish", mode="replaces", outcome="unroutable"\} 1( .*)?' \
+  'kamailio_transfers_total\{peer="teamup", mode="peer", outcome="completed"\} 1( .*)?' \
+  'kamailio_transfers_total\{peer="teamup", mode="peer", outcome="unroutable"\} 1( .*)?'
 
 if [[ $rc != 0 ]]; then
   echo "--- kamailio log"
