@@ -35,6 +35,9 @@
         <action application="unset" data="sip_h_X-Edge-Peer"/>
         <action application="unset" data="sip_h_X-Edge-Refer"/>
         <action application="unset" data="sip_h_X-Edge-Transfer"/>
+        <!-- The backend's Call-ID, so the call tracer puts both legs in one trace and one call record, as on an
+             inbound call (trunks.xml). -->
+        <action application="set" data="sip_h_X-CID=${sip_call_id}"/>
         <!-- Whose leg this is, for the transfers context: a REFER on it is a backend's. -->
         <action application="set" data="edge_leg=backend"/>
         <!-- The caller ID is the From the backend sent: FreeSWITCH would otherwise take a P-Asserted-Identity's

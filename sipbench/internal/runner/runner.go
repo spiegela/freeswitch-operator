@@ -520,21 +520,37 @@ func (r *Runner) Run(ctx context.Context, s *scenario.Scenario) (res Result) {
 	return res
 }
 
+// legsEndWait is how long checkCalls waits, over all a scenario's calls, for legs that outlive the runner's: an
+// attended transfer leaves the two far ends talking.
+const legsEndWait = 10 * time.Second
+
+// stillUp says the end's last leg, whose end the scenario checks, hasn't ended.
+func stillUp(calls []uas.Call, e *scenario.EndExpect) bool {
+	return e != nil && e.EndedBy != "" && len(calls) > 0 && calls[len(calls)-1].Answered && calls[len(calls)-1].EndedBy == ""
+}
+
 // checkCalls adds what the ends recorded to each call's result and returns every expectation that failed: each
 // call's own, then those across calls and across repeats.
 func (r *Runner) checkCalls(ctx context.Context, s *scenario.Scenario, results []CallResult) []string {
 	var failures []string
 	addrs := &fleetAddresses{fleet: r.cfg.Fleet}
+	legs := time.Now().Add(legsEndWait)
 	for i, c := range s.Calls {
 		cr := &results[i]
-		if r.cfg.MockURL != "" {
-			calls, err := r.mockCalls(ctx, cr.BenchCall)
-			if err != nil {
-				failures = append(failures, fmt.Sprintf("call %s: reading backend records: %v", c.ID, err))
+		for {
+			if r.cfg.MockURL != "" {
+				calls, err := r.mockCalls(ctx, cr.BenchCall)
+				if err != nil {
+					failures = append(failures, fmt.Sprintf("call %s: reading backend records: %v", c.ID, err))
+				}
+				cr.Backend = calls
 			}
-			cr.Backend = calls
+			cr.Target = r.tstore.Calls(cr.BenchCall)
+			if !(stillUp(cr.Backend, c.Expect.Backend) || stillUp(cr.Target, c.Expect.Target)) ||
+				time.Now().After(legs) || sleepCtx(ctx, 250*time.Millisecond) != nil {
+				break
+			}
 		}
-		cr.Target = r.tstore.Calls(cr.BenchCall)
 		if want := c.Expect.Destination; want != "" {
 			if got := r.endpoints.reached(cr.BenchCall); !slices.Equal(got, []string{want}) {
 				failures = append(failures, fmt.Sprintf("call %s: reached peer endpoints %v, want %s alone", c.ID, got, want))

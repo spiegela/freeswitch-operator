@@ -41,6 +41,10 @@ User-to-User headers, and reads the failure `NOTIFY`'s phrase from `sip_invite_f
 expect both. On an image built with the patch all 32 pass (`results/patched.txt`, 2026-12-16). On the stock image four fail:
 the headers, and the phrase in three `NOTIFY`s (`results/stock.txt`).
 
+`0002-transfer-transferee-gone.patch` acks a transfer whose transferee ended before its dialplan could, and keeps a
+refused REFER's reason phrase. The kind bench found both (2026-12-16); sections 3b and 3c check them against the
+edge's own context.
+
 ## The edge's own transfers context
 
 Section 1 also runs against sipbench's `dialplan/transfers.xml` (copied in as `edge-transfers.xml`; `EDGE_TRANSFERS`

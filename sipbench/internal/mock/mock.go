@@ -299,7 +299,7 @@ func (s *Server) ReferMiddleware(next sipgo.RequestHandler) sipgo.RequestHandler
 			s.mu.RUnlock()
 			s.store.AddRefer(id, req)
 			if c.route.Refer != nil {
-				c.route.Refer.answer(c.d, req, tx, s.log)
+				c.route.Refer.answer(c.d, req, tx, s.store, s.log)
 				return
 			}
 			r := c.route.Require

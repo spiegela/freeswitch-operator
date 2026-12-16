@@ -73,7 +73,7 @@
     <!-- Kamailio refused to pass it: the Peer's referAtEdge lists the number, so the edge places this one. -->
     <extension name="await-at-edge">
       <condition field="destination_number" expression="^transfer-await$"/>
-      <condition field="${sip_refer_reply}" expression="Transfer At Edge">
+      <condition field="${sip_refer_status_code} ${sip_refer_status_phrase}" expression="^403 Transfer At Edge$">
         <action application="sched_cancel"/>
         <action application="transfer" data="transfer-edge XML transfers"/>
       </condition>
@@ -146,7 +146,7 @@
       <condition field="${sip_refer_to}" expression="^&lt;?(sips?:[^&gt;]+)&gt;?">
         <!-- What an earlier transfer in the call left behind. -->
         <action application="unset" data="sip_refer_status_code"/>
-        <action application="unset" data="sip_refer_reply"/>
+        <action application="unset" data="sip_refer_status_phrase"/>
         <action application="unset" data="sip_refer_target_status_code"/>
         <action application="set" data="sip_refer_continue_after_reply=true"/>
         <action application="sched_transfer" data="+$${transfer_notify_seconds} transfer-notify-timeout XML transfers"/>

@@ -56,6 +56,9 @@ type ReferRequest struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
+// HangsUp records that this end is about to hang the call up itself.
+func (s *Store) HangsUp(id string) { s.updateCall(id, func(c *Call) { c.EndedBy = "local" }) }
+
 // AddRefer records the REFER req under the call whose dialog it arrives in, if there is one.
 func (s *Store) AddRefer(id string, req *sip.Request) {
 	r := ReferRequest{Headers: recorded(req)}

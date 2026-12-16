@@ -39,11 +39,12 @@ backend:
     own-headers:
       steps:
         - answer: {}
+        - wait: {ms: 500}
         - refer:
             to: "+15555550101"
             headers: {X-Conversation-Id: from-the-refer, User-to-User: 56a390f3;encoding=hex, X-Private: "1", X-Edge-Route: forged}
-    no-headers: {steps: [{answer: {}}, {refer: {to: "+15555550102"}}]}
-    hairpin: {steps: [{answer: {}}, {refer: {to: "sip:7555@{{edge}}?User-to-User=56a390f3%3Bencoding%3Dhex"}}]}
+    no-headers: {steps: [{answer: {}}, {wait: {ms: 500}}, {refer: {to: "+15555550102"}}]}
+    hairpin: {steps: [{answer: {}}, {wait: {ms: 500}}, {refer: {to: "sip:7555@{{edge}}?User-to-User=56a390f3%3Bencoding%3Dhex"}}]}
     # The PBX's extension.
     "7555": {steps: [{answer: {}}, {tone: {hz: 1800, ms: 2000}}]}
 calls:
