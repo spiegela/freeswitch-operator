@@ -28,6 +28,8 @@ spec:
   capture:
     address: call-tracer.telephony.svc.cluster.local:9060
     captureID: 1
-  # kind's kubelets sync every 10 s (kind-config.yaml), not the default minute, so the list is on disk well
-  # within this; the operator checks it loaded, and reloads again every 10 s until it has.
-  reloadDelaySeconds: 20
+  # kind's kubelets sync every 3 s, plus up to half that again (kind-config.yaml), not the default minute, so the list
+  # is on disk within this; the operator checks it loaded, and reloads again every 10 s until it has. Every sipbench
+  # scenario with Peers or routes waits this out twice. outbound-suspended needs it over 1 s: its kill switch must
+  # act before the reload.
+  reloadDelaySeconds: 5

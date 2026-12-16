@@ -16,14 +16,15 @@ type routeSet struct {
 	r       *Runner
 	names   []string
 	secrets []string
-	removed bool
+	before  map[string]string // the Kamailio pods before the routes were deleted
 }
 
 // routeAgeGap separates the routes' creation: the API's creation time is in whole seconds, and the older route wins
 // a conflict.
 const routeAgeGap = 1100 * time.Millisecond
 
-// startEdge creates the scenario's Peers, then its routes, which may name them.
+// startEdge creates the scenario's Peers, then its routes, which may name them, and waits for every Kamailio to load
+// both. The wait is only once both exist: one table reload then takes them all, and a reload is what takes the time.
 func (r *Runner) startEdge(ctx context.Context, s *scenario.Scenario, tl *timeline) error {
 	if err := r.startPeers(ctx, s, tl); err != nil {
 		return fmt.Errorf("peers: %w", err)
@@ -31,6 +32,14 @@ func (r *Runner) startEdge(ctx context.Context, s *scenario.Scenario, tl *timeli
 	if err := r.startRoutes(ctx, s, tl); err != nil {
 		return fmt.Errorf("routes: %w", err)
 	}
+	if tl.peers == nil {
+		return nil
+	}
+	msg, err := tl.peers.loaded(ctx)
+	if err != nil {
+		return fmt.Errorf("peers: %w", err)
+	}
+	tl.note("%s", msg)
 	return nil
 }
 
@@ -134,23 +143,25 @@ func rulesForFleet(rules []map[string]any, fleet string) []map[string]any {
 	return out
 }
 
-// remove deletes the routes, once, and waits until every Kamailio has loaded the change.
-func (rs *routeSet) remove(ctx context.Context) (string, error) {
-	if rs == nil || rs.removed || len(rs.names) == 0 {
-		return "", nil
-	}
-	rs.removed = true
+// remove deletes the routes, for gone to wait for.
+func (rs *routeSet) remove(ctx context.Context) error {
 	f := rs.r.cfg.Fleet
-	before, err := f.ProxyPods(ctx)
-	if err != nil {
-		return "", err
+	var err error
+	if rs.before, err = f.ProxyPods(ctx); err != nil {
+		return err
 	}
 	for _, n := range rs.names {
 		if err := f.DeleteRoute(ctx, n); err != nil {
-			return "", fmt.Errorf("deleting SIPRoute %s: %w", n, err)
+			return fmt.Errorf("deleting SIPRoute %s: %w", n, err)
 		}
 	}
-	took, err := rs.r.waitRoutes(ctx, before, nil, rs.names)
+	return nil
+}
+
+// gone waits until every Kamailio has loaded the routes' removal, then deletes their Secrets.
+func (rs *routeSet) gone(ctx context.Context) (string, error) {
+	f := rs.r.cfg.Fleet
+	took, err := rs.r.waitRoutes(ctx, rs.before, nil, rs.names)
 	if err != nil {
 		return "", err
 	}
