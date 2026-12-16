@@ -61,6 +61,24 @@ groups:
             spec.dispatcher.maxOutboundCalls (fleet_limit) or a Peer's spec.maxCalls (peer_limit). Raise the cap if
             the traffic is expected; otherwise look for a backend placing calls in a loop.
 
+      # Transfers that failed for a reason other than the callee's choice (busy, no_answer, declined, cancelled) or a
+      # limit (OutboundCallsAtLimit); docs/transfers.md. peer="none" is the transfers the edge refused before it chose
+      # a Peer. Change the thresholds in the copy you deploy.
+      - alert: TransferFailuresHigh
+        expr: >
+          sum by (namespace, fleet, peer) (increase(kamailio_transfers_total{outcome=~"refused|failed|rejected|no_notify|unroutable"}[15m]))
+          / (sum by (namespace, fleet, peer) (increase(kamailio_transfers_total[15m])) >= 10) > 0.2
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Transfers through {{ $labels.namespace }}/{{ $labels.fleet }} are failing (peer {{ $labels.peer }})"
+          description: >
+            {{ $value | humanizePercentage }} of the last 15 minutes' transfers with this Peer failed. By outcome in
+            kamailio_transfers_total: rejected or no_notify, the Peer doesn't carry out a passed REFER (set its
+            spec.refer to Edge); refused or failed, it refuses the transfer's call (often the caller's number: see
+            the rule's SetCallerID transfers); peer none and unroutable, backends ask for targets no outbound rule
+            allows.
+
       # A destination's gauge exists only from its first change, and a removed one's stays until the pod restarts, so
       # the down series are counted among the Peer's current destinations (the operator's
       # freeswitch_operator_peer_destination) and compared with how many it has. A destination never probed

@@ -67,6 +67,20 @@ removed or changing meaning makes version 2, and `version` says which a record f
 - **`legs`:** each Call-ID and its INVITE's final status. The caller's leg may be a 200 for the edge's fallback
   while the backend's leg says 486 or 480: a backend can tell a decline from a ring-out from a dead trunk by its own
   leg, whatever its platform reported.
+- **`transfers`:** the call's [transfers](transfers.md), in order; absent when it had none:
+
+  ```json
+  "transfers": [{"mode": "edge", "kind": "blind", "target": "+15550177", "peer": "carrier-b", "outcome": "busy",
+    "sip_status": 486, "q850_cause": 17, "fallback": true, "call_id": "transfer-leg-1"}]
+  ```
+
+  `mode` is `edge` (a backend's REFER, placed at the edge), `pass` (passed to the Peer), `peer` (a Peer's REFER) or
+  `replaces` (a Peer's INVITE with Replaces); `outcome` is one of the [outcomes](transfers.md#outcomes), absent when
+  the tracer never saw the end; `fallback` says the caller went back to the one who asked. The call's own `outcome`
+  doesn't change. The call goes on while its legs end and others take their place: `end` and `hangup` are those of
+  the caller's leg, or of the leg that replaced it. The transfer leg joins the record by its `X-CID`, and by
+  `Replaces` for an INVITE that has one. `peer`, and telling the edge's refusal (`unroutable`, `limited`) from a
+  Peer's (`refused`), need Kamailio's capture.
 - **`conversation_id`:** the backend's own id for the call, from the header `-cdr-conversation-header` names
   (`X-Conversation-ID`, say): the last value any message of the call carried, a request or a response. A backend
   that places calls puts it on its INVITE; one that answers them, on its 200.
@@ -137,7 +151,7 @@ against the carrier's own records. Those are follow-ups, not here.
 
 - `go test ./internal/calltrace` builds records of a call through Kamailio (with a failover), FreeSWITCH and LiveKit,
   of each way a call ends, and of a backend leg refused while the caller got the edge's fallback; it checks the
-  record against `cdr.schema.json`, and the webhook's signature, the OTLP log record and the writer's retries.
+  record against `cdr.schema.json`, each mode of transfer and how it can end, and the webhook's signature, the OTLP log record and the writer's retries.
   With `CALL_TRACER_TEST_POSTGRES` set to a PostgreSQL, it migrates, upserts and looks a record up by conversation
   id there.
 - `go test ./cmd/call-tracer` plays a call into a running tracer and takes its record from the signed webhook.

@@ -61,10 +61,12 @@ type Record struct {
 	SIPStatus int `json:"sip_status,omitempty"`
 	Q850Cause int `json:"q850_cause,omitempty"`
 	// Failovers counts the nodes the edge tried before the last one.
-	Failovers   int    `json:"failovers"`
-	Legs        []Leg  `json:"legs"`
-	Room        string `json:"livekit_room,omitempty"`
-	AgentJoinMs *int64 `json:"agent_join_ms,omitempty"`
+	Failovers int   `json:"failovers"`
+	Legs      []Leg `json:"legs"`
+	// Transfers are the call's transfers, in order (docs/transfers.md).
+	Transfers   []Transfer `json:"transfers,omitempty"`
+	Room        string     `json:"livekit_room,omitempty"`
+	AgentJoinMs *int64     `json:"agent_join_ms,omitempty"`
 	// Complete is false when the tracer closed the call on a timeout, eviction or shutdown, or never saw its
 	// final answer.
 	Complete bool `json:"complete"`
@@ -112,6 +114,9 @@ func (t *Tracker) record(c *call, how string) Record {
 	}
 	for _, id := range c.callIDs {
 		r.Legs = append(r.Legs, Leg{CallID: id, SIPStatus: c.legStatus(id)})
+	}
+	for _, x := range c.transfers() {
+		r.Transfers = append(r.Transfers, x.Transfer)
 	}
 	r.Q850Cause = c.q850()
 	t.edgeOf(c, &r)
