@@ -99,7 +99,7 @@ calls:
     domain: zoom.test
     steps:
       - wait: {ms: 500}
-      - refer: {to: "+15555550199"}
+      - refer: {to: "sip:+15555550199@{{target}}"}
       - wait: {ms: 1500}
       - hangup: {}
     expect:
@@ -113,7 +113,7 @@ calls:
     domain: zoom.test
     steps:
       - wait: {ms: 500}
-      - refer: {to: "5555550199"}
+      - refer: {to: "sip:5555550199@{{target}}"}
       - wait: {ms: 1000}
       - hangup: {}
     expect:

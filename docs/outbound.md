@@ -52,8 +52,7 @@ backend ──INVITE sip:+15551230000@node:5080──▶ FreeSWITCH (backend pro
   code (`proto_specific_hangup_cause`) rather than FreeSWITCH's mapping of it. Without that, a 403 would come back
   as 603. The capture (HEP) sees both legs. The call record is #32's; this design only makes sure the status and
   cause reach the backend and the capture.
-- **Transfers keep their current path for now.** In the bench, FreeSWITCH places a transfer straight to
-  `TRANSFER_HOST`. #52 routes transfers through this path, by the same rules.
+- **A backend's transfer takes the same path,** by the same rules ([transfers](transfers.md)).
 
 ## Routes to peers
 

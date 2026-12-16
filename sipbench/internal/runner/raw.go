@@ -320,22 +320,24 @@ func rawEdge(edge string, port int) string {
 
 // activeMemberAddress is the own address of an Active member of the fleet, for raw messages sent at: node.
 func (r *Runner) activeMemberAddress(ctx context.Context) (string, error) {
-	m, err := r.activeMember(ctx)
+	m, err := r.activeMember(ctx, 1)
 	return m.Address, err
 }
 
-// activeMember is an Active member of the fleet with an address.
-func (r *Runner) activeMember(ctx context.Context) (fleet.Member, error) {
+// activeMember is the nth Active member of the fleet with an address.
+func (r *Runner) activeMember(ctx context.Context, n int) (fleet.Member, error) {
 	st, err := r.cfg.Fleet.Status(ctx)
 	if err != nil {
 		return fleet.Member{}, err
 	}
 	for _, m := range st.Members {
 		if m.State == fleet.MemberActive && m.Address != "" {
-			return m, nil
+			if n--; n == 0 {
+				return m, nil
+			}
 		}
 	}
-	return fleet.Member{}, fmt.Errorf("no Active member of the fleet to send to")
+	return fleet.Member{}, fmt.Errorf("not enough Active members of the fleet to send to")
 }
 
 // senderWait bounds a sender pod: scheduling and the image already on the node, then its own wait.
@@ -351,7 +353,7 @@ func (r *Runner) rawFromNodePod(ctx context.Context, x scenario.Raw, res RawResu
 	if r.cfg.BlackoutImage == "" {
 		return fail(fmt.Errorf("from: %s needs the runner's image (-blackout-image)", scenario.RawFromNodePod))
 	}
-	m, err := r.activeMember(ctx)
+	m, err := r.activeMember(ctx, 1)
 	if err != nil {
 		return fail(err)
 	}

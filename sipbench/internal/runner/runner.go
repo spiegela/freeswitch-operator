@@ -144,22 +144,33 @@ func New(cfg Config) *Runner {
 	}
 }
 
-// callerRefer sends a REFER in the caller's call d, to to (a bare user: the runner's transfer target), and records
-// the far end's answer.
-func (r *Runner) callerRefer(ctx context.Context, d *diago.DialogClientSession, to string, cr *CallResult) error {
-	target := to
-	if !strings.Contains(target, ":") {
+// callerRefer sends a REFER in the caller's call d, and records the far end's answer in cr and its NOTIFYs in log.
+// The call stays up whatever they say: the steps after it, or the far end, end it.
+func (r *Runner) callerRefer(ctx context.Context, d *diago.DialogClientSession, step *script.Refer, states map[string]*callState, log *referLog, cr *CallResult) error {
+	contact, replaces := d.InviteResponse.Contact(), ""
+	if step.Replaces != "" {
+		var err error
+		if replaces, contact, err = states[step.Replaces].dialog(ctx); err != nil {
+			return err
+		}
+	}
+	refer := *step
+	if strings.Contains(refer.To, "{{target}}") {
 		_, tport, err := net.SplitHostPort(r.cfg.TargetListen)
 		if err != nil {
 			return fmt.Errorf("no transfer target to refer to: %w", err)
 		}
-		target = fmt.Sprintf("sip:%s@%s", to, net.JoinHostPort(d.InviteRequest.Contact().Address.Host, tport))
+		refer.To = strings.ReplaceAll(refer.To, "{{target}}", net.JoinHostPort(d.InviteRequest.Contact().Address.Host, tport))
 	}
-	var uri sip.Uri
-	if err := sip.ParseUri(target, &uri); err != nil {
-		return fmt.Errorf("target %q: %w", target, err)
+	target, hs, err := uas.ReferHeaders(&refer, contact, replaces)
+	if err != nil {
+		return err
 	}
-	err := d.Refer(ctx, uri)
+	log.set(uas.NewReferResult(target))
+	err = d.ReferOptions(ctx, sip.Uri{Scheme: "sip", Host: "replaced"}, diago.ReferClientOptions{
+		Headers:  hs,
+		OnNotify: log.notified,
+	})
 	var dr sipgo.ErrDialogResponse
 	switch {
 	case err == nil:
@@ -170,6 +181,36 @@ func (r *Runner) callerRefer(ctx context.Context, d *diago.DialogClientSession, 
 		return err
 	}
 	return nil
+}
+
+// referLog is the REFER a caller sent last, which its NOTIFYs update from another goroutine.
+type referLog struct {
+	mu sync.Mutex
+	r  *uas.ReferResult
+}
+
+func (l *referLog) set(r *uas.ReferResult) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.r = r
+}
+
+func (l *referLog) notified(code int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.r.Notified(code)
+}
+
+// snapshot is a copy, or nil when no REFER was sent.
+func (l *referLog) snapshot() *uas.ReferResult {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.r == nil {
+		return nil
+	}
+	r := *l.r
+	r.Notify = slices.Clone(l.r.Notify)
+	return &r
 }
 
 // newRunID returns 8 random hex digits: unlikely to meet another runner's on the same mock.
@@ -213,14 +254,19 @@ func (r *Runner) Start(ctx context.Context) error {
 		diago.WithServerRequestMiddleware(uas.InfoMiddleware(r.tstore, r.log.With("end", "target"))),
 	)
 	return dg.ServeBackground(ctx, func(d *diago.DialogServerSession) {
-		t := &DefaultTarget
+		steps, detect := DefaultTarget.Steps, slices.Clone(StandardTones)
 		if h := d.InviteRequest.GetHeader(uas.BenchCallHeader); h != nil {
 			if v, ok := r.targets.Load(uas.RunOf(h.Value())); ok {
-				t = v.(*scenario.Target)
+				t := v.(*scenario.Target)
+				detect = append(detect, t.DetectHz...)
+				if rs, ok := t.Routes[d.InviteRequest.Recipient.User]; ok {
+					steps = rs
+				} else if len(t.Steps) > 0 {
+					steps = t.Steps
+				}
 			}
 		}
-		detect := append(append([]float64{}, StandardTones...), t.DetectHz...)
-		uas.Handle(d, "target", t.Steps, r.tstore, uas.Options{DetectHz: detect, Hold: 30 * time.Second, Log: r.log.With("end", "target")})
+		uas.Handle(d, "target", steps, r.tstore, uas.Options{DetectHz: detect, Hold: 30 * time.Second, Log: r.log.With("end", "target")})
 	})
 }
 
@@ -254,10 +300,12 @@ type CallResult struct {
 	Status          int               `json:"status"`
 	ResponseHeaders map[string]string `json:"responseHeaders,omitempty"`
 	// ReferStatus is the response to the REFER the caller sent, if it sent one.
-	ReferStatus int            `json:"referStatus,omitempty"`
-	Codec       string         `json:"codec,omitempty"`
-	TonesHeard  []float64      `json:"tonesHeard"`
-	AudioGapsMs map[string]int `json:"audioGapsMs,omitempty"`
+	ReferStatus int `json:"referStatus,omitempty"`
+	// Refer is that REFER, with the NOTIFYs it got.
+	Refer       *uas.ReferResult `json:"refer,omitempty"`
+	Codec       string           `json:"codec,omitempty"`
+	TonesHeard  []float64        `json:"tonesHeard"`
+	AudioGapsMs map[string]int   `json:"audioGapsMs,omitempty"`
 	// AudioBackAt is, per tone heard, when it came back after its longest gap (see tone.Detector.BackAfterLongestGap).
 	AudioBackAt map[string]time.Time `json:"audioBackAt,omitempty"`
 	Digits      string               `json:"digits"`
@@ -545,7 +593,7 @@ func (r *Runner) placeCalls(ctx context.Context, s *scenario.Scenario, states ma
 				case <-time.After(time.Duration(c.StartMs) * time.Millisecond):
 				}
 			}
-			results[i] = r.call(ctx, s, c, st)
+			results[i] = r.call(ctx, s, c, states)
 		})
 	}
 	if len(s.Actions) > 0 {
@@ -557,11 +605,14 @@ func (r *Runner) placeCalls(ctx context.Context, s *scenario.Scenario, states ma
 
 // call places one call and returns what the runner saw.
 func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splitting it scatters the steps
-	ctx context.Context, s *scenario.Scenario, c scenario.Call, st *callState,
+	ctx context.Context, s *scenario.Scenario, c scenario.Call, states map[string]*callState,
 ) (cr CallResult) {
+	st := states[c.ID]
 	bench := st.bench
 	cr = CallResult{ID: c.ID, BenchCall: bench, TonesHeard: []float64{}}
 	log := r.log.With("scenario", s.Name, "call", c.ID)
+	var refers referLog
+	defer func() { cr.Refer = refers.snapshot() }()
 
 	codecs := []media.Codec{}
 	if len(c.Codecs) == 0 {
@@ -582,12 +633,12 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 
 	dest := r.dest(c.At)
 	if c.At == scenario.AtBackend {
-		addr, err := r.activeMemberAddress(ctx)
+		m, err := r.activeMember(ctx, max(c.Member, 1))
 		if err != nil {
 			cr.Error = err.Error()
 			return cr
 		}
-		dest = net.JoinHostPort(addr, strconv.Itoa(scenario.BackendPort))
+		dest = net.JoinHostPort(m.Address, strconv.Itoa(scenario.BackendPort))
 	}
 	host, portS, err := net.SplitHostPort(dest)
 	if err != nil {
@@ -654,6 +705,14 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	for _, k := range names {
 		opts.Headers = append(opts.Headers, sip.NewHeader(k, c.Headers[k]))
 	}
+	if c.Replaces != "" {
+		replaces, _, err := states[c.Replaces].dialog(ctx)
+		if err != nil {
+			cr.Error = err.Error()
+			return cr
+		}
+		opts.Headers = append(opts.Headers, sip.NewHeader("Replaces", replaces))
+	}
 	if c.Domain != "" {
 		// Still sent to At's address: a loose route there, which sipgo sends to ahead of the Request-URI.
 		opts.Headers = append(opts.Headers, sip.NewHeader("Route", fmt.Sprintf("<sip:%s;lr>", net.JoinHostPort(host, portS))))
@@ -665,7 +724,7 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	if fromHost == "" {
 		fromHost = host
 	}
-	opts.WithCaller("", from, fromHost)
+	opts.WithCaller(c.FromName, from, fromHost)
 
 	var final atomic.Pointer[sip.Response]
 	opts.OnResponse = func(res *sip.Response) error {
@@ -710,6 +769,10 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 		cr.ResponseHeaders = responseHeaders(res)
 		cr.MediaAddress = sdpConnectionAddress(res.Body())
 		cr.SignalingSource = hostOf(res.Source())
+		st.contact = res.Contact()
+		toTag, _ := res.To().Params.Get("tag")
+		fromTag, _ := res.From().Params.Get("tag")
+		st.replaces = fmt.Sprintf("%s;to-tag=%s;from-tag=%s", res.CallID().Value(), toTag, fromTag)
 	}
 	st.answer()
 	answeredAt := time.Now()
@@ -752,7 +815,7 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 			break
 		}
 		if step.Refer != nil {
-			if err := r.callerRefer(stepCtx, d, step.Refer.To, &cr); err != nil {
+			if err := r.callerRefer(stepCtx, d, step.Refer, states, &refers, &cr); err != nil {
 				cr.Error = "refer: " + err.Error()
 				break
 			}

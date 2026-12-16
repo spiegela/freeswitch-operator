@@ -6,8 +6,8 @@ description: >
   national numbers, calls it through an inbound route to the Peer (FreeSWITCH back out through Kamailio to the
   mock, playing Zoom), which needs both
   hosts rewritten; it then refers the call to a 10-digit number. The edge makes it E.164, FreeSWITCH (seeing
-  X-Edge-Refer: pass on Zoom's answer) passes the REFER on, and the mock, finding +1 on the Refer-To, calls the
-  runner's transfer target: a request from Zoom, so the mock is one of its sources. No Kamailio restart or roll.
+  X-Edge-Refer: pass on Zoom's answer) passes the REFER on, and it reaches the mock with +1 and Zoom's own host on the
+  Refer-To. The mock's NOTIFY is a request from Zoom, so the mock is one of its sources. No Kamailio restart or roll.
 requires: [proxy, fleet, mock]
 peers:
   - name: bench
@@ -30,7 +30,8 @@ routes:
 backend:
   routes:
     "+15555550100":
-      require: {host: zoom.test, toHost: true, e164: true, referTo: "+1"}
+      require: {host: zoom.test, toHost: true, e164: true}
+      refer: {notify: 200, afterMs: 500}
       steps:
         - answer: {}
         - tone: {hz: 1000, ms: 3000}
@@ -45,5 +46,9 @@ calls:
     expect:
       status: 200
       referStatus: 202
-      backend: {answered: true, headers: {User-Agent: edge}, noHeaders: [X-Edge-Peer]}
-      target: {answered: true}
+      referNotify: 200
+      backend:
+        answered: true
+        headers: {User-Agent: edge}
+        noHeaders: [X-Edge-Peer]
+        referReceived: {to: "sip:+15555550199@zoom.test"}

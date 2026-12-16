@@ -93,6 +93,9 @@ type Peer struct {
 	Numbers map[string]any `yaml:"numbers,omitempty"`
 	Hosts   map[string]any `yaml:"hosts,omitempty"`
 	Refer   string         `yaml:"refer,omitempty"`
+	// ReferAtEdge and CallerName are the Peer's spec.referAtEdge and spec.callerName.
+	ReferAtEdge map[string]any `yaml:"referAtEdge,omitempty"`
+	CallerName  string         `yaml:"callerName,omitempty"`
 	// Auth is what the edge answers the Peer's digest challenges with: the runner keeps it in a Secret,
 	// "<name>-auth", the Peer's spec.authSecretRef.
 	Auth *PeerAuth `yaml:"auth,omitempty"`
@@ -225,6 +228,8 @@ const BackendPort = 5080
 type Target struct {
 	Steps    []script.Step `yaml:"steps"`
 	DetectHz []float64     `yaml:"detectHz,omitempty"`
+	// Routes are scripts for some called users, instead of Steps.
+	Routes map[string][]script.Step `yaml:"routes,omitempty"`
 }
 
 // Options is an OPTIONS check.
@@ -244,6 +249,13 @@ type Call struct {
 	// From is the calling user, or user@host to name the From host too (default: the host called). Default
 	// "sipbench".
 	From string `yaml:"from,omitempty"`
+	// FromName is the From's display name.
+	FromName string `yaml:"fromName,omitempty"`
+	// Member is which of the fleet's Active members a call at: backend goes to: 1 (the default) or the next.
+	Member int `yaml:"member,omitempty"`
+	// Replaces puts a Replaces header on the INVITE, naming the dialog of another of the scenario's calls once that
+	// is answered, so this one takes its place.
+	Replaces string `yaml:"replaces,omitempty"`
 	// Domain is the host the Request-URI and To name, as a peer's termination hostname; the call is still sent to
 	// At's address. Default: that address.
 	Domain string `yaml:"domain,omitempty"`
@@ -258,8 +270,7 @@ type Call struct {
 	Headers map[string]string `yaml:"headers,omitempty"`
 	// CancelAfterMs sends CANCEL if the call isn't answered within this time.
 	CancelAfterMs int `yaml:"cancelAfterMs,omitempty"`
-	// Steps run after the call is answered: tone, digits, wait, echo, refer, hangup. A refer to a bare user names
-	// the runner's transfer target.
+	// Steps run after the call is answered: tone, digits, wait, echo, refer, hangup.
 	Steps []script.Step `yaml:"steps,omitempty"`
 	// DetectHz are the frequencies the caller listens for. Default: every frequency named in expectations,
 	// plus the bench's standard tones.
@@ -357,6 +368,9 @@ type Expect struct {
 	Status int `yaml:"status"`
 	// ReferStatus is the response to the REFER the caller sent (a refer step): 202, or the far end's refusal.
 	ReferStatus int `yaml:"referStatus,omitempty"`
+	// ReferNotify and ReferNotifyMs check the final NOTIFY that REFER got: its status, and how long after the REFER.
+	ReferNotify   int     `yaml:"referNotify,omitempty"`
+	ReferNotifyMs *Bounds `yaml:"referNotifyMs,omitempty"`
 	// Destination is the peer endpoint the call reached (Peer destinations), and no other.
 	Destination string `yaml:"destination,omitempty"`
 	// ResponseHeaders must be on the final response: X- headers, and Reason. An empty value means present with any
@@ -438,7 +452,9 @@ type EndExpect struct {
 	// NoHeaders must not have arrived: an X-Edge-* header a peer forged, which the edge removes.
 	NoHeaders []string `yaml:"noHeaders,omitempty"`
 	// From is the calling user this end must have seen in the From (a peer's number format).
-	From          string    `yaml:"from,omitempty"`
+	From string `yaml:"from,omitempty"`
+	// FromName is the display name in that From; "" that it had none.
+	FromName      *string   `yaml:"fromName,omitempty"`
 	TonesHeard    []float64 `yaml:"tonesHeard,omitempty"`
 	TonesNotHeard []float64 `yaml:"tonesNotHeard,omitempty"`
 	// MaxAudioGapMs bounds how long any tone in tonesHeard may go missing at this end (see Expect).
@@ -451,12 +467,27 @@ type EndExpect struct {
 	EndedBy    string `yaml:"endedBy,omitempty"`
 	// ReferAccepted checks the REFER this end sent was accepted (202).
 	ReferAccepted *bool `yaml:"referAccepted,omitempty"`
+	// ReferNotify and ReferNotifyMs check the final NOTIFY that REFER got (see Expect).
+	ReferNotify   int     `yaml:"referNotify,omitempty"`
+	ReferNotifyMs *Bounds `yaml:"referNotifyMs,omitempty"`
+	// ReferReceived checks the REFER this end received, as a peer it was passed to.
+	ReferReceived *ReferExpect `yaml:"referReceived,omitempty"`
 	// OtherNodeThan names another call: this end must have received this call from a different edge node (INVITE
 	// source address) than that one. Backend only.
 	OtherNodeThan string `yaml:"otherNodeThan,omitempty"`
 	// Infos checks the INFO requests this end received mid-call, keypad tones aside: each entry counts those it
 	// matches.
 	Infos []InfoExpect `yaml:"infos,omitempty"`
+}
+
+// ReferExpect is what the one REFER an end received must say, or with None that it received none.
+type ReferExpect struct {
+	None bool `yaml:"none,omitempty"`
+	// To and By are what the Refer-To and Referred-By must contain.
+	To string `yaml:"to,omitempty"`
+	By string `yaml:"by,omitempty"`
+	// Headers that must have arrived on it.
+	Headers map[string]string `yaml:"headers,omitempty"`
 }
 
 // InfoExpect matches INFO requests an end received, by content type and JSON body fields, and bounds how many
@@ -718,6 +749,19 @@ type CDRExpect struct {
 	MinSetupMs int `yaml:"minSetupMs,omitempty"`
 	// Failovers is how many nodes the edge tried before the last one (unset: unchecked).
 	Failovers *int `yaml:"failovers,omitempty"`
+	// Transfers are the record's transfers, in order (empty: unchecked).
+	Transfers []CDRTransfer `yaml:"transfers,omitempty"`
+}
+
+// CDRTransfer is one of a record's transfers; every field must be as given.
+type CDRTransfer struct {
+	Mode      string `yaml:"mode" json:"mode"`
+	Kind      string `yaml:"kind" json:"kind"`
+	Target    string `yaml:"target" json:"target"`
+	Peer      string `yaml:"peer,omitempty" json:"peer"`
+	Outcome   string `yaml:"outcome" json:"outcome"`
+	SIPStatus int    `yaml:"sipStatus" json:"sip_status"`
+	Fallback  bool   `yaml:"fallback,omitempty" json:"fallback"`
 }
 
 // LiveKitExpect checks what the stand-in LiveKit agent saw of a call: the participant LiveKit SIP brought into its
@@ -1029,6 +1073,22 @@ func (s *Scenario) Validate() error {
 			return fmt.Errorf("call %q: otherNodeThan names no other call %q", c.ID, b.OtherNodeThan)
 		}
 	}
+	for _, c := range s.Calls {
+		names := []string{c.Replaces}
+		for _, st := range c.Steps {
+			if st.Refer != nil {
+				names = append(names, st.Refer.Replaces)
+			}
+		}
+		for _, n := range names {
+			if n != "" && (!ids[n] || n == c.ID) {
+				return fmt.Errorf("call %q: replaces names no other call %q", c.ID, n)
+			}
+		}
+		if c.Member != 0 && (c.Member < 0 || c.At != AtBackend) {
+			return fmt.Errorf("call %q: member is a place among the fleet's members, for a call at: backend", c.ID)
+		}
+	}
 	if err := s.validateActions(ids); err != nil {
 		return err
 	}
@@ -1048,6 +1108,11 @@ func (s *Scenario) Validate() error {
 	if s.Target != nil {
 		if err := script.Validate(s.Target.Steps, true); err != nil {
 			return fmt.Errorf("target: %w", err)
+		}
+		for user, steps := range s.Target.Routes {
+			if err := script.Validate(steps, true); err != nil {
+				return fmt.Errorf("target route %s: %w", user, err)
+			}
 		}
 	}
 	return nil
