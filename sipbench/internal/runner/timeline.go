@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emiago/sipgo/sip"
+
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/fleet"
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/scenario"
 )
@@ -44,6 +46,21 @@ type callState struct {
 	stop     chan struct{}
 
 	answerOnce, endOnce, stopOnce sync.Once
+
+	// Once answered: the call's dialog as its far end's Replaces names it, and the far end's contact.
+	replaces string
+	contact  *sip.ContactHeader
+}
+
+// dialog waits until the call is answered, and returns its replaces and contact.
+func (c *callState) dialog(ctx context.Context) (string, *sip.ContactHeader, error) {
+	select {
+	case <-c.answered:
+		return c.replaces, c.contact, nil
+	case <-c.ended:
+	case <-ctx.Done():
+	}
+	return "", nil, fmt.Errorf("the call to replace was never answered")
 }
 
 func newCallState(bench string) *callState {

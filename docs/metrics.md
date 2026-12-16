@@ -12,7 +12,8 @@ Kamailio's own statistics (`kamailio_tm_*`, `kamailio_sl_*`, `kamailio_core_*`, 
   would discard), `sanity` (the sanity module's own `4xx`), `uri_scheme` (`416`), `method` (`405`: a method
   outside the `Allow` list, such as MESSAGE, SUBSCRIBE or REGISTER), `untrusted_source` (dropped unanswered: a source no
   Peer claims, once the fleet has one), `unmatched_peer` (`403`: from a source Peers share, matching none of their
-  `spec.match` rules), `route` (a [SIPRoute](routes.md) rule's `Reject`, or `503` for a rule with no backend that
+  `spec.match` rules), `replaces` (an INVITE with `Replaces` for a call we don't have, `481`, or another Peer's,
+  `403`), `route` (a [SIPRoute](routes.md) rule's `Reject`, or `503` for a rule with no backend that
   resolves).
 - `kamailio_node_silent_timeouts_total`: a node didn't answer within 5 s.
 - `kamailio_transfers_total{peer,mode,outcome}`: a backend's transfer placed at the edge (`mode="edge"`), counted
@@ -20,7 +21,16 @@ Kamailio's own statistics (`kamailio_tm_*`, `kamailio_sl_*`, `kamailio_core_*`, 
   `busy`, `no_answer` (`480`, `408`, or FreeSWITCH's ring timeout, a CANCEL with Q.850 cause 19), `declined`,
   `failed` (`5xx`), `refused` (any other failure), `cancelled` (the caller hung up). Refused by the edge, with
   `peer="none"`: `unroutable` (no rule, `Reject`, suspended, caller ID), `limited` (the fleet's limit, a Peer's
-  destinations or cap), `failed` (no Peer destination up).
+  destinations or cap), `failed` (no Peer destination up). The other modes, with `peer` the Peer that took or sent
+  the request:
+  - `pass`, a REFER passed to the Peer: the outcome in its final `NOTIFY`, `rejected` (it refused the REFER) or
+    `no_notify` (none came in the fleet's `notifySeconds`).
+  - `peer`, the Peer's own REFER, placed as a call from it: as `edge`, with the sender as `peer` for `unroutable` too.
+  - `replaces`, the Peer's INVITE with `Replaces`: `completed`, `unroutable` (no such call, or another Peer's) or the
+    node's failure.
+
+  Attended transfers by a backend aren't counted: they never pass Kamailio as a transfer. The
+  [call record](cdr.md) has them.
 - `kamailio_peer_destination_up{peer,uri}`: a [Peer's destination](peers.md#a-peers-destinations) is up (1) or
   down (0) by its probes. A series appears at a destination's first change (none while all is well since the pod
   started) and stays after the destination is removed, until the pod restarts: compare with the operator's

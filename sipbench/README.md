@@ -96,12 +96,16 @@ backend:
 
 - **require** refuses a Request-URI, To or From the peer wouldn't take, after any challenge. A REFER it takes, the
   mock carries out: it calls the Refer-To and holds that leg until the call ends. A call sends a REFER with a
-  `refer: {to: user}` step (a bare user is the runner's transfer target) and checks the answer with
-  `expect: {referStatus: 202}`; `domain: zoom.test` names that host in its Request-URI and To while still sending
+  `refer: {to: user}` step and checks the answer with `expect: {referStatus: 202}`; `domain: zoom.test` names that host in its Request-URI and To while still sending
   to `at`'s address, and `from: user@host` names its From host.
 - **challenge** asks for digest credentials on every INVITE and REGISTER without valid ones. The mock records how
   many challenges a call needed (`backend: {challenged: 1}`); the challenged INVITEs aren't legs of their own. A
   call answers a challenge with `auth: {username, password}`.
+- **refer** answers a REFER as scripted instead of carrying it out: `{status: 405}` refuses it; `{notify: 486,
+  afterMs: 1000}` takes it (202) and sends a NOTIFY with that status a second later (after a 200 the mock hangs up, as
+  a peer that took the caller does); `{}` takes it and never sends one. What arrived is checked with
+  `backend: {referReceived: {to: "sip:7555@", by: "@edge.test", headers: {User-to-User: ...}}}` (`to` and `by` are
+  looked for in the Refer-To and Referred-By), or `{none: true}`.
 - **registrar** keeps the REGISTERs for its user, and sends a call to that user on to the registered contacts:
   `all` keeps every contact and tries each in the order they registered (`ringMs` each, default 10 s) until one
   answers; `latest` keeps only the newest; `single` refuses a second contact with 403 while the first is
@@ -116,7 +120,9 @@ could; it needs `requires: [fleet]`. With `from: node-pod` the runner sends it f
 node instead (`sipbench send`, from the `-blackout-image` image), for a message that must come from somewhere other
 than the runner; only `expect.status` is checked. `at: backend` on a call places it into an Active member's backend
 profile (5080), as the fleet's backends do: a call out through the edge ([outbound calls](../docs/outbound.md)). The
-runner is one of the kind fleet's `spec.backends`. A scenario's routes may carry `secrets:` (credentials kept in
+runner is one of the kind fleet's `spec.backends`. `member: 2` places it into the second Active member's, for two
+calls on different nodes. `replaces: <call>` puts a `Replaces` on a call's INVITE, naming another of the scenario's
+calls once that is answered. A scenario's routes may carry `secrets:` (credentials kept in
 Secrets of those names while the route exists, for a backendRef's `authSecretRef`), and a `suspendRule` action sets
 a rule's kill switch. A `reject` step takes `q850:` for a carrier's `Reason: Q.850` header.
 
@@ -163,7 +169,7 @@ records where each INVITE came from (`source`), which on a cluster is the edge n
 One YAML file per scenario in `scenarios/`. A full example:
 
 ```yaml
-name: blind-transfer
+name: example
 area: transfers
 requires: [mock]                 # skipped unless the run provides every capability listed
 long: false                      # true: sipbench -short leaves it out (pull requests' CI runs -short)
@@ -178,6 +184,7 @@ backend:                         # routes added to the mock for this scenario on
         - refer: {to: target}
 target:                          # how the runner answers transfers (default: answer, 1800 Hz)
   steps: [{answer: {}}, {tone: {hz: 1800, ms: 3000}}, {wait: {ms: 30000}}]
+  routes: {"+15555550101": [{reject: {code: 486}}]}   # other scripts for some called users
 options: {expectStatus: 200}     # optional OPTIONS check
 calls:
   - id: a
@@ -207,6 +214,8 @@ calls:
       backend:                   # what the mock recorded (needs the mock)
         calls: 1                 # legs that reached it; 0 means none must have
         referAccepted: true
+        referNotify: 200         # the final NOTIFY its REFER got; also on the caller (expect.referNotify)
+        referNotifyMs: {min: 2000, max: 5000}   # and how long after the REFER
         otherNodeThan: ""        # another call's id: this one must have come from a different edge node
         endedBy: remote
         infos:                   # INFOs received mid-call (keypad ones aside); each entry counts its matches
@@ -234,6 +243,8 @@ calls:
         legs: [486]              # each leg's final status, in order (empty: unchecked)
         incomplete: false        # the record says complete: false
         talked: false            # the record has a talk time
+        transfers:               # the record's transfers, in order, every field as given
+          - {mode: edge, kind: blind, target: "+15555550102", peer: targets, outcome: busy, sipStatus: 486, fallback: true}
         minSetupMs: 0            # the record's setup time is at least this
 ```
 
@@ -472,7 +483,7 @@ Routes live in `backends/mock.yaml` and are picked by the Request-URI user; unma
 | `digits: {digits, gapMs}` | send RFC 2833 events; put a `wait` first to send them at an offset |
 | `wait: {ms}` | pause; the line carries silence |
 | `echo: {ms}` | play back what is received |
-| `refer: {to}` | REFER; a bare user is sent back to where the call came from, which is the edge |
+| `refer: {to, headers, replaces}` | REFER; a bare user goes to the far end's own address, which is the edge, `{{edge}}` in a URI is that address, and `{{target}}` (a call the runner places) the runner's transfer target. `headers` go on the REFER. `replaces: <call>` (a call the runner places) makes it an attended transfer to another of the scenario's calls |
 | `hangup: {}` | BYE |
 
 An answered call is held after its last step until the other end hangs up or `holdMs` passes. Throughout,
@@ -511,10 +522,11 @@ A minimal SBC, deliberately small enough to read in one sitting:
   disposition>` (`USER_BUSY`, `CALL_REJECTED`, `NO_ANSWER`, ...), plays a tone and hangs up. A real deployment
   replaces the tone with a fallback number or announcement. Bench only: the user `unreachable` is routed to a
   TEST-NET address that never answers.
-- **Transfers.** A REFER from the backend is ended at FreeSWITCH (`force_transfer_context=transfers`). FreeSWITCH
-  answers 202, sends NOTIFY, releases the backend, and bridges the caller to
-  `sofia/trunks/<refer-to user>@$${transfer_host}`. The trunk never sees a REFER, and the caller's X- headers
-  ride the new leg.
+- **Transfers** ([docs](../docs/transfers.md)). A REFER, the backend's or a peer's, runs the `transfers` context
+  (`force_transfer_context`) on the other leg. FreeSWITCH answers 202, holds the leg that asked, and bridges the other
+  to the target through Kamailio (in compose, with none, to `$${transfer_host}`), or passes the REFER to a peer that
+  takes them. NOTIFY 200 comes when the target answers; on a failure, NOTIFY with its status, and the two are bridged
+  again.
 - **Admission.** `max-sessions` in `switch.conf.xml` (1000), changed live with `fsctl max_sessions N`; past it,
   new INVITEs get 503. Each bridged call uses two sessions.
 - **Calls from the backend** (`backend` context) go out through the Kamailio that dispatches to the fleet
@@ -576,13 +588,12 @@ profiles, and which scenario checks each one. A new scenario needs an entry ther
   G.722 codec (diago has none; a pure-Go encoder would do), so `codec-g722` is still skipped.
 - **Early media** has a mock step (`earlyMedia`), but the runner doesn't listen before answer, so no scenario
   asserts it yet.
-- Transfers requested by the **far end** (REFER from the trunk side) and attended transfers aren't covered.
 - FreeSWITCH adds its own `X-FS-Support` header to legs it originates; a production edge may want to strip it.
 - UDP only; no TLS/SRTP scenarios yet.
 - The runner's caller drops early media and can't send re-INVITEs (hold/unhold).
 - `sipgo` logs a harmless `UDP ref went negative` warning when the OPTIONS client closes.
-- Runners can share a mock backend, but not a transfer target: FreeSWITCH sends transfers to one address
-  (`TRANSFER_HOST`, the `sipbench` Service on a cluster), so concurrent runners each need their own. Scenarios that
+- Runners can share a mock backend, but in compose not a transfer target: FreeSWITCH sends transfers to one address
+  (`TRANSFER_HOST`), so concurrent runners each need their own. Scenarios that
   change the edge itself (setup commands, fleet actions) disturb whatever else runs on it.
 - **Impairments**: tc works on the runner's interface, so one runner runs one impairment scenario at a time (the
   runner runs scenarios one after another). Only the carrier-edge link is impaired; RFC 3550 jitter, MOS (the
