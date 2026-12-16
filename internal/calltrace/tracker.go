@@ -375,7 +375,7 @@ func (t *Tracker) response(c *call, p Packet, msg *Message) {
 		c.ended(p.Time)
 	case tx.key.method == "REFER":
 		c.referRefused(p.Time, msg)
-	case tx.key.method == "BYE":
+	case tx.key.method == methodBye:
 		from, last := c.lastLeg(tx)
 		if !last {
 			break

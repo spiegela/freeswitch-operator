@@ -108,6 +108,10 @@ func (r *ReferResult) Final() int {
 	return r.Notify[len(r.Notify)-1]
 }
 
+// ReferURI stands in for the Refer-To in diago's REFER calls: the header ReferHeaders makes replaces the one diago
+// makes from it.
+var ReferURI = sip.Uri{Scheme: "sip", Host: "replaced"}
+
 // ReferHeaders are the Refer-To (a step's To, with a bare user at the far end's contact, and {{edge}} that address)
 // and the step's own headers. replaces, when set, goes in the Refer-To's Replaces.
 func ReferHeaders(s *script.Refer, contact *sip.ContactHeader, replaces string) (string, []sip.Header, error) {
@@ -395,8 +399,7 @@ func refer(ctx context.Context, d *diago.DialogServerSession, step *script.Refer
 		return err
 	}
 	l.update(func(c *Call) { c.Refer = NewReferResult(target) })
-	// The Refer-To among hs replaces the one diago makes from the URI.
-	err = d.ReferOptions(ctx, sip.Uri{Scheme: "sip", Host: "replaced"}, diago.ReferServerOptions{
+	err = d.ReferOptions(ctx, ReferURI, diago.ReferServerOptions{
 		Headers:  hs,
 		OnNotify: func(code int) { l.update(func(c *Call) { c.Refer.Notified(code) }) },
 	})

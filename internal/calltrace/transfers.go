@@ -11,6 +11,7 @@ import (
 const (
 	edgeTransferHeader = "X-Edge-Transfer"
 	methodRefer        = "REFER"
+	methodBye          = "BYE"
 
 	modeEdge     = "edge"
 	modePass     = "pass"
@@ -98,7 +99,7 @@ func (c *call) requestSign(at time.Time, msg *Message) {
 			return
 		}
 		s.status = msg.Sipfrag
-	case "BYE":
+	case methodBye:
 	default:
 		return
 	}
@@ -134,74 +135,48 @@ type transferring struct {
 	askerGone bool // it, or the one it was passed to, hung up before it had one
 }
 
+// transferList is the transfers read so far, oldest first.
+type transferList []*transferring
+
+// find is the latest transfer ok holds for, or nil.
+func (l transferList) find(ok func(*transferring) bool) *transferring {
+	for _, x := range slices.Backward(l) {
+		if ok(x) {
+			return x
+		}
+	}
+	return nil
+}
+
+// waiting says the transfer was asked for and nothing has come of it yet.
+func (x *transferring) waiting() bool {
+	return !x.over && x.asked != "" && x.CallID == "" && x.passed == ""
+}
+
 // transfers reads the call's transfers from its signs.
-func (c *call) transfers() []*transferring {
-	if !slices.ContainsFunc(c.signs, func(s sign) bool { return s.method != "BYE" }) {
+func (c *call) transfers() transferList {
+	if !slices.ContainsFunc(c.signs, func(s sign) bool { return s.method != methodBye }) {
 		return nil
 	}
 	slices.SortStableFunc(c.signs, func(a, b sign) int { return a.at.Compare(b.at) })
-	var list []*transferring
-	find := func(ok func(*transferring) bool) *transferring {
-		for _, x := range slices.Backward(list) {
-			if ok(x) {
-				return x
-			}
-		}
-		return nil
-	}
+	var list transferList
 	for _, s := range c.signs {
-		// waiting is a transfer asked for that nothing has come of yet.
-		waiting := func(x *transferring) bool { return !x.over && x.asked != "" && x.CallID == "" && x.passed == "" }
 		switch s.method {
 		case methodRefer:
 			if s.status != 0 {
-				if x := find(func(x *transferring) bool { return x.passed == s.callID }); x != nil && s.phrase == phraseAtEdge {
-					x.passed, x.Mode, x.Peer = "", modeEdge, ""
-				} else if x := find(func(x *transferring) bool { return x.asked == s.callID && x.cseq == s.cseq }); x != nil {
-					x.refused = s.status
-				}
-				continue
-			}
-			x := find(func(x *transferring) bool {
-				return (x.asked == s.callID && x.cseq == s.cseq) || x.passed == s.callID && !x.over
-			})
-			if x == nil {
-				// On another of the call's dialogs while one waits, it is that one, passed on.
-				if x = find(func(x *transferring) bool { return waiting(x) && x.asked != s.callID && x.Kind == kindBlind }); x != nil {
-					x.passed, x.Mode, x.Peer = s.callID, modePass, s.route
-					continue
-				}
-				x = &transferring{asked: s.callID, cseq: s.cseq, Transfer: Transfer{Mode: modeEdge, Kind: kindBlind, Target: e164(s.target)}}
-				if s.attended {
-					x.Kind = kindAttended
-				}
-				list = append(list, x)
-			}
-			if s.mode == modePeer && x.asked == s.callID {
-				x.Mode, x.Peer = modePeer, s.peer
+				list.referRefused(s)
+			} else {
+				list = list.refer(s)
 			}
 		case methodInvite:
-			x := find(func(x *transferring) bool { return x.CallID == s.callID })
-			if x == nil {
-				if x = find(func(x *transferring) bool { return waiting(x) && (x.Kind == kindAttended) == s.attended }); x == nil {
-					x = &transferring{replaced: s.replaced, Transfer: Transfer{Mode: s.mode, Kind: kindBlind, Target: e164(s.target)}}
-					if s.attended {
-						x.Mode, x.Kind = modeReplaces, kindAttended
-					}
-					list = append(list, x)
-				}
-				x.CallID = s.callID
-			}
-			if (x.Mode == modePeer || x.Mode == modeReplaces) && s.peer != "" {
-				x.Peer = s.peer
-			}
+			list = list.invite(s)
 		case "NOTIFY":
-			if x := find(func(x *transferring) bool { return x.asked == s.callID && !x.over }); x != nil {
+			if x := list.find(func(x *transferring) bool { return x.asked == s.callID && !x.over }); x != nil {
 				x.SIPStatus, x.over = s.status, true
-			} else if x := find(func(x *transferring) bool { return x.passed == s.callID && !x.over }); x != nil {
+			} else if x := list.find(func(x *transferring) bool { return x.passed == s.callID && !x.over }); x != nil {
 				x.answered = s.status
 			}
-		case "BYE":
+		case methodBye:
 			for _, x := range list {
 				if !x.over && (x.asked == s.callID || x.passed == s.callID) {
 					x.askerGone = true
@@ -213,6 +188,57 @@ func (c *call) transfers() []*transferring {
 		c.settleTransfer(x)
 	}
 	return list
+}
+
+// referRefused reads a REFER's refusal.
+func (l transferList) referRefused(s sign) {
+	if x := l.find(func(x *transferring) bool { return x.passed == s.callID }); x != nil && s.phrase == phraseAtEdge {
+		x.passed, x.Mode, x.Peer = "", modeEdge, ""
+	} else if x := l.find(func(x *transferring) bool { return x.asked == s.callID && x.cseq == s.cseq }); x != nil {
+		x.refused = s.status
+	}
+}
+
+// refer reads a REFER: a new transfer, a copy of one seen, or one passed on to a Peer.
+func (l transferList) refer(s sign) transferList {
+	x := l.find(func(x *transferring) bool {
+		return (x.asked == s.callID && x.cseq == s.cseq) || x.passed == s.callID && !x.over
+	})
+	if x == nil {
+		// On another of the call's dialogs while one waits, it is that one, passed on.
+		if x = l.find(func(x *transferring) bool { return x.waiting() && x.asked != s.callID && x.Kind == kindBlind }); x != nil {
+			x.passed, x.Mode, x.Peer = s.callID, modePass, s.route
+			return l
+		}
+		x = &transferring{asked: s.callID, cseq: s.cseq, Transfer: Transfer{Mode: modeEdge, Kind: kindBlind, Target: e164(s.target)}}
+		if s.attended {
+			x.Kind = kindAttended
+		}
+		l = append(l, x)
+	}
+	if s.mode == modePeer && x.asked == s.callID {
+		x.Mode, x.Peer = modePeer, s.peer
+	}
+	return l
+}
+
+// invite reads a transfer leg's INVITE, or a Peer's with Replaces.
+func (l transferList) invite(s sign) transferList {
+	x := l.find(func(x *transferring) bool { return x.CallID == s.callID })
+	if x == nil {
+		if x = l.find(func(x *transferring) bool { return x.waiting() && (x.Kind == kindAttended) == s.attended }); x == nil {
+			x = &transferring{replaced: s.replaced, Transfer: Transfer{Mode: s.mode, Kind: kindBlind, Target: e164(s.target)}}
+			if s.attended {
+				x.Mode, x.Kind = modeReplaces, kindAttended
+			}
+			l = append(l, x)
+		}
+		x.CallID = s.callID
+	}
+	if (x.Mode == modePeer || x.Mode == modeReplaces) && s.peer != "" {
+		x.Peer = s.peer
+	}
+	return l
 }
 
 // settleTransfer works out a transfer's outcome, from the status its asker was given and what its leg met.
