@@ -51,8 +51,8 @@ func (b *bench) hangs(ms int, callID, fromTag string, from, to netip.AddrPort, c
 
 // place has FreeSWITCH place the transfer leg through Kamailio. A peer answers it status, unless peer is empty:
 // then the edge does.
-func (b *bench) place(peer, status, headers string) {
-	inv := func(extra string) string { return invite(xleg, "1", "\nX-CID: "+a+headers+extra) }
+func (b *bench) place(peer, status string) {
+	inv := func(extra string) string { return invite(xleg, "1", "\nX-CID: "+a+extra) }
 	b.send(1020, fsOut, kam, inv("\nX-Edge-Transfer: edge"), 2, 1)
 	if peer != "" {
 		b.send(1022, kam, pbx, inv("\nRecord-Route: <sip:10.0.1.5;lr;ep="+peer+">"), 1)
@@ -81,7 +81,7 @@ func TestRecordTransfers(t *testing.T) {
 	}{
 		{"answered", func(b *bench) {
 			b.refer(to)
-			b.place("carrier-b", "200 OK", "")
+			b.place("carrier-b", "200 OK")
 			b.notify(3010, "200 OK")
 			b.hangs(4000, leg, "callee", lk, fsOut, 2) // the backend's part is over, not the call
 			b.hangs(60000, a, "caller", carrier, kam, 1)
@@ -89,21 +89,21 @@ func TestRecordTransfers(t *testing.T) {
 			SIPStatus: 200, CallID: xleg}}, 60010, "caller"},
 		{"busy, then the backend again", func(b *bench) {
 			b.refer(to)
-			b.place("carrier-b", "486 Busy Here\nReason: Q.850;cause=17", "")
+			b.place("carrier-b", "486 Busy Here\nReason: Q.850;cause=17")
 			b.notify(3010, "486 Busy Here")
 			b.hangs(9000, a, "callee", kam, carrier, 1)
 		}, []Transfer{{Mode: "edge", Kind: "blind", Target: target, Peer: "carrier-b", Outcome: "busy",
 			SIPStatus: 486, Q850Cause: 17, Fallback: true, CallID: xleg}}, 9010, "callee"},
 		{"no rule", func(b *bench) {
 			b.refer(to)
-			b.place("", "403 No Route", "")
+			b.place("", "403 No Route")
 			b.notify(3010, "403 No Route")
 			b.hangs(9000, a, "caller", carrier, kam, 1)
 		}, []Transfer{{Mode: "edge", Kind: "blind", Target: target, Outcome: "unroutable", SIPStatus: 403,
 			Fallback: true, CallID: xleg}}, 9010, "caller"},
 		{"over the fleet's limit", func(b *bench) {
 			b.refer(to)
-			b.place("", "503 Outbound Limit", "")
+			b.place("", "503 Outbound Limit")
 			b.notify(3010, "503 Outbound Limit")
 			b.hangs(9000, a, "caller", carrier, kam, 1)
 		}, []Transfer{{Mode: "edge", Kind: "blind", Target: target, Outcome: "limited", SIPStatus: 503,
@@ -117,14 +117,14 @@ func TestRecordTransfers(t *testing.T) {
 		{"the caller hangs up while it rings", func(b *bench) {
 			b.refer(to)
 			b.hangs(2000, a, "caller", carrier, kam, 1)
-			b.place("carrier-b", "487 Request Terminated", "")
+			b.place("carrier-b", "487 Request Terminated")
 			b.notify(3010, "487 Request Terminated")
 		}, []Transfer{{Mode: "edge", Kind: "blind", Target: target, Peer: "carrier-b", Outcome: "cancelled",
 			SIPStatus: 487, CallID: xleg}}, 2010, "caller"},
 		{"the backend doesn't wait", func(b *bench) {
 			b.refer(to)
 			b.hangs(1500, leg, "callee", lk, fsOut, 2)
-			b.place("carrier-b", "486 Busy Here", "")
+			b.place("carrier-b", "486 Busy Here")
 			b.hangs(9000, a, "callee", kam, carrier, 1)
 		}, []Transfer{{Mode: "edge", Kind: "blind", Target: target, Peer: "carrier-b", Outcome: "busy",
 			SIPStatus: 486, CallID: xleg}}, 9010, "callee"},
@@ -155,7 +155,7 @@ func TestRecordTransfers(t *testing.T) {
 			r := inDialog("REFER", a, "5", "callee", "\nRoute: <sip:10.0.1.5;lr;ep=carrier-a>\nRefer-To: <"+to+">")
 			b.send(1012, fsIn, kam, r, 2, 1)
 			b.send(1014, kam, fsIn, reply("403 Transfer At Edge", a, "5 REFER"), 1, 2)
-			b.place("carrier-b", "200 OK", "")
+			b.place("carrier-b", "200 OK")
 			b.notify(3010, "200 OK")
 			b.hangs(60000, a, "caller", carrier, kam, 1)
 		}, []Transfer{{Mode: "edge", Kind: "blind", Target: target, Peer: "carrier-b", Outcome: "completed",
@@ -220,7 +220,7 @@ func TestRecordTransfers(t *testing.T) {
 func TestRecordTransferOutOfOrder(t *testing.T) {
 	b, recs := recordBench(t)
 	b.answered()
-	b.place("carrier-b", "200 OK", "")
+	b.place("carrier-b", "200 OK")
 	b.refer("sip:+15550177@edge")
 	b.notify(3010, "200 OK")
 	b.hangs(60000, a, "caller", carrier, kam, 1)

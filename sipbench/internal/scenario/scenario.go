@@ -1073,21 +1073,8 @@ func (s *Scenario) Validate() error {
 			return fmt.Errorf("call %q: otherNodeThan names no other call %q", c.ID, b.OtherNodeThan)
 		}
 	}
-	for _, c := range s.Calls {
-		names := []string{c.Replaces}
-		for _, st := range c.Steps {
-			if st.Refer != nil {
-				names = append(names, st.Refer.Replaces)
-			}
-		}
-		for _, n := range names {
-			if n != "" && (!ids[n] || n == c.ID) {
-				return fmt.Errorf("call %q: replaces names no other call %q", c.ID, n)
-			}
-		}
-		if c.Member != 0 && (c.Member < 0 || c.At != AtBackend) {
-			return fmt.Errorf("call %q: member is a place among the fleet's members, for a call at: backend", c.ID)
-		}
+	if err := s.validateTransfers(ids); err != nil {
+		return err
 	}
 	if err := s.validateActions(ids); err != nil {
 		return err
@@ -1108,11 +1095,6 @@ func (s *Scenario) Validate() error {
 	if s.Target != nil {
 		if err := script.Validate(s.Target.Steps, true); err != nil {
 			return fmt.Errorf("target: %w", err)
-		}
-		for user, steps := range s.Target.Routes {
-			if err := script.Validate(steps, true); err != nil {
-				return fmt.Errorf("target route %s: %w", user, err)
-			}
 		}
 	}
 	return nil
@@ -1289,6 +1271,34 @@ func (s *Scenario) validateImpairments() error {
 	if s.NeedsTrace() && !slices.Contains(s.Requires, netem.TraceCapability) {
 		return fmt.Errorf("sip expectations and SIP-layer impairments need %s, so the scenario must require it",
 			netem.TraceCapability)
+	}
+	return nil
+}
+
+// validateTransfers checks the target's scripts per called user, and what calls replace, by ID.
+func (s *Scenario) validateTransfers(ids map[string]bool) error {
+	if s.Target != nil {
+		for user, steps := range s.Target.Routes {
+			if err := script.Validate(steps, true); err != nil {
+				return fmt.Errorf("target route %s: %w", user, err)
+			}
+		}
+	}
+	for _, c := range s.Calls {
+		names := []string{c.Replaces}
+		for _, st := range c.Steps {
+			if st.Refer != nil {
+				names = append(names, st.Refer.Replaces)
+			}
+		}
+		for _, n := range names {
+			if n != "" && (!ids[n] || n == c.ID) {
+				return fmt.Errorf("call %q: replaces names no other call %q", c.ID, n)
+			}
+		}
+		if c.Member != 0 && (c.Member < 0 || c.At != AtBackend) {
+			return fmt.Errorf("call %q: member is a place among the fleet's members, for a call at: backend", c.ID)
+		}
 	}
 	return nil
 }

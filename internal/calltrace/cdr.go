@@ -171,7 +171,7 @@ func (c *call) legStatus(id string) int {
 func (c *call) q850() int {
 	cands := make([]*txn, 0, len(c.list)+1)
 	for _, tx := range c.list {
-		if tx.key.method == "BYE" && tx.status != 0 {
+		if tx.key.method == methodBye && tx.status != 0 {
 			cands = append(cands, tx)
 			break
 		}

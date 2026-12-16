@@ -162,16 +162,23 @@ func end(name string, calls []uas.Call, e scenario.EndExpect) []string {
 			out = append(out, fmt.Sprintf("%s REFER accepted=%v, want %v%s", name, got, *e.ReferAccepted, detail))
 		}
 	}
-	out = append(out, referNotify(name, c.Refer, e.ReferNotify, e.ReferNotifyMs)...)
+	out = append(out, endTransfer(name, c, e)...)
+	out = append(out, infos(name, c.Infos, e.Infos)...)
+	for _, err := range c.Errors {
+		out = append(out, fmt.Sprintf("%s error: %s", name, err))
+	}
+	return out
+}
+
+// endTransfer checks what an end saw of a transfer: the NOTIFY its REFER got, the REFER it received, and the calling
+// name on its leg.
+func endTransfer(name string, c uas.Call, e scenario.EndExpect) []string {
+	out := referNotify(name, c.Refer, e.ReferNotify, e.ReferNotifyMs)
 	if e.FromName != nil && c.FromName != *e.FromName {
 		out = append(out, fmt.Sprintf("%s saw the calling name %q, want %q", name, c.FromName, *e.FromName))
 	}
 	if e.ReferReceived != nil {
 		out = append(out, referReceived(name, c.Refers, *e.ReferReceived)...)
-	}
-	out = append(out, infos(name, c.Infos, e.Infos)...)
-	for _, err := range c.Errors {
-		out = append(out, fmt.Sprintf("%s error: %s", name, err))
 	}
 	return out
 }

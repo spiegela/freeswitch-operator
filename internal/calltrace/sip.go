@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const sipVersion = "SIP/2.0"
+
 // Message is what the tracer reads from a SIP message: the start line, a few headers, and the status in a NOTIFY's
 // message/sipfrag body (how a transfer went). Any other body is ignored.
 type Message struct {
@@ -57,13 +59,13 @@ func ParseSIP(b []byte) (*Message, error) {
 	if len(start) < 3 {
 		return nil, errors.New("malformed start line")
 	}
-	if start[0] == "SIP/2.0" {
+	if start[0] == sipVersion {
 		code, err := strconv.Atoi(start[1])
 		if err != nil || code < 100 || code > 699 {
 			return nil, errors.New("malformed status line")
 		}
 		m.Status, m.Phrase = code, start[2]
-	} else if start[2] == "SIP/2.0" {
+	} else if start[2] == sipVersion {
 		m.Request, m.Method, m.RequestURI = true, start[0], start[1]
 	} else {
 		return nil, errors.New("not a SIP message")
@@ -105,7 +107,7 @@ func ParseSIP(b []byte) (*Message, error) {
 	m.FromTag, m.ToTag = param(from, "tag"), param(to, "tag")
 	m.FromUser, m.ToUser = uriUser(from), uriUser(to)
 	if strings.HasPrefix(strings.ToLower(m.Header("content-type")), "message/sipfrag") {
-		if f := bytes.Fields(body[:min(len(body), 64)]); len(f) > 1 && string(f[0]) == "SIP/2.0" {
+		if f := bytes.Fields(body[:min(len(body), 64)]); len(f) > 1 && string(f[0]) == sipVersion {
 			m.Sipfrag, _ = strconv.Atoi(string(f[1]))
 		}
 	}

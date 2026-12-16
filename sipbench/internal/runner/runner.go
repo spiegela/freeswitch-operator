@@ -167,7 +167,7 @@ func (r *Runner) callerRefer(ctx context.Context, d *diago.DialogClientSession, 
 		return err
 	}
 	log.set(uas.NewReferResult(target))
-	err = d.ReferOptions(ctx, sip.Uri{Scheme: "sip", Host: "replaced"}, diago.ReferClientOptions{
+	err = d.ReferOptions(ctx, uas.ReferURI, diago.ReferClientOptions{
 		Headers:  hs,
 		OnNotify: log.notified,
 	})
