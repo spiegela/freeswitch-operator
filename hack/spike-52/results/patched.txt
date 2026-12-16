@@ -2,7 +2,7 @@ FreeSWITCH: FreeSWITCH Version 1.11.4-release+git~20261118T210136Z~795228ad43~64
 
 == 1. confirm_blind_transfer: the backend's NOTIFY waits for the outcome; fallback re-bridges (spike-edge)
 PASS  without confirm: 202, then NOTIFY 200 before the target answers
-      REFER 202 Accepted; NOTIFY "SIP/2.0 200 OK" 0.00s after the REFER (the target answers after 2 s)
+      REFER 202 Accepted; NOTIFY "SIP/2.0 200 OK" 0.02s after the REFER (the target answers after 2 s)
 PASS  the REFER's X- and User-to-User headers reach the target, over the INVITE's (decision 1's patch)
       target's INVITE: X-Conversation-Id="from-the-refer" User-to-User="0a0b0c;encoding=hex" X-Other="from-the-invite"
 PASS  without confirm: caller and target talk
@@ -11,13 +11,13 @@ PASS  confirm: NOTIFY 200 only once the target answers
 PASS  confirm, answered: caller and target talk; the backend's leg
       caller got 49 target packets in 1 s; the backend got no BYE (it hangs up itself after NOTIFY 200)
 PASS  confirm, busy (486): the backend gets the status, and caller and backend talk again
-      NOTIFY "SIP/2.0 486 Spike Phrase" 0.34s after the REFER; caller got 71 backend packets in 1.5 s, backend got 50 caller packets in 1 s; BYEs: caller false, backend false
+      NOTIFY "SIP/2.0 486 Spike Phrase" 0.36s after the REFER; caller got 71 backend packets in 1.5 s, backend got 50 caller packets in 1 s; BYEs: caller false, backend false
 PASS  confirm, busy (486), then the backend hangs up: the caller gets a BYE
 PASS  confirm, declined (603): the backend gets the status, and caller and backend talk again
       NOTIFY "SIP/2.0 603 Spike Phrase" 0.36s after the REFER; caller got 71 backend packets in 1.5 s, backend got 50 caller packets in 1 s; BYEs: caller false, backend false
 PASS  confirm, declined (603), then the backend hangs up: the caller gets a BYE
 PASS  confirm, no answer (call_timeout 4 s): the backend gets the status, and caller and backend talk again
-      NOTIFY "SIP/2.0 480 Spike Phrase" 3.66s after the REFER; caller got 71 backend packets in 1.5 s, backend got 50 caller packets in 1 s; BYEs: caller false, backend false
+      NOTIFY "SIP/2.0 480 Spike Phrase" 3.58s after the REFER; caller got 71 backend packets in 1.5 s, backend got 50 caller packets in 1 s; BYEs: caller false, backend false
 PASS  confirm, no answer (call_timeout 4 s), then the backend hangs up: the caller gets a BYE
 
 == 1. confirm_blind_transfer: the backend's NOTIFY waits for the outcome; fallback re-bridges (transfers)
@@ -26,36 +26,46 @@ PASS  confirm: NOTIFY 200 only once the target answers
 PASS  confirm, answered: caller and target talk; the backend's leg
       caller got 49 target packets in 1 s; the backend got no BYE (it hangs up itself after NOTIFY 200)
 PASS  confirm, busy (486): the backend gets the status, and caller and backend talk again
-      NOTIFY "SIP/2.0 486 USER_BUSY" 0.33s after the REFER; caller got 72 backend packets in 1.5 s, backend got 50 caller packets in 1 s; BYEs: caller false, backend false
+      NOTIFY "SIP/2.0 486 USER_BUSY" 0.36s after the REFER; caller got 71 backend packets in 1.5 s, backend got 50 caller packets in 1 s; BYEs: caller false, backend false
 PASS  confirm, busy (486), then the backend hangs up: the caller gets a BYE
 PASS  confirm, declined (603): the backend gets the status, and caller and backend talk again
       NOTIFY "SIP/2.0 603 CALL_REJECTED" 0.36s after the REFER; caller got 71 backend packets in 1.5 s, backend got 50 caller packets in 1 s; BYEs: caller false, backend false
 PASS  confirm, declined (603), then the backend hangs up: the caller gets a BYE
 PASS  confirm, no answer (call_timeout 4 s): the backend gets the status, and caller and backend talk again
-      NOTIFY "SIP/2.0 480 No Answer" 3.92s after the REFER; caller got 71 backend packets in 1.5 s, backend got 50 caller packets in 1 s; BYEs: caller false, backend false
+      NOTIFY "SIP/2.0 480 No Answer" 3.90s after the REFER; caller got 71 backend packets in 1.5 s, backend got 50 caller packets in 1 s; BYEs: caller false, backend false
 PASS  confirm, no answer (call_timeout 4 s), then the backend hangs up: the caller gets a BYE
 
 == 2. deflect, as shipped
 PASS  deflect, peer NOTIFY 486 after 1 s: FreeSWITCH hangs up the peer's leg
-      BYE to the peer 1.02s after the REFER; the backend's NOTIFY "(none)"
+      BYE to the peer 1.04s after the REFER; the backend's NOTIFY "SIP/2.0 487 Request Terminated"
 PASS  deflect, no NOTIFY: FreeSWITCH hangs up the peer's leg
-      BYE to the peer 9.47s after the REFER; the backend's NOTIFY "(none)"
+      BYE to the peer 10.01s after the REFER; the backend's NOTIFY "SIP/2.0 487 Request Terminated"
 
 == 3. the NOTIFY wait loop (sip_refer_continue_after_reply, sched_transfer as the timeout)
 PASS  wait loop, peer NOTIFY 486 after 1 s: the backend gets the status, and caller and backend talk again
-      NOTIFY "SIP/2.0 486 Spike Phrase" 1.06s after the REFER; caller got 72 backend packets in 1.5 s and 148 over the next 3 s, backend got 50; BYEs: peer false, backend false
+      NOTIFY "SIP/2.0 486 Spike Phrase" 1.08s after the REFER; caller got 71 backend packets in 1.5 s and 150 over the next 3 s, backend got 50; BYEs: peer false, backend false
 PASS  wait loop, no NOTIFY (timeout 4 s): the backend gets the status, and caller and backend talk again
-      NOTIFY "SIP/2.0 408 408" 3.56s after the REFER; caller got 71 backend packets in 1.5 s and 150 over the next 3 s, backend got 50; BYEs: peer false, backend false
+      NOTIFY "SIP/2.0 408 408" 4.06s after the REFER; caller got 71 backend packets in 1.5 s and 150 over the next 3 s, backend got 50; BYEs: peer false, backend false
 PASS  wait loop, peer refuses the REFER (403): the backend gets the status, and caller and backend talk again
-      NOTIFY "SIP/2.0 403 403" 0.28s after the REFER; caller got 71 backend packets in 1.5 s and 150 over the next 3 s, backend got 50; BYEs: peer false, backend false
+      NOTIFY "SIP/2.0 403 403" 0.04s after the REFER; caller got 71 backend packets in 1.5 s and 150 over the next 3 s, backend got 50; BYEs: peer false, backend false
 PASS  wait loop, peer NOTIFY 200 after 1 s: the backend gets NOTIFY 200; the peer then ends our leg itself
-      NOTIFY "SIP/2.0 200 OK" 1.12s after the REFER; BYE from FreeSWITCH: to the backend false, to the peer false
+      NOTIFY "SIP/2.0 200 OK" 1.08s after the REFER; BYE from FreeSWITCH: to the backend false, to the peer false
+
+== 3b. the transferee ends before the transfer is confirmed
+PASS  the caller hangs up while the target rings: the backend gets NOTIFY 487
+      NOTIFY "SIP/2.0 487 Request Terminated" 1.04s after the REFER; the backend's leg got a BYE
+PASS  the peer's NOTIFY 200 and BYE come together: the backend gets NOTIFY 200
+      NOTIFY "SIP/2.0 200 OK" 1.06s after the REFER; the backend's leg got a BYE
+
+== 3c. a passed REFER refused 403 Transfer At Edge is placed at the edge
+PASS  refused with Transfer At Edge: the target is called, and caller and target talk
+      NOTIFY "SIP/2.0 200 OK" 0.04s after the REFER; caller got 49 target packets in 1 s
 
 == 4. attended transfers (Refer-To with Replaces)
 PASS  attended, same node: the caller ends up with the target; the consultation leg ends
       REFER 202 Accepted; NOTIFY "SIP/2.0 200 OK" 0.01s after; caller got 75 target packets in 1.5 s, target got 50 caller packets in 1 s; consultation leg BYE true; target re-INVITEs 0
 PASS  attended, across nodes (nightmare transfer): the caller ends up with the target; the consultation leg ends
-      REFER 202 Accepted; NOTIFY "SIP/2.0 200 OK" 0.03s after; caller got 75 target packets in 1.5 s, target got 50 caller packets in 1 s; consultation leg BYE true; target re-INVITEs 0
+      REFER 202 Accepted; NOTIFY "SIP/2.0 200 OK" 0.03s after; caller got 75 target packets in 1.5 s, target got 49 caller packets in 1 s; consultation leg BYE true; target re-INVITEs 0
 
 == 5. attended, the consultation call gone
 PASS  attended, same node, the Replaces matches nothing: the backend gets a failure and keeps its call
@@ -69,8 +79,8 @@ PASS  an INVITE with Replaces takes the old leg's place
 
 == 7. a REFER from the far end
 PASS  far end, answered: the backend and the target talk
-      REFER 202 Accepted; NOTIFY "SIP/2.0 200 OK"; target's INVITE: From "Outbound Call" <sip:agent@172.31.52.10>;tag=7jKv6NHy4g3SD, X-Edge-Transfer "peer", X-Edge-Peer "pbx", X-Edge-Refer ""; target got 51 backend packets, backend got 50; caller BYEs 0
+      REFER 202 Accepted; NOTIFY "SIP/2.0 200 OK"; target's INVITE: From "Outbound Call" <sip:agent@172.31.52.10>;tag=FQ2SDDN9yv5Uc, X-Edge-Transfer "peer", X-Edge-Peer "pbx", X-Edge-Refer ""; target got 50 backend packets, backend got 50; caller BYEs 0
 PASS  far end, refused (403): the caller and the backend talk again
-      REFER 202 Accepted; NOTIFY "SIP/2.0 403 CALL_REJECTED"; target's INVITE: From "Outbound Call" <sip:agent@172.31.52.10>;tag=945DacK5y2FZm, X-Edge-Transfer "peer", X-Edge-Peer "pbx", X-Edge-Refer ""; caller got 71, backend got 50
+      REFER 202 Accepted; NOTIFY "SIP/2.0 403 CALL_REJECTED"; target's INVITE: From "Outbound Call" <sip:agent@172.31.52.10>;tag=H9mBH3pgSej1K, X-Edge-Transfer "peer", X-Edge-Peer "pbx", X-Edge-Refer ""; caller got 71, backend got 50
 
-32 passed, 0 failed
+35 passed, 0 failed

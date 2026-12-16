@@ -546,7 +546,7 @@ func (r *Runner) checkCalls(ctx context.Context, s *scenario.Scenario, results [
 				cr.Backend = calls
 			}
 			cr.Target = r.tstore.Calls(cr.BenchCall)
-			if !(stillUp(cr.Backend, c.Expect.Backend) || stillUp(cr.Target, c.Expect.Target)) ||
+			if !stillUp(cr.Backend, c.Expect.Backend) && !stillUp(cr.Target, c.Expect.Target) ||
 				time.Now().After(legs) || sleepCtx(ctx, 250*time.Millisecond) != nil {
 				break
 			}
