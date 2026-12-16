@@ -1388,9 +1388,12 @@ branch_route[TO_PEER] {
 	}
 	if ($sht(peer=>p::$avp(topeer)::name) == $null) {
 		uac_replace_from("", "$var(uri)");
-		# FreeSWITCH names the caller in these too, on an inbound rule's bridge (route(OUTBOUND) removes them).
-		subst_hf("Remote-Party-ID", "/(\"([^\"\\]|\\.)*\"|[^<\",]*)[ \t]*</</g", "a");
-		subst_hf("P-Asserted-Identity", "/(\"([^\"\\]|\\.)*\"|[^<\",]*)[ \t]*</</g", "a");
+		# FreeSWITCH names the caller in these too, on an inbound rule's bridge. Never on an outbound rule's call:
+		# route(OUTBOUND) removed them, and what subst_hf puts in would outlive the header.
+		if ($avp(inbound) != $null) {
+			subst_hf("Remote-Party-ID", "/(\"([^\"\\]|\\.)*\"|[^<\",]*)[ \t]*</</g", "a");
+			subst_hf("P-Asserted-Identity", "/(\"([^\"\\]|\\.)*\"|[^<\",]*)[ \t]*</</g", "a");
+		}
 	} else if ($var(uri) != $fu) {
 		uac_replace_from("$var(uri)");
 	}
