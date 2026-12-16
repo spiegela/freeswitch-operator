@@ -26,9 +26,15 @@ type peerSet struct {
 	self    string              // the runner's address as the edge sees it, once learnt
 	eps     endpoints           // the Peers' destinations, served by the runner
 	removed bool
+
+	created time.Time
+	before  map[string]string // the Kamailio pods before the Peers existed
+	present []string          // what every Kamailio's tables must name once they have loaded the Peers
+	uris    map[string]string // the Peers' endpoints' URIs
 }
 
-// startPeers creates the scenario's Peers, if it has any, for the timeline to remove when it ends.
+// startPeers creates the scenario's Peers, if it has any, for the timeline to remove when it ends. They aren't loaded
+// until loaded returns.
 func (r *Runner) startPeers(ctx context.Context, s *scenario.Scenario, tl *timeline) error {
 	if len(s.Peers) == 0 {
 		return nil
@@ -36,46 +42,42 @@ func (r *Runner) startPeers(ctx context.Context, s *scenario.Scenario, tl *timel
 	learnSelf := slices.ContainsFunc(s.Actions, func(a scenario.Action) bool {
 		return a.MoveName != nil && slices.Contains(a.MoveName.Addresses, scenario.PeerSourceRunner)
 	})
-	ps, msg, err := r.applyPeers(ctx, s.Names, s.Peers, learnSelf)
+	ps, err := r.createPeers(ctx, s.Names, s.Peers, learnSelf)
 	tl.peers = ps
-	if err != nil {
-		return err
-	}
-	tl.note("%s", msg)
-	return nil
+	return err
 }
 
-// applyPeers serves the scenario's names, creates its Peers and waits until every Kamailio has loaded them, failing if
-// one restarted or rolled meanwhile. "runner" in a Peer's sources or a name's addresses is the runner's address as
-// the edge sees it, which the runner learns before the Peers exist, while the edge still answers it; learnSelf
-// learns it then for a later action too (a moveName to the runner), when the edge may no longer answer.
-func (r *Runner) applyPeers(ctx context.Context, names []scenario.Name, peers []scenario.Peer, learnSelf bool) (*peerSet, string, error) {
+// createPeers serves the scenario's names and creates its Peers, for loaded to wait for. "runner" in a Peer's sources
+// or a name's addresses is the runner's address as the edge sees it, which the runner learns before the Peers exist,
+// while the edge still answers it; learnSelf learns it then for a later action too (a moveName to the runner), when
+// the edge may no longer answer.
+func (r *Runner) createPeers(ctx context.Context, names []scenario.Name, peers []scenario.Peer, learnSelf bool) (*peerSet, error) {
 	f := r.cfg.Fleet
 	before, err := f.ProxyPods(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	set := &peerSet{r: r, peers: peers, names: map[string][]string{}}
+	set := &peerSet{r: r, peers: peers, names: map[string][]string{}, created: time.Now(), before: before}
 	if learnSelf {
 		if _, err := set.addresses(ctx, []string{scenario.PeerSourceRunner}); err != nil {
-			return set, "", err
+			return set, err
 		}
 	}
 	fqdns := map[string]string{}
 	for _, n := range names {
 		addrs, err := set.addresses(ctx, n.Addresses)
 		if err != nil {
-			return set, "", err
+			return set, err
 		}
 		fqdn, err := f.SetName(ctx, n.Name, addrs)
 		if err != nil {
-			return set, "", fmt.Errorf("serving name %s: %w", n.Name, err)
+			return set, fmt.Errorf("serving name %s: %w", n.Name, err)
 		}
 		set.names[n.Name], fqdns[n.Name] = addrs, fqdn
 	}
 	eps, uris, err := r.startEndpoints(&scenario.Scenario{Peers: peers})
 	if err != nil {
-		return set, "", err
+		return set, err
 	}
 	set.eps, r.endpoints = eps, eps
 	present := make([]string, 0, len(peers))
@@ -87,18 +89,18 @@ func (r *Runner) applyPeers(ctx context.Context, names []scenario.Name, peers []
 			case s == scenario.PeerSourceRunner:
 				self, err := set.addresses(ctx, []string{s})
 				if err != nil {
-					return set, "", err
+					return set, err
 				}
 				a := netip.MustParseAddr(self[0])
 				s = netip.PrefixFrom(a, a.BitLen()).String()
 			case s == scenario.PeerEndpointMock:
 				addr, _, err := mockAddr(r.cfg.MockSIP)
 				if err != nil {
-					return set, "", err
+					return set, err
 				}
 				a, err := netip.ParseAddr(addr)
 				if err != nil {
-					return set, "", fmt.Errorf("the mock backend's address %q: %w", addr, err)
+					return set, fmt.Errorf("the mock backend's address %q: %w", addr, err)
 				}
 				s = netip.PrefixFrom(a, a.BitLen()).String()
 			case fqdns[s] != "":
@@ -127,20 +129,26 @@ func (r *Runner) applyPeers(ctx context.Context, names []scenario.Name, peers []
 		}
 		behaviour, err := applyPeerAuth(ctx, f, p)
 		if err != nil {
-			return set, "", err
+			return set, err
 		}
 		if err := f.ApplyPeer(ctx, p.Name, sources, match, destinations, behaviour); err != nil {
-			return set, "", fmt.Errorf("creating Peer %s: %w", p.Name, err)
+			return set, fmt.Errorf("creating Peer %s: %w", p.Name, err)
 		}
 	}
-	took, err := r.waitPeers(ctx, before, present, nil)
-	if err != nil {
-		return set, "", err
+	set.present, set.uris = present, uris
+	return set, nil
+}
+
+// loaded waits until every Kamailio has loaded the Peers, failing if one restarted or rolled since before they existed.
+func (ps *peerSet) loaded(ctx context.Context) (string, error) {
+	if _, err := ps.r.waitPeers(ctx, ps.before, ps.present, nil); err != nil {
+		return "", err
 	}
-	if len(uris) > 0 {
-		present = append(present, fmt.Sprintf("destinations %v", uris))
+	what := ps.present
+	if len(ps.uris) > 0 {
+		what = append(slices.Clone(what), fmt.Sprintf("destinations %v", ps.uris))
 	}
-	return set, fmt.Sprintf("Peers %v loaded by every Kamailio in %s, with no restart or roll (runner seen as %s)", present, took.Round(time.Second), orNone([]string{set.self})), nil
+	return fmt.Sprintf("Peers %v loaded by every Kamailio in %s, with no restart or roll (runner seen as %s)", what, time.Since(ps.created).Round(time.Second), orNone([]string{ps.self})), nil
 }
 
 // applyPeerAuth creates the Secret with a Peer's credentials, if it has any, and returns the Peer's further spec

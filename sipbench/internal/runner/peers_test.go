@@ -2,9 +2,11 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/scenario"
 )
@@ -12,7 +14,11 @@ import (
 func TestPeersAppliedAndRemovedWithNoRestart(t *testing.T) {
 	ff := &fakeFleet{proxyPods: map[string]string{"proxy-kamailio-0": "uid a, 0 restarts"}}
 	r := New(Config{Fleet: ff})
-	ps, msg, err := r.applyPeers(context.Background(), nil, []scenario.Peer{{Name: "carrier", Sources: []string{"192.0.2.0/24"}}}, false)
+	ps, err := r.createPeers(context.Background(), nil, []scenario.Peer{{Name: "carrier", Sources: []string{"192.0.2.0/24"}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := ps.loaded(context.Background())
 	if err != nil || !strings.Contains(msg, "[carrier] loaded") {
 		t.Fatalf("apply: %q, %v", msg, err)
 	}
@@ -30,7 +36,11 @@ func TestPeersAppliedAndRemovedWithNoRestart(t *testing.T) {
 func TestPeersFailWhenKamailioRestarts(t *testing.T) {
 	ff := &fakeFleet{proxyPods: map[string]string{"proxy-kamailio-0": "uid a, 0 restarts"}, restartOnPeers: true}
 	r := New(Config{Fleet: ff})
-	_, _, err := r.applyPeers(context.Background(), nil, []scenario.Peer{{Name: "carrier", Sources: []string{"192.0.2.0/24"}}}, false)
+	ps, err := r.createPeers(context.Background(), nil, []scenario.Peer{{Name: "carrier", Sources: []string{"192.0.2.0/24"}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ps.loaded(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "restarted, rolled or was replaced") {
 		t.Fatalf("a Kamailio restart for a Peer must fail the scenario: %v", err)
 	}
@@ -41,8 +51,12 @@ func TestPeersByNameFollowTheName(t *testing.T) {
 	r := New(Config{Fleet: ff})
 	ctx := context.Background()
 	m := &scenario.PeerMatch{CalledNumbers: []string{"+1555"}}
-	ps, msg, err := r.applyPeers(ctx, []scenario.Name{{Name: "carrier-dns", Addresses: []string{"192.0.2.10"}}},
+	ps, err := r.createPeers(ctx, []scenario.Name{{Name: "carrier-dns", Addresses: []string{"192.0.2.10"}}},
 		[]scenario.Peer{{Name: "carrier", Sources: []string{"carrier-dns", "198.51.100.0/24"}, Match: m}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := ps.loaded(ctx)
 	if err != nil || !strings.Contains(msg, "carrier 192.0.2.10/32") {
 		t.Fatalf("apply: %q, %v", msg, err)
 	}
@@ -80,7 +94,37 @@ func TestRoutesAppliedCheckedAndRemoved(t *testing.T) {
 	if !slices.Equal(wrong, []string{`route newer on proxy: Conflicted is "False", want "True"`}) {
 		t.Errorf("wrong %v", wrong)
 	}
-	if _, err := rs.remove(context.Background()); err != nil || len(ff.routes) != 0 {
+	if err := rs.remove(context.Background()); err != nil || len(ff.routes) != 0 {
 		t.Fatalf("remove: %v, left %v", err, ff.routes)
+	}
+	if msg, err := rs.gone(context.Background()); err != nil || !strings.Contains(msg, "removed SIPRoutes [older newer]") {
+		t.Fatalf("gone: %q, %v", msg, err)
+	}
+}
+
+// edgeWaits records what exists each time the runner waits for the Peers to load or go.
+type edgeWaits struct {
+	*fakeFleet
+	seen []string
+}
+
+func (f *edgeWaits) PeersLoaded(ctx context.Context, present, absent []string) (bool, string, error) {
+	f.seen = append(f.seen, fmt.Sprintf("%d peers, %d routes", len(f.peers), len(f.routes)))
+	return f.fakeFleet.PeersLoaded(ctx, present, absent)
+}
+
+// Each wait costs a table reload, so Peers and routes must share one, both when created and when removed.
+func TestPeersAndRoutesShareOneWait(t *testing.T) {
+	ff := &edgeWaits{fakeFleet: &fakeFleet{proxyPods: map[string]string{"proxy-kamailio-0": "uid a, 0 restarts"}}}
+	r := New(Config{Fleet: ff})
+	s := &scenario.Scenario{Peers: []scenario.Peer{{Name: "carrier", Sources: []string{"192.0.2.0/24"}}},
+		Routes: []scenario.SIPRoute{{Name: "in"}}}
+	tl := newTimeline(r, s, "key", nil, time.Now())
+	if err := r.startEdge(context.Background(), s, tl); err != nil {
+		t.Fatal(err)
+	}
+	tl.cleanup()
+	if len(tl.failures) > 0 || !slices.Equal(ff.seen, []string{"1 peers, 1 routes", "0 peers, 0 routes"}) {
+		t.Fatalf("waits %q, failures %v", ff.seen, tl.failures)
 	}
 }

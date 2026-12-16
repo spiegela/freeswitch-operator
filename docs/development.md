@@ -98,7 +98,7 @@ leave the edge and the network alone run four at a time (`SIPBENCH_PARALLEL`), a
 To keep the deploy short, the images build while kind creates the nodes, side by side, and FreeSWITCH's only goes
 to the edge nodes. The Go builds keep their module and build caches in BuildKit cache mounts, which the job carries
 between runs (main saves them, pull requests restore main's), so a pull request compiles only what it changed. kind's
-kubelets sync every 10 s, so its Kamailios reload a changed dispatcher list after 20 s, not 75.
+kubelets sync every 3 s, so its Kamailios reload a changed dispatcher list after 5 s, not 75.
 
 ## FreeSWITCH's build, and what leaving drachtio's cost
 

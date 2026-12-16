@@ -1103,13 +1103,12 @@ func (t *timeline) restore(ctx context.Context) ([]string, error) {
 // cleanup waits for that first, so the next scenario finds the fleet whole.
 func (t *timeline) cleanup() {
 	// The routes go first (they may name the Peers), then the Peers: until they go, the edge refuses every other
-	// source, the next scenario's included.
+	// source, the next scenario's included. Both are deleted before either is waited for, so one table reload takes
+	// both (startEdge).
 	if t.routes != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), peersWait+30*time.Second)
-		if msg, err := t.routes.remove(ctx); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := t.routes.remove(ctx); err != nil {
 			t.fail("cleanup: %v", err)
-		} else if msg != "" {
-			t.note("cleanup: %s", msg)
 		}
 		cancel()
 	}
@@ -1118,6 +1117,15 @@ func (t *timeline) cleanup() {
 		if msg, err := t.peers.remove(ctx); err != nil {
 			t.fail("cleanup: %v", err)
 		} else if msg != "" {
+			t.note("cleanup: %s", msg)
+		}
+		cancel()
+	}
+	if t.routes != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), peersWait+30*time.Second)
+		if msg, err := t.routes.gone(ctx); err != nil {
+			t.fail("cleanup: %v", err)
+		} else {
 			t.note("cleanup: %s", msg)
 		}
 		cancel()

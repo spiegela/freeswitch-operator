@@ -4,7 +4,7 @@
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: freeswitch-operator
-# Every kubelet syncs its pods every 10 s (the default is a minute), so a changed ConfigMap, the dispatcher list
+# Every kubelet syncs its pods every 3 s (the default is a minute), so a changed ConfigMap, the dispatcher list
 # above all, reaches the mounted files within seconds; the KamailioCluster's reloadDelaySeconds counts on it. Each
 # renews its node's lease every 2.5 s (a quarter of a 10 s lease; the default is 10 s of 40 s), so the operator finds
 # a lost edge node within 3.75 s (docs/freeswitch-fleet.md, "How fast a lost node is failed over"). Only the edge nodes
@@ -13,7 +13,7 @@ name: freeswitch-operator
 kubeadmConfigPatches:
   - |
     kind: KubeletConfiguration
-    syncFrequency: 10s
+    syncFrequency: 3s
     nodeLeaseDurationSeconds: 10
 nodes:
   - role: control-plane
