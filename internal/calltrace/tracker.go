@@ -143,6 +143,8 @@ type call struct {
 	// stamped on an INVITE it sent on.
 	conversation string
 	peer         string
+	// signs are what the call's transfers are read from (transfers.go).
+	signs []sign
 }
 
 type txn struct {
@@ -166,7 +168,9 @@ type txn struct {
 	reason      string
 	fromTag     string
 	viaBranch   string
-	emitted     bool
+	// peer is the Peer Kamailio recorded the INVITE's dialog as (the ep parameter of its Record-Route).
+	peer    string
+	emitted bool
 }
 
 type room struct {
@@ -244,6 +248,9 @@ func (t *Tracker) HandleSIP(p Packet, msg *Message) []Span {
 		}
 		trace := TraceIDFor(root)
 		if c = t.calls[trace]; c == nil {
+			c = t.joins(root, msg)
+		}
+		if c == nil {
 			out = t.makeRoom()
 			c = &call{trace: trace, rootCallID: strings.Clone(root), start: p.Time, last: p.Time}
 			t.calls[trace] = c
@@ -308,8 +315,10 @@ func (t *Tracker) request(c *call, p Packet, msg *Message) {
 		ruriHost: strings.Clone(uriHost(msg.RequestURI)), userAgent: strings.Clone(msg.Header("user-agent")),
 		reason: strings.Clone(msg.Header("reason")), fromTag: strings.Clone(msg.FromTag),
 		viaBranch: strings.Clone(viaBranch(msg.Header("via"))), finalFrom: map[uint32]bool{},
+		peer: strings.Clone(routePeer(msg, "record-route")),
 	}
 	c.list = append(c.list, tx)
+	c.requestSign(p.Time, msg)
 	switch {
 	case !tx.initial:
 	case c.first == nil:
@@ -364,10 +373,16 @@ func (t *Tracker) response(c *call, p Packet, msg *Message) {
 		}
 	case tx == c.first:
 		c.ended(p.Time)
+	case tx.key.method == "REFER":
+		c.referRefused(p.Time, msg)
 	case tx.key.method == "BYE":
+		from, last := c.lastLeg(tx)
+		if !last {
+			break
+		}
 		c.ended(p.Time)
 		if c.hangup == "" && c.first != nil {
-			if tx.fromTag == c.first.fromTag {
+			if tx.fromTag == from {
 				c.hangup = "caller"
 			} else {
 				c.hangup = "callee"

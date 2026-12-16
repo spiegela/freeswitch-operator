@@ -7,7 +7,8 @@ import (
 	"strings"
 )
 
-// Message is what the tracer reads from a SIP message: the start line and a few headers. The body is ignored.
+// Message is what the tracer reads from a SIP message: the start line, a few headers, and the status in a NOTIFY's
+// message/sipfrag body (how a transfer went). Any other body is ignored.
 type Message struct {
 	Request bool
 	// Method is the request's method, or for a response the method in its CSeq.
@@ -21,6 +22,8 @@ type Message struct {
 	ToTag      string
 	FromUser   string
 	ToUser     string
+	// Sipfrag is the status a message/sipfrag body starts with (SIP/2.0 486 ...), or 0.
+	Sipfrag int
 	// Headers by lower-case name (compact forms expanded), each value as it appeared.
 	Headers map[string][]string
 }
@@ -44,7 +47,7 @@ var compactHeaders = map[string]string{
 
 // ParseSIP parses a SIP message's start line and headers.
 func ParseSIP(b []byte) (*Message, error) {
-	head, _, _ := bytes.Cut(b, []byte("\r\n\r\n"))
+	head, body, _ := bytes.Cut(b, []byte("\r\n\r\n"))
 	lines := strings.Split(string(head), "\r\n")
 	if len(lines) == 0 || lines[0] == "" {
 		return nil, errors.New("empty SIP message")
@@ -101,6 +104,11 @@ func ParseSIP(b []byte) (*Message, error) {
 	from, to := m.Header("from"), m.Header("to")
 	m.FromTag, m.ToTag = param(from, "tag"), param(to, "tag")
 	m.FromUser, m.ToUser = uriUser(from), uriUser(to)
+	if strings.HasPrefix(strings.ToLower(m.Header("content-type")), "message/sipfrag") {
+		if f := bytes.Fields(body[:min(len(body), 64)]); len(f) > 1 && string(f[0]) == "SIP/2.0" {
+			m.Sipfrag, _ = strconv.Atoi(string(f[1]))
+		}
+	}
 	return m, nil
 }
 
