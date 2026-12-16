@@ -11,7 +11,8 @@
         <action application="set" data="continue_on_fail=true"/>
         <action application="set" data="force_transfer_context=${sip_h_X-Spike-Context}"/>
         <action application="set" data="force_transfer_dialplan=XML"/>
-        <action application="bridge" data="{confirm_blind_transfer=${sip_h_X-Spike-Confirm},force_transfer_context=${sip_h_X-Spike-Context},force_transfer_dialplan=XML}sofia/backend/$1@$${backend_host}"/>
+        <action application="set" data="confirm_blind_transfer=true"/>
+        <action application="bridge" data="{edge_leg=backend,confirm_blind_transfer=${sip_h_X-Spike-Confirm},force_transfer_context=${sip_h_X-Spike-Context},force_transfer_dialplan=XML}sofia/backend/$1@$${backend_host}"/>
         <action application="hangup" data="NORMAL_CLEARING"/>
       </condition>
     </extension>

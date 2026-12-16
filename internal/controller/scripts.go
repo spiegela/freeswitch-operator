@@ -14,14 +14,16 @@ const (
 	bindAddrFile     = podInfoDir + "/bind-address"
 	// kamailioSourcesFile holds the addresses Kamailio sends from (KamailioSourcesAnnotation), for the config's ACL.
 	kamailioSourcesFile = podInfoDir + "/kamailio-sources"
-	// kamailioSourcesLoaded is the copy of kamailioSourcesFile (and backendSourcesFile and kamailioAddressFile) that
-	// FreeSWITCH's ACLs and configuration were last reloaded with; kamailioSourcesLoaded.issued, the reload in flight.
+	// kamailioSourcesLoaded is the copy of kamailioSourcesFile (and backendSourcesFile, kamailioAddressFile and
+	// transfersFile) that FreeSWITCH's ACLs and configuration were last reloaded with; kamailioSourcesLoaded.issued, the reload in flight.
 	kamailioSourcesLoaded = "/tmp/freeswitch-operator-kamailio-sources"
 	// backendSourcesFile holds who may place calls through the fleet (BackendSourcesAnnotation), for the backend
 	// profile's ACL.
 	backendSourcesFile = podInfoDir + "/backend-sources"
 	// kamailioAddressFile holds where the fleet's backends' calls go (KamailioAddressAnnotation).
 	kamailioAddressFile = podInfoDir + "/kamailio-address"
+	// transfersFile holds spec.transfers and the fleet's own addresses (TransfersAnnotation).
+	transfersFile = podInfoDir + "/transfers"
 	// failOverFile holds the pod's fail-over annotation (FailOverAnnotation), with spec.recovery: the drain reads it.
 	failOverFile = podInfoDir + "/fail-over"
 
@@ -196,8 +198,8 @@ exit 1
 // config reads into the ACL its Kamailio-facing profile applies: the pod is unready until the operator has written
 // the list, and each change is loaded (reloadacl reloadxml) before the pod counts as ready again. The list changes
 // with the nodes Kamailio may run on, so it must reach running pods without a roll. The backends' list
-// (backendSourcesFile, the backend profile's ACL) and the Kamailio address (kamailioAddressFile, where backends'
-// calls go) are loaded the same way when either changes.
+// (backendSourcesFile, the backend profile's ACL), the Kamailio address (kamailioAddressFile, where backends' calls
+// go) and the transfer settings with the fleet's own nodes (transfersFile) are loaded the same way when any changes.
 //
 // FreeSWITCH runs the reload itself (bgapi) and keeps its output in a global variable under the id the probe gave
 // it, so a reload slower than the probe (reloadxml forks FreeSWITCH for each exec in the config, close to a second on
@@ -216,7 +218,7 @@ fi
 src="${FS_KAMAILIO_SOURCES_FILE:-` + kamailioSourcesFile + `}"
 [ -s "$src" ] || { echo "no list of Kamailio's addresses yet"; exit 1; }
 loaded="${FS_KAMAILIO_SOURCES_LOADED:-` + kamailioSourcesLoaded + `}"
-want=$(cat "$src" "${FS_BACKEND_SOURCES_FILE:-` + backendSourcesFile + `}" "${FS_KAMAILIO_ADDRESS_FILE:-` + kamailioAddressFile + `}" 2>/dev/null)
+want=$(cat "$src" "${FS_BACKEND_SOURCES_FILE:-` + backendSourcesFile + `}" "${FS_KAMAILIO_ADDRESS_FILE:-` + kamailioAddressFile + `}" "${FS_TRANSFERS_FILE:-` + transfersFile + `}" 2>/dev/null)
 if [ "$want" != "$(cat "$loaded" 2>/dev/null)" ]; then
   cli() { fs_cli -P "${ESL_PORT:-8021}" -p "${ESL_PASSWORD:-ClueCon}" -T 300 -t 1200 -x "$1" 2>/dev/null; }
   # The reload issued under $id has finished: got is "<id> <its output>". Each reload has its own variable, so one

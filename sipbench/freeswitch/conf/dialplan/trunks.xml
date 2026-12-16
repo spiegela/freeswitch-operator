@@ -8,6 +8,14 @@
     a configured fallback number or announcement.
   -->
   <context name="trunks">
+    <!-- An INVITE with Replaces that names no call here (docs/transfers.md): one it does name, FreeSWITCH answers
+         itself, the new leg taking the old one's place. -->
+    <extension name="replaces-nothing">
+      <condition field="${sip_replaces_call_id}" expression="^.+$">
+        <action application="respond" data="481 Call/Transaction Does Not Exist"/>
+      </condition>
+    </extension>
+
     <extension name="backend-target" continue="true">
       <condition field="destination_number" expression="^.+$">
         <action application="set" data="bench_target_host=$${backend_host}" inline="true"/>
@@ -123,14 +131,17 @@
       X-Edge-To-Peer, and the call goes back out through the Kamailio that sent it (sip_route_uri: where this INVITE
       came from), to the called number at the Peer. The X-Edge-Route header rides along, which is how Kamailio knows
       it for that rule's bridge. Not fs_path: that replaces the Request-URI with the path, and the Peer's name with
-      it. A REFER from the caller transfers the Peer's leg through the transfers context.
+      it. A REFER from either end transfers the other's leg through the transfers context.
     -->
     <extension name="to-peer">
       <condition field="${sip_h_X-Edge-To-Peer}" expression="^(.+)$"/>
       <condition field="destination_number" expression="^(.+)$">
         <action application="set" data="hangup_after_bridge=true"/>
         <action application="set" data="call_timeout=$${ring_timeout}"/>
-        <action application="bridge" data="{sip_route_uri=sip:${sip_network_ip}:${sip_network_port},force_transfer_context=transfers,force_transfer_dialplan=XML}sofia/trunks/$1@${sip_h_X-Edge-To-Peer}"/>
+        <action application="set" data="force_transfer_context=transfers"/>
+        <action application="set" data="force_transfer_dialplan=XML"/>
+        <action application="set" data="confirm_blind_transfer=true"/>
+        <action application="bridge" data="{sip_route_uri=sip:${sip_network_ip}:${sip_network_port},force_transfer_context=transfers,force_transfer_dialplan=XML,confirm_blind_transfer=true}sofia/trunks/$1@${sip_h_X-Edge-To-Peer}"/>
       </condition>
     </extension>
 
@@ -147,13 +158,31 @@
              trace. A caller's own X-CID is replaced. -->
         <action application="set" data="sip_h_X-CID=${sip_call_id}"/>
         <!-- A REFER from the backend transfers this caller through the transfers context, and the backend's leg waits
-             for the outcome (confirm_blind_transfer): a failed transfer comes back to it. -->
+             for the outcome (confirm_blind_transfer): a failed transfer comes back to it. The caller's REFER
+             transfers the backend's leg, the same way. edge_leg tells the two apart there. -->
+        <action application="set" data="confirm_blind_transfer=true"/>
         <action application="set" data="force_transfer_context=transfers"/>
         <action application="set" data="force_transfer_dialplan=XML"/>
-        <action application="bridge" data="{force_transfer_context=transfers,force_transfer_dialplan=XML,confirm_blind_transfer=true${barge_in_leg_vars}}sofia/backend/${bench_target_user}@${bench_target_host}"/>
+        <action application="bridge" data="{force_transfer_context=transfers,force_transfer_dialplan=XML,confirm_blind_transfer=true,edge_leg=backend${barge_in_leg_vars}}sofia/backend/${bench_target_user}@${bench_target_host}"/>
         <!-- Reached only when the bridge failed: the fallback, which needs no barge-in detection. -->
         <action application="unset" data="api_on_answer_1"/>
         <action application="unset" data="api_on_answer_2"/>
+        <action application="transfer" data="failed XML trunks-failed"/>
+      </condition>
+    </extension>
+  </context>
+
+  <!-- A call no backend took. -->
+  <context name="trunks-failed">
+    <!-- A peer's transfer (docs/transfers.md): refused, so the peer keeps the call it was transferring. -->
+    <extension name="transfer">
+      <condition field="${sip_h_X-Edge-Transfer}" expression="^peer$">
+        <action application="set" data="proto_specific_hangup_cause=${last_bridge_proto_specific_hangup_cause}"/>
+        <action application="hangup" data="${originate_disposition}"/>
+      </condition>
+    </extension>
+    <extension name="fallback">
+      <condition field="destination_number" expression="^failed$">
         <action application="set" data="sip_rh_X-Fallback-Reason=${originate_disposition}"/>
         <action application="answer"/>
         <action application="playback" data="tone_stream://%($${fallback_tone_ms},0,$${fallback_tone_hz})"/>

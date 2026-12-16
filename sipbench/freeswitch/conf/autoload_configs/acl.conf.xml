@@ -17,6 +17,11 @@
     <list name="backend" default="deny">
       <X-PRE-PROCESS cmd="exec" data="/bin/sh /usr/local/freeswitch/conf/bin/kamailio-acl.sh backend"/>
     </list>
+    <!-- The fleet's own nodes, which the backend profile admits too, for attended transfers across nodes
+         (docs/transfers.md): the operator's list on a cluster, none in compose. -->
+    <list name="fleet-nodes" default="deny">
+      <X-PRE-PROCESS cmd="exec" data="/bin/sh /usr/local/freeswitch/conf/bin/kamailio-acl.sh nodes"/>
+    </list>
     <!-- Matches nothing: the trunks profile's local-network-acl (sip_profiles/trunks.xml). -->
     <list name="nowhere" default="deny"/>
   </network-lists>
