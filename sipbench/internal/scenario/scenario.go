@@ -81,8 +81,8 @@ type Peer struct {
 	// Name is the Peer's, and so its tag: the X-Edge-Peer value FreeSWITCH sees on its calls.
 	Name string `yaml:"name"`
 	// Sources are CIDRs, PeerSourceRunner for the runner's own address as the edge sees it, PeerEndpointMock for the
-	// mock backend's (a peer the mock plays that sends requests too), or a name from the scenario's names (the Peer
-	// gets its DNS name).
+	// mock backend's (a peer the mock plays that sends requests too), PeerEndpointTarget for the transfer target's (its
+	// requests in a call it answered), or a name from the scenario's names (the Peer gets its DNS name).
 	Sources []string `yaml:"sources"`
 	// Match is the Peer's spec.match, which tells it apart from Peers sharing its sources.
 	Match *PeerMatch `yaml:"match,omitempty"`
@@ -1559,8 +1559,8 @@ func (s *Scenario) validatePeers() error {
 			if src == PeerEndpointMock && !slices.Contains(s.Requires, "mock") {
 				return fmt.Errorf("peer %q: source %s needs requires: [mock]", p.Name, PeerEndpointMock)
 			}
-			if _, err := netip.ParsePrefix(src); err != nil && src != PeerSourceRunner && src != PeerEndpointMock && !dns[src] {
-				return fmt.Errorf("peer %q: source %q is neither a CIDR, %q, %q nor one of names", p.Name, src, PeerSourceRunner, PeerEndpointMock)
+			if _, err := netip.ParsePrefix(src); err != nil && !slices.Contains([]string{PeerSourceRunner, PeerEndpointMock, PeerEndpointTarget}, src) && !dns[src] {
+				return fmt.Errorf("peer %q: source %q is neither a CIDR, %q, %q, %q nor one of names", p.Name, src, PeerSourceRunner, PeerEndpointMock, PeerEndpointTarget)
 			}
 		}
 		if m := p.Match; m != nil && (m.Header != nil) == (len(m.CalledNumbers) > 0) {

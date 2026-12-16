@@ -50,7 +50,7 @@ backend:
     "+15551230003": {refer: {}, steps: [{answer: {}}, {wait: {ms: 8000}}, {tone: {hz: 1800, ms: 1500}}]}
     "+15551230004": {refer: {status: 405}, steps: [{answer: {}}, {wait: {ms: 2500}}, {tone: {hz: 1800, ms: 1500}}]}
     "15554560001": {refer: {notify: 200, afterMs: 500}, steps: [{answer: {}}]}
-    "15554560002": {refer: {notify: 200}, steps: [{answer: {}}, {tone: {hz: 1000, ms: 6000}}]}
+    "15554560002": {refer: {notify: 200}, steps: [{answer: {}}, {tone: {hz: 1000, ms: 4000}}, {hangup: {}}]}
 calls:
   - id: passed
     at: backend
@@ -121,5 +121,5 @@ calls:
       status: 200
       referStatus: 202
       referNotify: 200
-      backend: {answered: true, tonesHeard: [1800], referReceived: {none: true}}
-      target: {answered: true, tonesHeard: [1000]}
+      backend: {answered: true, tonesHeard: [1800], endedBy: local, referReceived: {none: true}}
+      target: {answered: true, tonesHeard: [1000], endedBy: remote}

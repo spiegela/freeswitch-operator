@@ -100,6 +100,12 @@ Read from mod_sofia at the pinned version (v1.11.4), and run in [the spike](../h
 - The failure `NOTIFY` reads the status from the transferee's `sip_invite_failure_status`, and FreeSWITCH reads the
   reason phrase from the same variable, so the body is `SIP/2.0 486 486`. That is valid sipfrag, and backends read
   the code. Our build's patch reads the phrase from `sip_invite_failure_phrase` ([decision 1](#decided-in-review)).
+- Only the transferee's dialplan can ack. A transferee that ends first (the caller hangs up while the target rings,
+  or a peer sends its `NOTIFY 200` and its BYE together) would leave the backend with no `NOTIFY`, parked for 600 s.
+  Our second patch acks as the transferee's leg ends: `200` when the peer had reported it, else `487`. Then it ends
+  the backend's leg.
+- A refused REFER leaves only its code in the channel (`sip_refer_status_code`). The same patch keeps its phrase
+  (`sip_refer_status_phrase`), which is how the dialplan knows Kamailio's `403 Transfer At Edge` from a peer's `403`.
 - The first build step is a spike that runs this on `freeswitch:dev` against sipbench, before any operator code,
   as #44 did for Kamailio's modules.
 
@@ -341,6 +347,7 @@ Kamailio sees every transfer: the transfer leg (edge and peer modes), and the pa
 | A backend has to | Because |
 | --- | --- |
 | Wait for the final `NOTIFY` before hanging up | The fallback needs its leg. A backend that hangs up after the `202` leaves the caller to the fleet's fallback |
+| Send the REFER once it's talking to the caller, not in the same instant as its `200 OK` | FreeSWITCH takes a few tens of milliseconds to connect the legs. A REFER before that still transfers the caller, but FreeSWITCH drops the backend's leg with no `NOTIFY`, so a failure has nothing to fall back to |
 | Put context in headers the fleet names, on the REFER or the original call | Only those headers, and User-to-User, cross to the transfer leg |
 | Use a Refer-To the edge can route: its own host, a number or a SIP user an outbound rule allows | Anything else is `unroutable` |
 | Place an attended transfer's consultation call through the edge | The edge can only replace a dialog it holds |

@@ -25,7 +25,7 @@ backend:
   routes:
     "+15551230001": {steps: [{answer: {}}, {tone: {hz: 1000, ms: 12000}}]}
     "+15551230002": {steps: [{answer: {}}, {tone: {hz: 1000, ms: 8000}}]}
-    "+15551230003": {steps: [{answer: {}}, {tone: {hz: 1800, ms: 8000}}]}
+    "+15551230003": {steps: [{answer: {}}, {tone: {hz: 1800, ms: 2000}}, {hangup: {}}]}
 calls:
   - id: held
     to: "+15551230001"
@@ -56,7 +56,7 @@ calls:
     to: "+15551230002"
     headers: {X-Bench-Peer: phones}
     startMs: 8000
-    steps: [{wait: {ms: 1000}}, {refer: {to: "+15551230003"}}, {wait: {ms: 2000}}, {hangup: {}}]
+    steps: [{wait: {ms: 1000}}, {refer: {to: "+15551230003"}}, {wait: {ms: 4000}}, {hangup: {}}]
     expect:
       status: 200
       referStatus: 202

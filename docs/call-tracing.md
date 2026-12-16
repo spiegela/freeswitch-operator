@@ -36,7 +36,8 @@ kamailio      BYE                                                               
   `sofia.conf.xml` and `sip-capture` on both profiles. Sofia resolves a host name once, when the profiles start.
 - **The B2BUA's correlation header.** FreeSWITCH starts a new dialog, with a new Call-ID, for the leg it bridges
   to. The dialplan puts the caller's Call-ID on that leg as `X-CID` (`<action application="set"
-  data="sip_h_X-CID=${sip_call_id}"/>`, as sipbench's `dialplan/trunks.xml` does), and the tracer adds a leg
+  data="sip_h_X-CID=${sip_call_id}"/>`, as sipbench's `dialplan/trunks.xml` does, and
+  `dialplan/backend.xml` with the backend's on a call it places), and the tracer adds a leg
   carrying it to that call. `-correlation-header` names another header.
 - **LiveKit (optional):** point a webhook at `http://<call-tracer>:8080/livekit` and give the tracer LiveKit's API
   key and secret in `$LIVEKIT_KEYS` (`key: secret`, LiveKit's own format). Webhooks are checked against the key's

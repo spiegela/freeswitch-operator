@@ -107,7 +107,7 @@ func (r *Refer) validate() error {
 }
 
 // answer answers the REFER req, sent in d, and sends the NOTIFY, if any, in the background.
-func (r *Refer) answer(d *diago.DialogServerSession, req *sip.Request, tx sip.ServerTransaction, log *slog.Logger) {
+func (r *Refer) answer(d *diago.DialogServerSession, req *sip.Request, tx sip.ServerTransaction, store *uas.Store, log *slog.Logger) {
 	code := cmp.Or(r.Status, sip.StatusAccepted)
 	reason := "Accepted"
 	if code != sip.StatusAccepted {
@@ -133,6 +133,7 @@ func (r *Refer) answer(d *diago.DialogServerSession, req *sip.Request, tx sip.Se
 			log.Warn("NOTIFY not sent", "call", d.ID, "error", err)
 		}
 		if r.Notify == sip.StatusOK { // the peer carried it out, so it lets this leg go
+			store.HangsUp(d.ID)
 			_ = d.Hangup(d.Context())
 		}
 	}()

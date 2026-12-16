@@ -121,6 +121,8 @@ func main() {
 	}
 	deflect()
 	waitLoop()
+	transfereeGone()
+	passedBack()
 	attended()
 	attendedGone()
 	replacesFromPeer()
@@ -293,6 +295,58 @@ func waitLoop() {
 			sipfrag(n), since(n, at), back, later, backB, cbye != nil, bbye != nil)
 		end(bd, cd)
 	}
+	caller.onRefer = func(*msg) (int, int, time.Duration) { return 202, 200, 0 }
+}
+
+// gone checks the backend's final NOTIFY holds want and its leg then gets a BYE.
+func gone(name string, bd *dialog, at time.Time, want string) {
+	n := final(bd, 5*time.Second)
+	bye := wait(bd.byes, 2*time.Second)
+	check(name, n != nil && strings.Contains(n.body, want) && bye != nil,
+		"NOTIFY %q %.2fs after the REFER; the backend's leg %s", sipfrag(n), since(n, at), byeOrNot(bye, "got a BYE", "got no BYE"))
+	end(bd)
+}
+
+// 3b. The transferee ends before its dialplan could confirm (patch 0002): the backend still hears, and its leg ends.
+func transfereeGone() {
+	fmt.Println("\n== 3b. the transferee ends before the transfer is confirmed")
+	target.onInvite = func(*msg) (int, time.Duration) { return 200, 8 * time.Second }
+	cd, bd := setup(fs1, "transfers", true, "")
+	_, at := refer(bd, "sip:target@"+fs1)
+	time.Sleep(time.Second)
+	cd.bye()
+	gone("the caller hangs up while the target rings: the backend gets NOTIFY 487", bd, at, " 487")
+	target.onInvite = func(*msg) (int, time.Duration) { return 200, 0 }
+
+	caller.onRefer = func(*msg) (int, int, time.Duration) { return 202, 200, time.Second }
+	caller.byeAfterNotify = true
+	_, bd = setup(fs1, "transfers", true, "X-Edge-Refer: pass\r\n")
+	_, at = refer(bd, "sip:elsewhere@"+fs1)
+	gone("the peer's NOTIFY 200 and BYE come together: the backend gets NOTIFY 200", bd, at, " 200")
+	caller.byeAfterNotify = false
+	caller.onRefer = func(*msg) (int, int, time.Duration) { return 202, 200, 0 }
+}
+
+// 3c. Kamailio refuses a passed REFER to a number the Peer's referAtEdge lists: the edge places it (patch 0002).
+func passedBack() {
+	fmt.Println("\n== 3c. a passed REFER refused 403 Transfer At Edge is placed at the edge")
+	caller.onRefer = func(*msg) (int, int, time.Duration) { return 403, 0, 0 }
+	caller.referPhrase = "Transfer At Edge"
+	cd, bd := setup(fs1, "transfers", true, "X-Edge-Refer: pass\r\n")
+	drain(target.invites)
+	_, at := refer(bd, "sip:target@"+fs1)
+	n := final(bd, 5*time.Second)
+	td := target.dialogFor(wait(target.invites, time.Second))
+	got := 0
+	if td != nil {
+		td.sendRTP(targetB)
+		got = flows(cd, targetB, time.Second)
+	}
+	check("refused with Transfer At Edge: the target is called, and caller and target talk",
+		n != nil && strings.Contains(n.body, " 200") && got > 20,
+		"NOTIFY %q %.2fs after the REFER; caller got %d target packets in 1 s", sipfrag(n), since(n, at), got)
+	end(td, bd, cd)
+	caller.referPhrase = ""
 	caller.onRefer = func(*msg) (int, int, time.Duration) { return 202, 200, 0 }
 }
 

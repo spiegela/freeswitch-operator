@@ -1,0 +1,41 @@
+# freeswitch-operator #52: a transferee that ends before its dialplan confirmed the transfer still gets the transferor
+# its NOTIFY (the caller hung up, or a peer sent its NOTIFY 200 and BYE together), and the dialplan can read a refused
+# REFER's reason phrase (sip_refer_status_phrase). See docs/transfers.md, How FreeSWITCH holds the backend.
+--- a/src/mod/endpoints/mod_sofia/mod_sofia.c
++++ b/src/mod/endpoints/mod_sofia/mod_sofia.c
+@@ -430,6 +430,24 @@ switch_status_t sofia_on_hangup(switch_core_session_t *session)
+ 		return SWITCH_STATUS_SUCCESS;
+ 	}
+ 
++	/* freeswitch-operator: a transferee that ends before its dialplan ran blind_transfer_ack would leave the
++	   transferor parked with no NOTIFY. Tell it: 200 when the peer had reported the transfer done, else 487. */
++	if (switch_channel_test_flag(channel, CF_CONFIRM_BLIND_TRANSFER)) {
++		const char *uuid = switch_channel_get_variable(channel, "blind_transfer_uuid");
++		const char *code = switch_channel_get_variable(channel, "sip_refer_target_status_code");
++
++		switch_channel_clear_flag(channel, CF_CONFIRM_BLIND_TRANSFER);
++
++		if (!zstr(uuid) && (a_session = switch_core_session_locate(uuid))) {
++			switch_core_session_message_t msg = { 0 };
++			msg.message_id = SWITCH_MESSAGE_INDICATE_BLIND_TRANSFER_RESPONSE;
++			msg.from = __FILE__;
++			msg.string_arg = !zstr(code) && !strcmp(code, "200") ? "SIP/2.0 200 OK\r\n" : "SIP/2.0 487 Request Terminated\r\n";
++			switch_core_session_receive_message(a_session, &msg);
++			switch_core_session_rwunlock(a_session);
++		}
++	}
++
+ 	switch_mutex_lock(tech_pvt->sofia_mutex);
+ 
+ 
+--- a/src/mod/endpoints/mod_sofia/sofia.c
++++ b/src/mod/endpoints/mod_sofia/sofia.c
+@@ -1448,6 +1448,8 @@ static void sofia_handle_sip_r_refer(nua_t *nua, sofia_profile_t *profile, nua_h
+ 	switch_core_session_t *other_session;
+ 	switch_channel_t *channel = switch_core_session_get_channel(session);
+ 
++	/* freeswitch-operator: the phrase too, set first so whoever sees the code has it */
++	switch_channel_set_variable(channel, "sip_refer_status_phrase", phrase);
+ 	switch_channel_set_variable_printf(channel, "sip_refer_status_code", "%d", status);
+ 
+ 	if (status < 200) {

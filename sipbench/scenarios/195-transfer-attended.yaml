@@ -14,7 +14,8 @@ peers:
     refer: Pass
     destinations: [{endpoint: mock, healthCheck: false}]
   - name: targets
-    sources: [192.0.2.11/32]
+    # The target hangs up.
+    sources: [target]
     destinations: [{endpoint: target, healthCheck: false}]
 routes:
   - name: out
@@ -45,7 +46,7 @@ calls:
       referStatus: 202
       referNotify: 200
       endedBy: remote
-      backend: {calls: 1, answered: true, tonesHeard: [1800], referReceived: {none: true}}
+      backend: {calls: 1, answered: true, tonesHeard: [1800], endedBy: remote, referReceived: {none: true}}
   - id: consult
     at: backend
     to: "+15555550101"
@@ -63,7 +64,7 @@ calls:
       referStatus: 202
       referNotify: 200
       endedBy: remote
-      backend: {calls: 1, answered: true, tonesHeard: [1800]}
+      backend: {calls: 1, answered: true, tonesHeard: [1800], endedBy: remote}
   - id: consult-other-node
     at: backend
     member: 2
