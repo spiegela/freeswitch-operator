@@ -53,9 +53,10 @@ calls:
     at: mock
     to: noanswer
     cancelAfterMs: 2000
+    # minSetupMs is under cancelAfterMs: the cancel's timer starts before the INVITE is sent, the record's clock after.
     expect:
       status: 487
-      cdr: {outcome: cancelled, hangup: caller, sipStatus: 487, legs: [487], minSetupMs: 2000}
+      cdr: {outcome: cancelled, hangup: caller, sipStatus: 487, legs: [487], minSetupMs: 1900}
   - id: challenged
     at: mock
     to: ua-auth
