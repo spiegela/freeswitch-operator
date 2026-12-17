@@ -1,8 +1,10 @@
 package mock
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"regexp"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"github.com/icholy/digest"
 
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/rawsip"
+	"github.com/spiegela/freeswitch-operator/sipbench/internal/script"
 	"github.com/spiegela/freeswitch-operator/sipbench/internal/uas"
 )
 
@@ -82,6 +85,58 @@ func (r *Require) refuseRefer(referTo sip.Uri) (int, string) {
 		return 0, ""
 	}
 	return int(sip.StatusForbidden), "Forbidden: Refer-To must start with " + r.ReferTo
+}
+
+// Refer is how a peer answers a REFER when the mock doesn't carry it out: the answers a transfer can fail with.
+type Refer struct {
+	// Status answers the REFER: 202 (the default), or a refusal.
+	Status int `yaml:"status,omitempty" json:"status,omitempty"`
+	// Notify is the final status sent in a NOTIFY AfterMs later; after a 200 the mock hangs up. 0: none ever comes.
+	Notify  int `yaml:"notify,omitempty" json:"notify,omitempty"`
+	AfterMs int `yaml:"afterMs,omitempty" json:"afterMs,omitempty"`
+}
+
+func (r *Refer) validate() error {
+	if r.Status != 0 && r.Status != 202 && (r.Status < 300 || r.Status > 699) {
+		return fmt.Errorf("refer.status must be 202 or a failure")
+	}
+	if r.Notify != 0 && (r.Notify < 200 || r.Notify > 699 || r.Status >= 300) {
+		return fmt.Errorf("refer.notify must be a final status, for a REFER that isn't refused")
+	}
+	return nil
+}
+
+// answer answers the REFER req, sent in d, and sends the NOTIFY, if any, in the background.
+func (r *Refer) answer(d *diago.DialogServerSession, req *sip.Request, tx sip.ServerTransaction, store *uas.Store, log *slog.Logger) {
+	code := cmp.Or(r.Status, sip.StatusAccepted)
+	reason := "Accepted"
+	if code != sip.StatusAccepted {
+		reason = script.Reason(code)
+	}
+	_ = tx.Respond(sip.NewResponseFromRequest(req, code, reason, nil))
+	contact := req.Contact()
+	if r.Notify == 0 || contact == nil {
+		return
+	}
+	go func() {
+		select {
+		case <-d.Context().Done():
+			return
+		case <-time.After(time.Duration(r.AfterMs) * time.Millisecond):
+		}
+		n := sip.NewRequest(sip.NOTIFY, contact.Address)
+		n.AppendHeader(sip.NewHeader("Event", "refer"))
+		n.AppendHeader(sip.NewHeader("Subscription-State", "terminated;reason=noresource"))
+		n.AppendHeader(sip.NewHeader("Content-Type", "message/sipfrag;version=2.0"))
+		n.SetBody(fmt.Appendf(nil, "SIP/2.0 %d %s", r.Notify, script.Reason(r.Notify)))
+		if _, err := d.Do(d.Context(), n); err != nil {
+			log.Warn("NOTIFY not sent", "call", d.ID, "error", err)
+		}
+		if r.Notify == sip.StatusOK { // the peer carried it out, so it lets this leg go
+			store.HangsUp(d.ID)
+			_ = d.Hangup(d.Context())
+		}
+	}()
 }
 
 // Challenge makes a route ask for digest credentials on every request (INVITE or REGISTER) that doesn't carry

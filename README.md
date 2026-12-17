@@ -146,7 +146,7 @@ flowchart LR
 | [Routes](docs/routes.md) | The `SIPRoute` resource: matches, filters, backends, precedence and conflicts, status, `kubectl sip route` |
 | [TLS and SRTP](docs/tls-srtp.md) | Design for #53 and #54: the edge's certificate and its rotation, TLS on Kamailio and per Peer, requests over a peer's connection, SRTP per Peer and the media policy, failover and capture, open questions |
 | [Outbound calls](docs/outbound.md) | Calls backends place (#51): routes to peers, caller ID policy, default deny, dial codes, the kill switch, admission, PBX peers, per-route credentials, the backend ACL |
-| [Transfers](docs/transfers.md) | Design (#52): bridged transfers with fallback, REFERs passed to peers, header carriage, attended and far-end transfers, outcomes and alarms |
+| [Transfers](docs/transfers.md) | Bridged transfers with fallback, REFERs passed to peers, header carriage, attended and far-end transfers, outcomes and alarms |
 | [Development](docs/development.md) | Building, testing, the edge on kind, the report card |
 | [sipbench](sipbench/README.md) | The test bench: scenarios, mocks, impairments, the conformance record |
 | [Deploying with Flux](deploy/flux/README.md) | An example fleet repository layout |

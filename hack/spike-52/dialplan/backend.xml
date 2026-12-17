@@ -1,6 +1,12 @@
 <include>
   <!-- THROWAWAY (#52 spike). A backend's own call (the consultation call) goes straight to the target. -->
   <context name="backend">
+    <!-- As the edge's backend context (sipbench's): an attended transfer's INVITE whose Replaces names no call here. -->
+    <extension name="replaces-nothing">
+      <condition field="${sip_replaces_call_id}" expression="^.+$">
+        <action application="respond" data="481 Call/Transaction Does Not Exist"/>
+      </condition>
+    </extension>
     <extension name="consult">
       <condition field="destination_number" expression="^(.+)$">
         <action application="set" data="hangup_after_bridge=true"/>

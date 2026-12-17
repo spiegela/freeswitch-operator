@@ -1,0 +1,125 @@
+name: transfer-pass
+area: transfers
+description: >
+  Transfers passed to the Peer (refer: Pass). The runner, as the backend, calls out through two Peers the mock plays
+  and transfers each call with a REFER. A cloud phone system gets the Refer-To as +1 at its own host and the
+  Referred-By at ours; its NOTIFY 200 reaches the backend, and it ends its leg. Its NOTIFY 486 gives the backend the
+  caller back; so does no NOTIFY at all, as 408 once the fleet's notifySeconds are up, and a refused REFER. A PBX that
+  takes numbers without the + gets its extension 7555 untouched, with User-to-User and the conversation ID on the
+  REFER. Its Peer has the edge place transfers to +1 numbers (referAtEdge), so the same call to one reaches the
+  runner's target, and the PBX never sees that REFER.
+requires: [proxy, fleet, mock]
+long: true
+timeoutMs: 120000
+peers:
+  - name: cloud
+    sources: [mock]
+    hosts: {requestURI: cloud.test, from: edge.test}
+    refer: Pass
+    destinations: [{endpoint: mock, healthCheck: false}]
+  - name: pbx
+    sources: [192.0.2.11/32]
+    numbers: {inbound: E164NoPlus, outbound: E164NoPlus, extensionDigits: 4}
+    callerName: Pass
+    refer: Pass
+    referAtEdge: {prefixes: ["+1"]}
+    destinations: [{endpoint: mock, healthCheck: false}]
+  - name: carrier
+    sources: [192.0.2.12/32]
+    destinations: [{endpoint: target, healthCheck: false}]
+routes:
+  - name: out
+    rules:
+      - name: cloud
+        matches: [{number: {prefix: "+1555123"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: cloud}]
+      - name: pbx
+        matches: [{number: {prefix: "+1555456"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: pbx}]
+      - name: carrier
+        matches: [{number: {prefix: "+15555550101"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: carrier}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+backend:
+  routes:
+    "+15551230001": {require: {host: cloud.test}, refer: {notify: 200, afterMs: 1000}, steps: [{answer: {}}]}
+    "+15551230002": {refer: {notify: 486, afterMs: 1000}, steps: [{answer: {}}, {wait: {ms: 3000}}, {tone: {hz: 1800, ms: 1500}}]}
+    "+15551230003": {refer: {}, steps: [{answer: {}}, {wait: {ms: 8000}}, {tone: {hz: 1800, ms: 1500}}]}
+    "+15551230004": {refer: {status: 405}, steps: [{answer: {}}, {wait: {ms: 2500}}, {tone: {hz: 1800, ms: 1500}}]}
+    "15554560001": {refer: {notify: 200, afterMs: 500}, steps: [{answer: {}}]}
+    "15554560002": {refer: {notify: 200}, steps: [{answer: {}}, {tone: {hz: 1000, ms: 4000}}, {hangup: {}}]}
+calls:
+  - id: passed
+    at: backend
+    to: "+15551230001"
+    from: "+15550100"
+    steps: [{wait: {ms: 500}}, {refer: {to: "+15555550199"}}, {wait: {ms: 3000}}, {hangup: {}}]
+    expect:
+      status: 200
+      referStatus: 202
+      referNotify: 200
+      referNotifyMs: {min: 900, max: 3000}
+      backend:
+        fromName: ""
+        endedBy: local
+        referReceived: {to: "sip:+15555550199@cloud.test", by: "@edge.test"}
+  - id: busy
+    at: backend
+    to: "+15551230002"
+    from: "+15550100"
+    steps: [{wait: {ms: 500}}, {refer: {to: "+15555550199"}}, {wait: {ms: 4500}}, {hangup: {}}]
+    expect: {status: 200, referStatus: 202, referNotify: 486, tonesHeard: [1800], endedBy: local}
+  - id: no-notify
+    at: backend
+    to: "+15551230003"
+    from: "+15550100"
+    startMs: 6500
+    steps: [{wait: {ms: 500}}, {refer: {to: "+15555550199"}}, {wait: {ms: 9500}}, {hangup: {}}]
+    expect:
+      status: 200
+      referStatus: 202
+      referNotify: 408
+      referNotifyMs: {min: 4000, max: 7500}
+      tonesHeard: [1800]
+      endedBy: local
+  - id: refused
+    at: backend
+    to: "+15551230004"
+    from: "+15550100"
+    startMs: 6500
+    steps: [{wait: {ms: 500}}, {refer: {to: "+15555550199"}}, {wait: {ms: 4000}}, {hangup: {}}]
+    expect: {status: 200, referStatus: 202, referNotify: 405, tonesHeard: [1800], endedBy: local}
+  - id: extension
+    at: backend
+    to: "+15554560001"
+    from: "+15550100"
+    fromName: Ada
+    startMs: 18000
+    steps:
+      - wait: {ms: 500}
+      - refer: {to: "7555", headers: {User-to-User: 56a390f3;encoding=hex, X-Conversation-Id: 2b9e4c71}}
+      - wait: {ms: 2000}
+      - hangup: {}
+    expect:
+      status: 200
+      referStatus: 202
+      referNotify: 200
+      backend:
+        from: "15550100"
+        fromName: Ada
+        referReceived: {to: "sip:7555@", headers: {User-to-User: 56a390f3;encoding=hex, X-Conversation-Id: 2b9e4c71}}
+  - id: number-at-the-edge
+    at: backend
+    to: "+15554560002"
+    from: "+15550100"
+    startMs: 18000
+    steps: [{wait: {ms: 500}}, {refer: {to: "+15555550101"}}, {wait: {ms: 4000}}, {hangup: {}}]
+    expect:
+      status: 200
+      referStatus: 202
+      referNotify: 200
+      backend: {answered: true, tonesHeard: [1800], endedBy: local, referReceived: {none: true}}
+      target: {answered: true, tonesHeard: [1000], endedBy: remote}

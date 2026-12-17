@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -38,6 +39,7 @@ type Call struct {
 	BenchCall  string `json:"benchCall,omitempty"`
 	Route      string `json:"route"`
 	From       string `json:"from"`
+	FromName   string `json:"fromName,omitempty"`
 	To         string `json:"to"`
 	RequestURI string `json:"requestUri"`
 	// Headers are the INVITE's X- headers, and those a peer's call is checked for (peerHeaders).
@@ -69,6 +71,8 @@ type Call struct {
 	MediaFrames int64                `json:"mediaFrames"`
 
 	Refer *ReferResult `json:"refer,omitempty"`
+	// Refers are the REFER requests this end received in the call, refused ones too.
+	Refers []ReferRequest `json:"refers,omitempty"`
 	// Infos are the INFO requests received in the call's dialog, other than keypad tones, in arrival order.
 	Infos  []Info   `json:"infos,omitempty"`
 	Errors []string `json:"errors,omitempty"`
@@ -80,6 +84,59 @@ type ReferResult struct {
 	Accepted bool   `json:"accepted"`
 	Notify   []int  `json:"notify,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// FinalMs is from sending the REFER to its final NOTIFY.
+	FinalMs int64 `json:"finalMs,omitempty"`
+	sent    time.Time
+}
+
+// NewReferResult is the result of a REFER to to, about to be sent.
+func NewReferResult(to string) *ReferResult { return &ReferResult{To: to, sent: time.Now()} }
+
+// Notified records a NOTIFY with the status code.
+func (r *ReferResult) Notified(code int) {
+	r.Notify = append(r.Notify, code)
+	if code >= 200 && r.FinalMs == 0 {
+		r.FinalMs = time.Since(r.sent).Milliseconds()
+	}
+}
+
+// Final is the status of the final NOTIFY, or 0 while none has come.
+func (r *ReferResult) Final() int {
+	if r == nil || len(r.Notify) == 0 || r.Notify[len(r.Notify)-1] < 200 {
+		return 0
+	}
+	return r.Notify[len(r.Notify)-1]
+}
+
+// ReferURI stands in for the Refer-To in diago's REFER calls: the header ReferHeaders makes replaces the one diago
+// makes from it.
+var ReferURI = sip.Uri{Scheme: "sip", Host: "replaced"}
+
+// ReferHeaders are the Refer-To (a step's To, with a bare user at the far end's contact, and {{edge}} that address)
+// and the step's own headers. replaces, when set, goes in the Refer-To's Replaces.
+func ReferHeaders(s *script.Refer, contact *sip.ContactHeader, replaces string) (string, []sip.Header, error) {
+	to := s.To
+	if l := strings.ToLower(to); !strings.HasPrefix(l, "sip:") && !strings.HasPrefix(l, "sips:") && !strings.HasPrefix(l, "tel:") {
+		to = "sip:" + to + "@{{edge}}"
+	}
+	if strings.Contains(to, "{{edge}}") {
+		if contact == nil {
+			return "", nil, fmt.Errorf("no remote contact to build the Refer-To from")
+		}
+		hp := contact.Address.Host
+		if contact.Address.Port > 0 {
+			hp = fmt.Sprintf("%s:%d", hp, contact.Address.Port)
+		}
+		to = strings.ReplaceAll(to, "{{edge}}", hp)
+	}
+	if replaces != "" {
+		to += "?Replaces=" + url.QueryEscape(replaces)
+	}
+	hs := []sip.Header{sip.NewHeader("Refer-To", "<"+to+">")}
+	for _, k := range SortedHeaderNames(s.Headers) {
+		hs = append(hs, sip.NewHeader(k, s.Headers[k]))
+	}
+	return to, hs, nil
 }
 
 // Store keeps calls in arrival order. It is safe for concurrent use.
@@ -115,6 +172,7 @@ func (l *live) snapshot() Call {
 		r.Notify = append([]int(nil), l.call.Refer.Notify...)
 		c.Refer = &r
 	}
+	c.Refers = append([]ReferRequest(nil), l.call.Refers...)
 	return c
 }
 
@@ -187,17 +245,13 @@ func Handle( //nolint:gocyclo // one dispatch over every script step; splitting 
 		log = slog.Default()
 	}
 	req := d.InviteRequest
-	headers := map[string]string{}
-	for _, h := range req.Headers() {
-		if n := strings.ToLower(h.Name()); strings.HasPrefix(n, "x-") || slices.Contains(peerHeaders, n) {
-			headers[canonical(h.Name())] = h.Value()
-		}
-	}
+	headers := recorded(req)
 	l := store.add(Call{
 		ID:         d.ID,
 		BenchCall:  headers[BenchCallHeader],
 		Route:      route,
 		From:       req.From().Address.User,
+		FromName:   req.From().DisplayName,
 		To:         req.To().Address.User,
 		RequestURI: req.Recipient.String(),
 		Headers:    headers,
@@ -278,7 +332,7 @@ func Handle( //nolint:gocyclo // one dispatch over every script step; splitting 
 				err = startMedia()
 			}
 		case s.Refer != nil:
-			err = refer(ctx, d, s.Refer.To, l)
+			err = refer(ctx, d, s.Refer, l)
 		default:
 			if eng == nil {
 				err = fmt.Errorf("%s before the call was answered", s.Kind())
@@ -339,30 +393,15 @@ func Handle( //nolint:gocyclo // one dispatch over every script step; splitting 
 		"digits", snap.Digits)
 }
 
-func refer(ctx context.Context, d *diago.DialogServerSession, to string, l *live) error {
-	target := to
-	if !strings.Contains(target, ":") || !strings.HasPrefix(strings.ToLower(target), "sip") {
-		// A bare user: send it to where the call came from.
-		c := d.RemoteContact()
-		if c == nil {
-			return fmt.Errorf("no remote contact to build the Refer-To from")
-		}
-		hp := c.Address.Host
-		if c.Address.Port > 0 {
-			hp = fmt.Sprintf("%s:%d", hp, c.Address.Port)
-		}
-		target = fmt.Sprintf("sip:%s@%s", to, hp)
+func refer(ctx context.Context, d *diago.DialogServerSession, step *script.Refer, l *live) error {
+	target, hs, err := ReferHeaders(step, d.RemoteContact(), "")
+	if err != nil {
+		return err
 	}
-	var uri sip.Uri
-	if err := sip.ParseUri(target, &uri); err != nil {
-		return fmt.Errorf("refer target %q: %w", target, err)
-	}
-	res := &ReferResult{To: target}
-	l.update(func(c *Call) { c.Refer = res })
-	err := d.ReferOptions(ctx, uri, diago.ReferServerOptions{
-		OnNotify: func(code int) {
-			l.update(func(c *Call) { c.Refer.Notify = append(c.Refer.Notify, code) })
-		},
+	l.update(func(c *Call) { c.Refer = NewReferResult(target) })
+	err = d.ReferOptions(ctx, ReferURI, diago.ReferServerOptions{
+		Headers:  hs,
+		OnNotify: func(code int) { l.update(func(c *Call) { c.Refer.Notified(code) }) },
 	})
 	l.update(func(c *Call) {
 		c.Refer.Accepted = err == nil
@@ -382,7 +421,19 @@ func sleep(ctx context.Context, d time.Duration) {
 
 // peerHeaders are the headers, other than X- ones, that a call's end records: those saying who sent it, which the
 // edge sets or removes toward a peer, and a carrier's redirection signalling, which must reach the backend.
-var peerHeaders = []string{"user-agent", "server", "organization", "warning", "diversion", "history-info"}
+var peerHeaders = []string{"user-agent", "server", "organization", "warning", "diversion", "history-info",
+	"user-to-user", "p-asserted-identity"}
+
+// recorded are the headers of a request that a call's end records.
+func recorded(req *sip.Request) map[string]string {
+	headers := map[string]string{}
+	for _, h := range req.Headers() {
+		if n := strings.ToLower(h.Name()); strings.HasPrefix(n, "x-") || slices.Contains(peerHeaders, n) {
+			headers[canonical(h.Name())] = h.Value()
+		}
+	}
+	return headers
+}
 
 // canonical writes a header name as X-Foo-Bar, so lookups don't depend on the sender's casing.
 func canonical(name string) string {

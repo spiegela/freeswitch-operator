@@ -115,21 +115,21 @@ func hostport(uri string) string {
 func rnd() string { return strconv.FormatInt(rand.Int63(), 36) }
 
 type dialog struct {
-	ua                 *ua
-	callID             string
+	ua                  *ua
+	callID              string
 	localTag, remoteTag string
 	localURI, remoteURI string
-	remoteTarget       string
-	cseq               int
-	rtp                *net.UDPConn
-	remoteRTP          *net.UDPAddr
-	mu                 sync.Mutex
-	got                map[byte]int // RTP packets received, by first payload byte
-	notifies           chan *msg
-	byes               chan *msg
-	invites            chan *msg // INVITEs inside this dialog (re-INVITEs)
-	ended              bool
-	stopRTP            chan struct{}
+	remoteTarget        string
+	cseq                int
+	rtp                 *net.UDPConn
+	remoteRTP           *net.UDPAddr
+	mu                  sync.Mutex
+	got                 map[byte]int // RTP packets received, by first payload byte
+	notifies            chan *msg
+	byes                chan *msg
+	invites             chan *msg // INVITEs inside this dialog (re-INVITEs)
+	ended               bool
+	stopRTP             chan struct{}
 }
 
 func (d *dialog) count(b byte) int {
@@ -139,19 +139,22 @@ func (d *dialog) count(b byte) int {
 }
 
 type ua struct {
-	name   string
-	ip     string
-	port   int
-	conn   *net.UDPConn
-	mu     sync.Mutex
-	dlgs   map[string]*dialog // by Call-ID
-	waits  map[string]chan *msg
+	name  string
+	ip    string
+	port  int
+	conn  *net.UDPConn
+	mu    sync.Mutex
+	dlgs  map[string]*dialog // by Call-ID
+	waits map[string]chan *msg
 	// onInvite decides how a new INVITE is answered: a final code (200 answers) and a delay before it.
 	onInvite func(m *msg) (int, time.Duration)
 	// onRefer decides how a REFER is answered, and the NOTIFY status to send after notifyDelay (0: none).
 	onRefer func(m *msg) (code int, notify int, notifyDelay time.Duration)
-	invites chan *msg // new INVITEs, as they arrive (before answering)
-	log     func(string, ...any)
+	// referPhrase is the reason phrase of its answer to a REFER ("": Spike), byeAfterNotify has it hang up at once.
+	referPhrase    string
+	byeAfterNotify bool
+	invites        chan *msg // new INVITEs, as they arrive (before answering)
+	log            func(string, ...any)
 }
 
 func newUA(name, ip string, port int, log func(string, ...any)) *ua {
@@ -368,11 +371,18 @@ func (u *ua) handle(m *msg) {
 	case "REFER":
 		d := u.dialogFor(m)
 		code, notify, delay := u.onRefer(m)
-		u.respond(m, code, "Spike", "", "")
+		phrase := "Spike"
+		if u.referPhrase != "" {
+			phrase = u.referPhrase
+		}
+		u.respond(m, code, phrase, "", "")
 		if d != nil && code == 202 && notify > 0 {
 			time.Sleep(delay)
 			d.request("NOTIFY", fmt.Sprintf("Event: refer\r\nSubscription-State: terminated;reason=noresource\r\nContent-Type: message/sipfrag;version=2.0\r\n"),
 				fmt.Sprintf("SIP/2.0 %d Spike\r\n", notify), false)
+			if u.byeAfterNotify {
+				d.request("BYE", "", "", false)
+			}
 		}
 	default:
 		u.respond(m, 200, "OK", "", "")

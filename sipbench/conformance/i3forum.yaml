@@ -87,10 +87,11 @@ cases:
     area: transfer
     component: edge
     expect: >
-      A REFER from the backend is accepted with 202, progress is reported by NOTIFY, and the edge calls the
-      third party and connects the caller to it.
+      A REFER from the backend is accepted with 202, the edge calls the third party through a carrier peer and
+      connects the caller to it, and the NOTIFY gives the final status: 200 once it answers, its failure otherwise. A
+      REFER from the peer is carried out the same way.
     status: covered
-    scenarios: [blind-transfer]
+    scenarios: [transfer-edge-answered, transfer-edge-fallback, transfer-from-peer]
 
   - id: i3f-5.2-register
     ref: "5.2"

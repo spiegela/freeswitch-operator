@@ -28,6 +28,7 @@ func check(c scenario.Call, cr CallResult, haveMock bool) []string {
 	if e.ReferStatus != 0 && cr.ReferStatus != e.ReferStatus {
 		out = append(out, fmt.Sprintf("REFER answered %d, want %d", cr.ReferStatus, e.ReferStatus))
 	}
+	out = append(out, referNotify("the caller", cr.Refer, e.ReferNotify, e.ReferNotifyMs)...)
 	for k, want := range e.ResponseHeaders {
 		got, ok := cr.ResponseHeaders[strings.ToLower(k)]
 		switch {
@@ -161,9 +162,59 @@ func end(name string, calls []uas.Call, e scenario.EndExpect) []string {
 			out = append(out, fmt.Sprintf("%s REFER accepted=%v, want %v%s", name, got, *e.ReferAccepted, detail))
 		}
 	}
+	out = append(out, endTransfer(name, c, e)...)
 	out = append(out, infos(name, c.Infos, e.Infos)...)
 	for _, err := range c.Errors {
 		out = append(out, fmt.Sprintf("%s error: %s", name, err))
+	}
+	return out
+}
+
+// endTransfer checks what an end saw of a transfer: the NOTIFY its REFER got, the REFER it received, and the calling
+// name on its leg.
+func endTransfer(name string, c uas.Call, e scenario.EndExpect) []string {
+	out := referNotify(name, c.Refer, e.ReferNotify, e.ReferNotifyMs)
+	if e.FromName != nil && c.FromName != *e.FromName {
+		out = append(out, fmt.Sprintf("%s saw the calling name %q, want %q", name, c.FromName, *e.FromName))
+	}
+	if e.ReferReceived != nil {
+		out = append(out, referReceived(name, c.Refers, *e.ReferReceived)...)
+	}
+	return out
+}
+
+// referNotify checks the final NOTIFY an end's REFER got.
+func referNotify(name string, got *uas.ReferResult, want int, within *scenario.Bounds) []string {
+	var out []string
+	if want != 0 && got.Final() != want {
+		out = append(out, fmt.Sprintf("%s: REFER's final NOTIFY %d, want %d", name, got.Final(), want))
+	}
+	if within != nil && got.Final() != 0 && !within.Holds(float64(got.FinalMs)) {
+		out = append(out, fmt.Sprintf("%s: final NOTIFY %d ms after the REFER, want %s ms", name, got.FinalMs, within))
+	}
+	return out
+}
+
+// referReceived checks the REFER an end received.
+func referReceived(name string, got []uas.ReferRequest, x scenario.ReferExpect) []string {
+	switch {
+	case x.None && len(got) > 0:
+		return []string{fmt.Sprintf("%s received a REFER to %s, want none", name, got[0].To)}
+	case x.None:
+		return nil
+	case len(got) != 1:
+		return []string{fmt.Sprintf("%s received %d REFERs, want 1", name, len(got))}
+	}
+	var out []string
+	for _, c := range []struct{ header, got, want string }{{"Refer-To", got[0].To, x.To}, {"Referred-By", got[0].By, x.By}} {
+		if !strings.Contains(c.got, c.want) {
+			out = append(out, fmt.Sprintf("%s received a REFER with %s %q, want %q in it", name, c.header, c.got, c.want))
+		}
+	}
+	for k, want := range x.Headers {
+		if v, ok := lookup(got[0].Headers, k); !ok || (want != "" && v != want) {
+			out = append(out, fmt.Sprintf("%s received a REFER with %s %q, want %q", name, k, v, want))
+		}
 	}
 	return out
 }

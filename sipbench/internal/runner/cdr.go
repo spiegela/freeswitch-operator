@@ -34,6 +34,8 @@ type CDR struct {
 	Complete  bool   `json:"complete"`
 	Failovers int    `json:"failovers"`
 	Node      string `json:"node,omitempty"`
+
+	Transfers []scenario.CDRTransfer `json:"transfers,omitempty"`
 }
 
 // startCDR connects to the call tracer's CDR database, with Config.CDRDSN.
@@ -104,6 +106,9 @@ func cdrCheck(got *CDR, x scenario.CDRExpect) []string {
 	}
 	if x.Failovers != nil && got.Failovers != *x.Failovers {
 		add("failovers %d (last node %s), want %d", got.Failovers, got.Node, *x.Failovers)
+	}
+	if len(x.Transfers) > 0 && !slices.Equal(got.Transfers, x.Transfers) {
+		add("transfers %+v, want %+v", got.Transfers, x.Transfers)
 	}
 	switch {
 	case x.MinSetupMs == 0:

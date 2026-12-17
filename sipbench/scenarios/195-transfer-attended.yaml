@@ -1,0 +1,74 @@
+name: transfer-attended
+area: transfers
+description: >
+  Attended transfers. The runner, as the backend, has two calls out: one to a customer (the mock) and a consultation
+  call to a target. It then sends a REFER on the first whose Refer-To replaces the second: customer and target talk,
+  and both of the backend's legs end. Once with both calls on one node, with the customer behind a Peer that takes
+  passed transfers (refer: Pass), which never sees this REFER; and once with the calls on two nodes, where the one
+  node sends the other an INVITE with Replaces.
+requires: [proxy, fleet, mock]
+timeoutMs: 90000
+peers:
+  - name: customers
+    sources: [mock]
+    refer: Pass
+    destinations: [{endpoint: mock, healthCheck: false}]
+  - name: targets
+    # The target hangs up.
+    sources: [target]
+    destinations: [{endpoint: target, healthCheck: false}]
+routes:
+  - name: out
+    rules:
+      - name: customers
+        matches: [{number: {prefix: "+1555123"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: customers}]
+      - name: targets
+        matches: [{number: {prefix: "+1555555"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: targets}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+target:
+  steps: [{answer: {}}, {tone: {hz: 1800, ms: 7000}}, {hangup: {}}]
+backend:
+  routes:
+    "+15551230001": {steps: [{answer: {}}, {tone: {hz: 1000, ms: 9000}}]}
+    "+15551230002": {steps: [{answer: {}}, {tone: {hz: 1000, ms: 9000}}]}
+calls:
+  - id: customer
+    at: backend
+    to: "+15551230001"
+    from: "+15550100"
+    steps: [{wait: {ms: 2000}}, {refer: {to: "+15555550101", replaces: consult}}]
+    expect:
+      status: 200
+      referStatus: 202
+      referNotify: 200
+      endedBy: remote
+      backend: {calls: 1, answered: true, tonesHeard: [1800], endedBy: remote, referReceived: {none: true}}
+  - id: consult
+    at: backend
+    to: "+15555550101"
+    from: "+15550100"
+    startMs: 500
+    expect: {status: 200, endedBy: remote, target: {answered: true, tonesHeard: [1000], endedBy: local}}
+  - id: customer-other-node
+    at: backend
+    to: "+15551230002"
+    from: "+15550100"
+    startMs: 12000
+    steps: [{wait: {ms: 2000}}, {refer: {to: "+15555550102", replaces: consult-other-node}}]
+    expect:
+      status: 200
+      referStatus: 202
+      referNotify: 200
+      endedBy: remote
+      backend: {calls: 1, answered: true, tonesHeard: [1800], endedBy: remote}
+  - id: consult-other-node
+    at: backend
+    member: 2
+    to: "+15555550102"
+    from: "+15550100"
+    startMs: 12500
+    expect: {status: 200, endedBy: remote, target: {answered: true, tonesHeard: [1000], endedBy: local}}

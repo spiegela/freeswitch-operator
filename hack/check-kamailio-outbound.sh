@@ -16,7 +16,7 @@
 #   dial-code   west's 7001 then 1 plus 10 reaches the pbx as E.164 with the tenant's caller ID; 7001 then a +44
 #               number: 403 (never tried as a number without a code); 7001 then +1900: 403 Destination Not Allowed
 #   sip-user    support-agent reaches voice-ai as ai.example.test, its 407 answered with the route's credentials
-#   bridge      an inbound route's call (X-Edge-Route: in/to-ai) reaches voice-ai with the caller's number and name
+#   bridge      an inbound route's call (X-Edge-Route: in/to-ai) reaches voice-ai with the caller's number, without the name
 #   suspended   out/stopped: 403 Route Suspended; lifted over JSON-RPC (htable.sets suspended), it goes through;
 #               out/us suspended the same way, the next +1 call is refused at once
 #   transfer    a transfer leg (X-Edge-Transfer: edge) from an unlisted caller reaches carrier-a with the caller's
@@ -104,7 +104,7 @@ r=$(invite east ob-kept "sip:+15551230000@$K" '"Agent Smith" <sip:+15550101@172.
   "P-Asserted-Identity: <sip:+15559999999@172.30.0.31>" "Diversion: <sip:+15558888888@x>" "X-Edge-Route: in/to-ai")
 has "carrier-a's INVITE" "$(got peer-a ob-kept)" "INVITE sip:15551230000@172.30.0.41:5060 SIP/2.0" \
   "From: <sip:15550101@sbc.example.test>;tag=ob-kept" "!P-Asserted-Identity:.*" "!Diversion:.*" "!X-Edge-.*" \
-  "Record-Route: <sip:$K;.*ep=carrier-a.*>"
+  "User-Agent: edge" "!<.*" "Record-Route: <sip:$K;.*ep=carrier-a.*>"
 has "east's replies" "$r" "SIP/2.0 486 Busy Here" "Reason: Q.850;cause=17"
 
 echo "replaced"
@@ -164,7 +164,7 @@ has "east's replies" "$r" "!SIP/2.0 407.*"
 echo "bridge"
 invite east ob-bridge "sip:+15550191@voice-ai" '"Jane Caller" <sip:+15557770000@172.30.0.31>' "X-Edge-Route: in/to-ai" >/dev/null
 has "voice-ai's INVITE" "$(got peer-a ob-bridge)" "INVITE sip:\+15550191@ai.example.test SIP/2.0" \
-  "From: \"Jane Caller\" <sip:\+15557770000@172.30.0.31>;tag=ob-bridge" "!X-Edge-.*"
+  "From: <sip:\+15557770000@172.30.0.31>;tag=ob-bridge" "!X-Edge-.*"
 
 echo "suspended"
 has "east's replies" "$(invite east ob-stopped "sip:+33155512300@$K" "<sip:+15550100@172.30.0.31>")" "SIP/2.0 403 Route Suspended"

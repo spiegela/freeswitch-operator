@@ -106,20 +106,44 @@ func kamailioAddress(ctx context.Context, c client.Reader, namespace, fleet stri
 	return none, nil
 }
 
+// transferTimes are spec.transfers' ringSeconds and notifySeconds, with the API's defaults when unset.
+func transferTimes(t *sipv1alpha1.FleetTransfers) (ring, notify int32) {
+	ring, notify = 30, 10
+	if t != nil && t.RingSeconds > 0 {
+		ring = t.RingSeconds
+	}
+	if t != nil && t.NotifySeconds > 0 {
+		notify = t.NotifySeconds
+	}
+	return ring, notify
+}
+
 // transfersInfo is the TransfersAnnotation value for spec.transfers: ring, notify and hosts, as bin/transfers.sh in
-// the FreeSWITCH config reads them, with the API's defaults when unset.
-func transfersInfo(t *sipv1alpha1.FleetTransfers) string {
-	ring, notify, hosts := int32(30), int32(10), ""
+// the FreeSWITCH config reads them, and nodes, the fleet's own addresses, for bin/kamailio-acl.sh: one node finishes
+// an attended transfer whose other call is on another by sending it an INVITE with Replaces.
+func transfersInfo(t *sipv1alpha1.FleetTransfers, pods []corev1.Pod) string {
+	ring, notify := transferTimes(t)
+	hosts := ""
 	if t != nil {
-		if t.RingSeconds > 0 {
-			ring = t.RingSeconds
-		}
-		if t.NotifySeconds > 0 {
-			notify = t.NotifySeconds
-		}
 		hosts = strings.Join(t.Hosts, " ")
 	}
-	return fmt.Sprintf("ring=%d\nnotify=%d\nhosts=%s", ring, notify, hosts)
+	return fmt.Sprintf("ring=%d\nnotify=%d\nhosts=%s\nnodes=%s", ring, notify, hosts, strings.Join(nodeAddresses(pods), " "))
+}
+
+// nodeAddresses are the fleet's pods' addresses and their nodes' (which a network that masquerades shows instead),
+// sorted.
+func nodeAddresses(pods []corev1.Pod) []string {
+	var out []string
+	for _, p := range pods {
+		for _, ip := range p.Status.PodIPs {
+			out = append(out, ip.IP)
+		}
+		if p.Status.HostIP != "" {
+			out = append(out, p.Status.HostIP)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // syncPodAnnotation writes an annotation's value on each of the fleet's pods that doesn't have it.
@@ -151,7 +175,7 @@ func (r *FreeswitchClusterReconciler) syncOutboundAnnotations(ctx context.Contex
 	if err := syncPodAnnotation(ctx, r.Client, pods, sipv1alpha1.KamailioAddressAnnotation, addr); err != nil {
 		return 0, err
 	}
-	if err := syncPodAnnotation(ctx, r.Client, pods, sipv1alpha1.TransfersAnnotation, transfersInfo(fsc.Spec.Transfers)); err != nil {
+	if err := syncPodAnnotation(ctx, r.Client, pods, sipv1alpha1.TransfersAnnotation, transfersInfo(fsc.Spec.Transfers, pods)); err != nil {
 		return 0, err
 	}
 	sources, next, resolveErr := r.backendSources(ctx, fsc)

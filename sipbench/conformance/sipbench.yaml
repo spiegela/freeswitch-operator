@@ -81,16 +81,83 @@ cases:
     status: covered
     scenarios: [header-passthrough]
 
-  - id: sb-blind-transfer
-    ref: blind-transfer
+  - id: sb-transfer-edge-answered
+    ref: transfer-edge-answered
     title: Backend's blind transfer (REFER) is carried out by the edge
     area: transfer
     component: edge
     expect: >
-      The edge accepts the REFER (202 and NOTIFY), releases the backend, and calls the target carrying the
-      caller's X- headers; the caller hears the backend, then the target, and the target hears the caller.
+      The edge accepts the REFER (202), calls the target carrying the caller's conversation ID, and sends NOTIFY 200
+      only once it answers; the caller hears the backend, then the target, and the target hears the caller.
     status: covered
-    scenarios: [blind-transfer]
+    scenarios: [transfer-edge-answered]
+
+  - id: sb-transfer-edge-fallback
+    ref: transfer-edge-fallback
+    title: A failed transfer gives the backend the status and its caller back
+    area: transfer
+    component: edge
+    expect: >
+      Busy, declined, unanswered, unroutable or over the Peer's cap, the backend gets NOTIFY with the status and the
+      caller is bridged to it again; NOTIFY 487 when the caller hangs up first.
+    status: covered
+    scenarios: [transfer-edge-fallback]
+
+  - id: sb-transfer-headers
+    ref: transfer-headers
+    title: A transfer's target gets the caller's number, the conversation ID and User-to-User, and nothing else
+    area: headers
+    component: edge
+    expect: >
+      The REFER's headers win over the original call's; unlisted X- headers and the edge's own stay home; the caller ID
+      follows the rule; a PBX's own call transferred back into it keeps the caller's name.
+    status: covered
+    scenarios: [transfer-headers]
+
+  - id: sb-transfer-pass
+    ref: transfer-pass
+    title: A REFER passed to a peer reaches it in its own form, and its failure gives the caller back
+    area: transfer
+    component: edge
+    expect: >
+      The Refer-To and Referred-By have the Peer's number format and hosts, an extension is untouched, User-to-User
+      rides as a header; a failure, a refusal or no NOTIFY returns the caller; a number in referAtEdge is placed at
+      the edge.
+    status: covered
+    scenarios: [transfer-pass]
+
+  - id: sb-transfer-attended
+    ref: transfer-attended
+    title: Attended transfer on one node and across two
+    area: transfer
+    component: edge
+    expect: >
+      A REFER whose Refer-To replaces the backend's consultation call connects the caller to its far end and ends both
+      of the backend's legs, on whichever nodes they are, and never reaches the peer.
+    status: covered
+    scenarios: [transfer-attended]
+
+  - id: sb-transfer-from-peer
+    ref: transfer-from-peer
+    title: A peer's REFER and its INVITE with Replaces reach only what the peer may
+    area: transfer
+    component: edge
+    expect: >
+      Replaces takes over the peer's own call (481 for an unknown one, 403 for another Peer's); a REFER reaches our
+      numbers by the inbound rules, and any other is refused with the call kept.
+    status: covered
+    scenarios: [transfer-from-peer]
+
+  - id: sb-transfer-record
+    ref: transfer-record
+    title: Transfers are on the call record and counted
+    area: resilience
+    component: call-tracer
+    expect: >
+      An answered, a fallen-back and a passed transfer each have their entry in the record's transfers, and
+      kamailio_transfers_total rises with the same outcomes.
+    status: covered
+    scenarios: [transfer-record]
 
   - id: sb-dtmf-both-ways
     ref: dtmf-both-ways

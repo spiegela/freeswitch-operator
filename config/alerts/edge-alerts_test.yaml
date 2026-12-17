@@ -68,6 +68,52 @@ tests:
         alertname: OutboundCallsAtLimit
         exp_alerts: []
 
+  # Transfers with carrier-a: one a minute works and one gets no NOTIFY for the first 20 minutes (half fail), then all
+  # work. pbx-b's callees are often busy: their choice. carrier-c has too few to judge. The edge refuses backends' own
+  # targets with peer "none".
+  - interval: 1m
+    input_series:
+      - series: 'kamailio_transfers_total{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",peer="carrier-a",mode="pass",outcome="completed"}'
+        values: '0+1x60'
+      - series: 'kamailio_transfers_total{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",peer="carrier-a",mode="pass",outcome="no_notify"}'
+        values: '0+1x20 20x40'
+      - series: 'kamailio_transfers_total{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",peer="pbx-b",mode="edge",outcome="completed"}'
+        values: '0+1x60'
+      - series: 'kamailio_transfers_total{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",peer="pbx-b",mode="edge",outcome="busy"}'
+        values: '0+3x60'
+      - series: 'kamailio_transfers_total{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",peer="carrier-c",mode="edge",outcome="failed"}'
+        values: '0 1 2 3 4 5 5x55'
+      - series: 'kamailio_transfers_total{job="kamailio",namespace="telephony",fleet="proxy",pod="proxy-kamailio-0",peer="none",mode="edge",outcome="unroutable"}'
+        values: '0x30 1+1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TransferFailuresHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: TransferFailuresHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: telephony, fleet: proxy, peer: carrier-a}
+            exp_annotations:
+              summary: "Transfers through telephony/proxy are failing (peer carrier-a)"
+              description: >
+                50% of the last 15 minutes' transfers with this Peer failed. By outcome in
+                kamailio_transfers_total: rejected or no_notify, the Peer doesn't carry out a passed REFER (set its
+                spec.refer to Edge); refused or failed, it refuses the transfer's call (often the caller's number: see
+                the rule's SetCallerID transfers); peer none and unroutable, backends ask for targets no outbound rule
+                allows.
+      - eval_time: 60m
+        alertname: TransferFailuresHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: telephony, fleet: proxy, peer: none}
+            exp_annotations:
+              summary: "Transfers through telephony/proxy are failing (peer none)"
+              description: >
+                100% of the last 15 minutes' transfers with this Peer failed. By outcome in
+                kamailio_transfers_total: rejected or no_notify, the Peer doesn't carry out a passed REFER (set its
+                spec.refer to Edge); refused or failed, it refuses the transfer's call (often the caller's number: see
+                the rule's SetCallerID transfers); peer none and unroutable, backends ask for targets no outbound rule
+                allows.
+
   # One silent drop of each cause: each alert fires, and neither is mistaken for the other.
   - interval: 1m
     input_series:

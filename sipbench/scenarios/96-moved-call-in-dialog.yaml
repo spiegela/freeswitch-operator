@@ -19,7 +19,7 @@ description: >
   make check-kamailio-name: on kind, Kamailio runs on nodes of its own.
 requires: [mock, fleet, spare-node, call-recovery]
 timeoutMs: 300000
-# The transfer goes out through Kamailio by the outbound rules (docs/transfers.md), as in blind-transfer.
+# The transfer goes out through Kamailio by the outbound rules (docs/transfers.md), as in transfer-edge-answered.
 peers:
   - name: transfer-target
     # The runner's own address: a Peer's sources close the edge to every other source, the runner's call included.

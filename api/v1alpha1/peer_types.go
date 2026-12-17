@@ -148,6 +148,18 @@ type PeerSpec struct {
 	// +optional
 	Refer PeerRefer `json:"refer,omitempty"`
 
+	// referAtEdge takes some transfers back from a Pass Peer: those to the numbers it lists are placed by the edge,
+	// as with refer Edge, for a peer that carries out a transfer to its own extensions but not to the PSTN.
+	// +optional
+	ReferAtEdge *PeerReferAtEdge `json:"referAtEdge,omitempty"`
+
+	// callerName is what becomes of the caller's display name in every call to the peer: Remove, the peer gets the
+	// number alone (carriers use CNAM whatever is sent); Pass, the name goes too, for a PBX that shows it to the
+	// person answering.
+	// +kubebuilder:default=Remove
+	// +optional
+	CallerName PeerCallerName `json:"callerName,omitempty"`
+
 	// maxCalls caps the calls the edge has up with the peer at once, both outbound calls and inbound calls routed to
 	// it: over it, the peer is skipped in a rule's failover order, and the call gets 503 Peer Limit when no other is
 	// left. For a customer PBX, so a fault on our side can't spend its trunk. Unset: no cap. The count is the
@@ -275,6 +287,13 @@ type PeerNumbers struct {
 	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{0,2}$`
 	// +optional
 	CountryCode string `json:"countryCode,omitempty"`
+	// extensionDigits: a user of only digits, this many or fewer, is an extension, not a number: no format rule
+	// touches it, so a PBX's 7555 stays 7555 in a call's Request-URI and To and in a REFER's Refer-To and
+	// Referred-By. The fleet's format is applied too, so set its own extensionDigits with this one. 0 (the default): only 3 digits or fewer pass as they are.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=9
+	// +optional
+	ExtensionDigits int32 `json:"extensionDigits,omitempty"`
 }
 
 // FleetNumbers is a FreeSWITCH fleet's number format.
@@ -286,6 +305,13 @@ type FleetNumbers struct {
 	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{0,2}$`
 	// +optional
 	CountryCode string `json:"countryCode,omitempty"`
+	// extensionDigits: a user of only digits, this many or fewer, is an extension, not a number: no format rule
+	// touches it, so a PBX's 7555 stays 7555 in a call's Request-URI and To and in a REFER's Refer-To and
+	// Referred-By. Set it on the fleets that call or transfer to a PBX's extensions, and on that Peer. 0 (the default): only 3 digits or fewer pass as they are.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=9
+	// +optional
+	ExtensionDigits int32 `json:"extensionDigits,omitempty"`
 }
 
 // PeerHosts are the hosts the edge writes in requests to a peer.
@@ -321,6 +347,28 @@ const (
 	PeerReferEdge PeerRefer = "Edge"
 	// PeerReferPass: FreeSWITCH passes the REFER on to the peer (X-Edge-Refer: pass).
 	PeerReferPass PeerRefer = "Pass"
+)
+
+// PeerReferAtEdge are the transfers the edge places itself in a Pass Peer's calls.
+type PeerReferAtEdge struct {
+	// prefixes of the Refer-To numbers (E.164) the edge transfers itself. An extension, or any user that isn't an
+	// E.164 number, matches none and is passed.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:Pattern=`^\+[0-9]{1,15}$`
+	// +listType=set
+	Prefixes []string `json:"prefixes"`
+}
+
+// PeerCallerName is what becomes of the caller's display name toward a peer.
+// +kubebuilder:validation:Enum=Remove;Pass
+type PeerCallerName string
+
+const (
+	// PeerCallerNameRemove: the peer gets the caller's number alone.
+	PeerCallerNameRemove PeerCallerName = "Remove"
+	// PeerCallerNamePass: the caller's display name goes to the peer too.
+	PeerCallerNamePass PeerCallerName = "Pass"
 )
 
 // PeerDestination is one signaling address of a peer.

@@ -69,6 +69,7 @@ func startMock(t *testing.T, cfgYAML string) *Runner {
 		diago.WithTransport(diago.Transport{Transport: "udp", BindHost: "127.0.0.1", BindPort: port}),
 		diago.WithMediaConfig(diago.MediaConfig{Codecs: []media.Codec{media.CodecAudioUlaw, media.CodecAudioAlaw, media.CodecTelephoneEvent8000}}),
 		diago.WithLogger(log),
+		diago.WithServerRequestMiddleware(srv.ReferMiddleware),
 	)
 	srv.Diago = dg
 	if err := dg.ServeBackground(ctx, srv.HandleCall); err != nil {
@@ -210,6 +211,52 @@ calls:
     expect: {status: 200, digits: "4321", backend: {digits: "1234#"}}
 `)
 	})
+	t.Run("refer", func(t *testing.T) {
+		t.Parallel()
+		runScenario(t, r, `
+name: refer
+backend:
+  routes:
+    fails: {refer: {notify: 486, afterMs: 300}, steps: [{answer: {}}, {tone: {hz: 1000, ms: 3000}}]}
+    silent: {refer: {}, steps: [{answer: {}}, {wait: {ms: 1000}}]}
+    refuses: {refer: {status: 405}, steps: [{answer: {}}, {wait: {ms: 1000}}]}
+    other: {steps: [{answer: {}}, {wait: {ms: 1000}}]}
+calls:
+  - id: fails
+    to: fails
+    from: ada
+    fromName: Ada
+    steps:
+      - refer: {to: "7555", headers: {User-to-User: 56a390;encoding=hex}}
+      - wait: {ms: 1500}
+      - hangup: {}
+    expect:
+      status: 200
+      referStatus: 202
+      referNotify: 486
+      referNotifyMs: {min: 250, max: 1400}
+      endedBy: local
+      backend:
+        fromName: Ada
+        referReceived: {to: "<sip:7555@127.0.0.1", headers: {User-to-User: 56a390;encoding=hex}}
+  - id: silent
+    to: silent
+    steps: [{refer: {to: "tel:+15550100"}}, {wait: {ms: 500}}, {hangup: {}}]
+    expect: {status: 200, referStatus: 202, backend: {fromName: "", referReceived: {to: "<tel:+15550100>"}}}
+  - id: refuses
+    to: refuses
+    steps: [{refer: {to: "7555"}}, {hangup: {}}]
+    expect: {status: 200, referStatus: 405}
+  - id: attended
+    to: silent
+    steps: [{refer: {to: "7555", replaces: other}}, {wait: {ms: 500}}, {hangup: {}}]
+    expect: {status: 200, referStatus: 202, backend: {referReceived: {to: "?Replaces="}}}
+  - id: other
+    to: other
+    steps: [{wait: {ms: 800}}, {hangup: {}}]
+    expect: {status: 200, backend: {referReceived: {none: true}}}
+`)
+	})
 	t.Run("skip", func(t *testing.T) {
 		t.Parallel()
 		s, err := scenario.Parse([]byte(`
@@ -233,7 +280,7 @@ func TestPeerMockScenarios(t *testing.T) {
 	if err != nil || len(files) != 5 {
 		t.Fatalf("peer mock scenarios: %v %v", files, err)
 	}
-	for _, f := range files {
+	for _, f := range append(files, "../../scenarios/167-zoom-peer-mock.yaml") {
 		s, err := scenario.Load(f)
 		if err != nil {
 			t.Fatal(err)

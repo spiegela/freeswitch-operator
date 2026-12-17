@@ -89,10 +89,16 @@ type Echo struct {
 	Ms int `yaml:"ms" json:"ms"`
 }
 
-// Refer asks the other side to transfer the call (blind transfer). To is a SIP URI, or a bare user that is sent
-// to the address the call came from.
+// Refer asks the other side to transfer the call. To is a URI (sip:, sips: or tel:), or a bare user, which is sent
+// back to the far end's own address (its Contact); {{edge}} in a URI is that address, and in a call the runner places
+// {{target}} is its transfer target's.
 type Refer struct {
 	To string `yaml:"to" json:"to"`
+	// Headers go on the REFER.
+	Headers map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	// Replaces makes it an attended transfer: the Refer-To names the dialog of another of the scenario's calls, and
+	// a bare user goes to that call's far end. Only for a call the runner places.
+	Replaces string `yaml:"replaces,omitempty" json:"replaces,omitempty"`
 }
 
 // Hangup ends the call with BYE.
@@ -167,6 +173,8 @@ func Validate(steps []Step, answering bool) error {
 			return fmt.Errorf("step %d: digits may only contain 0-9 * # A-D", i+1)
 		case s.Refer != nil && s.Refer.To == "":
 			return fmt.Errorf("step %d: refer needs a target", i+1)
+		case s.Refer != nil && s.Refer.Replaces != "" && answering:
+			return fmt.Errorf("step %d: refer.replaces is for a call the runner places", i+1)
 		}
 		if s.Reject != nil && i != len(steps)-1 {
 			return fmt.Errorf("step %d: reject must be the last step", i+1)

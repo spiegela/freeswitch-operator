@@ -41,6 +41,27 @@
         "additionalProperties": false
       }
     },
+    "transfers": {
+      "type": "array",
+      "minItems": 1,
+      "description": "The call's transfers, in order; absent when it had none. See docs/transfers.md.",
+      "items": {
+        "type": "object",
+        "required": ["mode", "kind", "target", "fallback"],
+        "properties": {
+          "mode": {"enum": ["edge", "pass", "peer", "replaces"], "description": "edge: a backend's REFER, placed at the edge; pass: passed on to the Peer; peer: a Peer's REFER; replaces: a Peer's INVITE with Replaces."},
+          "kind": {"enum": ["blind", "attended"]},
+          "target": {"type": "string", "description": "The Refer-To's user, normalised as caller is; in mode replaces, the new INVITE's caller."},
+          "peer": {"type": "string", "description": "The Peer that took the transfer leg (edge) or the REFER (pass), or sent the REFER or INVITE (peer, replaces). Needs Kamailio's capture."},
+          "outcome": {"enum": ["completed", "busy", "no_answer", "declined", "refused", "failed", "unroutable", "limited", "rejected", "no_notify", "cancelled"], "description": "Absent when the tracer never saw how the transfer ended."},
+          "sip_status": {"type": "integer", "minimum": 100, "maximum": 699, "description": "The status in the final NOTIFY to the one who asked, or failing that the leg's."},
+          "q850_cause": {"type": "integer", "minimum": 1, "maximum": 127, "description": "The Q.850 cause a failed leg's answer carried."},
+          "fallback": {"type": "boolean", "description": "The transfer failed and the caller went back to the one who asked."},
+          "call_id": {"type": "string", "description": "The transfer leg's Call-ID, also in call_ids and legs."}
+        },
+        "additionalProperties": false
+      }
+    },
     "livekit_room": {"type": "string", "description": "The LiveKit room the call reached, when the tracer takes LiveKit's webhooks."},
     "agent_join_ms": {"type": "integer", "minimum": 0, "description": "From the first message until an AGENT participant joined the room."},
     "complete": {"type": "boolean", "description": "False when the tracer closed the call on a timeout, eviction or its own shutdown, or never saw the caller's final response."},

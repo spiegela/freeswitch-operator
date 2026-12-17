@@ -47,8 +47,37 @@ func InfoMiddleware(store *Store, log *slog.Logger) func(next sipgo.RequestHandl
 	}
 }
 
+// ReferRequest is one REFER a call received.
+type ReferRequest struct {
+	// To and By are the Refer-To and Referred-By, as they came.
+	To string `json:"to"`
+	By string `json:"by,omitempty"`
+	// Headers are the REFER's X- headers and those a peer's call is checked for.
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+// HangsUp records that this end is about to hang the call up itself.
+func (s *Store) HangsUp(id string) { s.updateCall(id, func(c *Call) { c.EndedBy = "local" }) }
+
+// AddRefer records the REFER req under the call whose dialog it arrives in, if there is one.
+func (s *Store) AddRefer(id string, req *sip.Request) {
+	r := ReferRequest{Headers: recorded(req)}
+	if h := req.GetHeader("Refer-To"); h != nil {
+		r.To = h.Value()
+	}
+	if h := req.GetHeader("Referred-By"); h != nil {
+		r.By = h.Value()
+	}
+	s.updateCall(id, func(c *Call) { c.Refers = append(c.Refers, r) })
+}
+
 // addInfo files info under the call whose dialog id is id, and says whether there was one.
 func (s *Store) addInfo(id string, info Info) bool {
+	return s.updateCall(id, func(c *Call) { c.Infos = append(c.Infos, info) })
+}
+
+// updateCall applies f to the call whose dialog id is id, and says whether there was one.
+func (s *Store) updateCall(id string, f func(c *Call)) bool {
 	s.mu.Lock()
 	var found *live
 	for _, l := range s.calls {
@@ -60,6 +89,6 @@ func (s *Store) addInfo(id string, info Info) bool {
 	if found == nil {
 		return false
 	}
-	found.update(func(c *Call) { c.Infos = append(c.Infos, info) })
+	found.update(f)
 	return true
 }

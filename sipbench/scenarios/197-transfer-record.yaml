@@ -1,0 +1,75 @@
+name: transfer-record
+area: tracing
+description: >
+  Transfers on the call record and in kamailio_transfers_total: one the edge placed and the target answered, one that
+  was busy and fell back, and one passed to the Peer. Each record names the transfer's mode, target, Peer, outcome and
+  status, and whether the caller went back to the backend.
+requires: [proxy, fleet, mock, sip-trace, call-trace, cdr, edge-capture]
+timeoutMs: 90000
+peers:
+  - name: targets
+    sources: [runner]
+    destinations: [{endpoint: target, healthCheck: false}]
+  - name: takes-refer
+    sources: [mock]
+    refer: Pass
+    destinations: [{endpoint: mock, healthCheck: false}]
+routes:
+  - name: out
+    rules:
+      - name: targets
+        matches: [{number: {prefix: "+1555555"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: targets}]
+      - name: takes-refer
+        matches: [{number: {prefix: "+1555123"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: takes-refer}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+target:
+  routes:
+    "+15555550102": [{reject: {code: 486}}]
+backend:
+  routes:
+    to-target: {steps: [{answer: {}}, {wait: {ms: 500}}, {refer: {to: "+15555550101"}}]}
+    to-busy: {steps: [{answer: {}}, {wait: {ms: 500}}, {refer: {to: "+15555550102"}}]}
+    "+15551230001": {refer: {notify: 200, afterMs: 500}, steps: [{answer: {}}]}
+calls:
+  - id: answered
+    to: to-target
+    steps: [{wait: {ms: 4000}}, {hangup: {}}]
+    expect:
+      status: 200
+      cdr:
+        outcome: answered
+        hangup: caller
+        talked: true
+        transfers: [{mode: edge, kind: blind, target: "+15555550101", peer: targets, outcome: completed, sipStatus: 200}]
+  - id: fell-back
+    to: to-busy
+    steps: [{wait: {ms: 4000}}, {hangup: {}}]
+    expect:
+      status: 200
+      endedBy: local
+      cdr:
+        outcome: answered
+        hangup: caller
+        talked: true
+        transfers: [{mode: edge, kind: blind, target: "+15555550102", peer: targets, outcome: busy, sipStatus: 486, fallback: true}]
+  - id: passed
+    at: backend
+    to: "+15551230001"
+    from: "+15550100"
+    steps: [{wait: {ms: 500}}, {refer: {to: "+15555550199"}}, {wait: {ms: 2000}}, {hangup: {}}]
+    expect:
+      status: 200
+      referNotify: 200
+      cdr:
+        outcome: answered
+        hangup: callee
+        talked: true
+        transfers: [{mode: pass, kind: blind, target: "+15555550199", peer: takes-refer, outcome: completed, sipStatus: 200}]
+metrics:
+  - {query: 'sum(kamailio_transfers_total{peer="targets",mode="edge",outcome="completed"})', increase: 1}
+  - {query: 'sum(kamailio_transfers_total{peer="targets",mode="edge",outcome="busy"})', increase: 1}
+  - {query: 'sum(kamailio_transfers_total{peer="takes-refer",mode="pass",outcome="completed"})', increase: 1}

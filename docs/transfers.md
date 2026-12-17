@@ -1,14 +1,13 @@
 # Transfers
 
-Design for #52: transfers a backend asks for with a REFER (blind and attended), REFERs from the far end, and what
+Design for #52, built: transfers a backend asks for with a REFER (blind and attended), REFERs from the far end, and what
 the backend, the call record and the alerts learn about each one. It routes transfers through
 [the outbound path](outbound.md) (#51), by the same rules, and uses each [Peer](peers.md)'s `refer` flag (#48) to
 decide who carries a transfer out. The [review decisions](#decided-in-review) settled its questions on 2026-12-07.
 
-Today a backend's REFER is handled by FreeSWITCH's built-in blind transfer (`transfers.xml`): it answers `202`,
-sends `NOTIFY 200` at once, drops the backend, and bridges the caller to `TRANSFER_HOST`. If the target is busy or
-doesn't answer, the caller hears the fallback tone and is hung up. The backend has already been told the transfer
-worked. Headers the backend puts on the REFER are lost. A REFER passed to a peer is a bench-only `deflect`.
+Without it a backend's REFER got FreeSWITCH's built-in blind transfer: `202`, `NOTIFY 200` at once, the backend
+dropped, and a caller whose target was busy or didn't answer hung up on, with the backend already told the transfer
+worked.
 
 ## Requirements
 
@@ -21,15 +20,15 @@ design covers it and the sipbench scenario that checks it.
 | A peer that needs `+1` and its own host on the Refer-To | [Passed to the peer](#passed-to-the-peer) | `transfer-pass` |
 | User-to-User kept as a header on a passed REFER (PBX screen pops) | [Passed to the peer](#passed-to-the-peer) | `transfer-pass` |
 | A passed REFER to a short extension (`7555`) arrives untouched, with User-to-User | [Extensions](#extensions), [decision 10](#decided-in-review) | `transfer-pass` |
-| Replaces at the edge for a peer that needs it | [Replaces](#attended-transfers-and-replaces) (two readings, which one is still to confirm) | `transfer-attended`, `transfer-replaces-from-peer` |
+| Replaces at the edge for a peer that needs it | [Replaces](#attended-transfers-and-replaces) (two readings, which one is still to confirm) | `transfer-attended`, `transfer-from-peer` |
 | Bridged transfer with fallback: busy, no answer, `603`, unroutable | [The path](#the-path), [what a transfer can reach](#what-a-transfer-can-reach) | `transfer-edge-fallback` |
-| `202` and no `NOTIFY` counts as a failed transfer, with the caller kept if possible | [Passed to the peer](#passed-to-the-peer), [decision 2](#decided-in-review) | `transfer-pass-fallback` |
-| PSTN targets on that carrier handled at the edge | [Decision 3](#decided-in-review) | `transfer-pass-edge-prefix` |
-| A PBX family that can't take a blind REFER over third-party trunks: bridged transfer required | [A transfer back into the PBX](#a-transfer-back-into-the-pbx) | `transfer-pbx-hairpin`, `transfer-edge-fallback` |
+| `202` and no `NOTIFY` counts as a failed transfer, with the caller kept if possible | [Passed to the peer](#passed-to-the-peer), [decision 2](#decided-in-review) | `transfer-pass` |
+| PSTN targets on that carrier handled at the edge | [Decision 3](#decided-in-review) | `transfer-pass` |
+| A PBX family that can't take a blind REFER over third-party trunks: bridged transfer required | [A transfer back into the PBX](#a-transfer-back-into-the-pbx) | `transfer-headers`, `transfer-edge-fallback` |
 | A voice agent's conversation ID (`X-` header) and User-to-User on the REFER reach the new leg | [Context](#context-on-the-transfer-leg), [decision 1](#decided-in-review) | `transfer-headers` |
-| The IVR's User-to-User and caller name reach the new leg | [Context](#context-on-the-transfer-leg), [decision 9](#decided-in-review) (PBX peers set `callerName: Pass`) | `transfer-headers`, `transfer-pbx-hairpin` |
-| The target sees the original caller's number, per the route's caller ID policy | [Caller ID on a transfer](#caller-id-on-a-transfer), [decision 4](#decided-in-review) | `transfer-caller-id` |
-| A transfer back into the PBX the call went out through, passed or bridged | [A transfer back into the PBX](#a-transfer-back-into-the-pbx) | `transfer-pbx-hairpin` |
+| The IVR's User-to-User and caller name reach the new leg | [Context](#context-on-the-transfer-leg), [decision 9](#decided-in-review) (PBX peers set `callerName: Pass`) | `transfer-headers`, `transfer-pass` |
+| The target sees the original caller's number, per the route's caller ID policy | [Caller ID on a transfer](#caller-id-on-a-transfer), [decision 4](#decided-in-review) | `transfer-headers` |
+| A transfer back into the PBX the call went out through, passed or bridged | [A transfer back into the PBX](#a-transfer-back-into-the-pbx) | `transfer-pass`, `transfer-headers` |
 | Attended transfers, and a REFER from the far end | [Attended transfers](#attended-transfers-and-replaces), [far end](#a-refer-from-the-far-end) | `transfer-attended`, `transfer-from-peer` |
 | Outcomes on the call record, metrics by peer and outcome, an alert on a peer's failure rate | [Outcomes](#outcomes), [metrics and alerts](#metrics-and-alerts) | `transfer-record`; the alert by promtool |
 | The transfer leg gets the peer's own call handling (3xx, session timers) | [What a transfer can reach](#what-a-transfer-can-reach): #80 | #80's scenarios |
@@ -90,7 +89,7 @@ caller ──trunks──▶ FreeSWITCH ◀──backend leg── backend
 
 ### How FreeSWITCH holds the backend
 
-Read from mod_sofia at the pinned version (v1.11.4), not yet run:
+Read from mod_sofia at the pinned version (v1.11.4), and run in [the spike](../hack/spike-52/README.md):
 
 - With `confirm_blind_transfer` set on the transferor's channel, `sofia_handle_sip_i_refer` answers `202`, flags the
   transferee `CF_CONFIRM_BLIND_TRANSFER`, and parks the transferor (`park_timeout` 600 s) instead of sending
@@ -101,6 +100,12 @@ Read from mod_sofia at the pinned version (v1.11.4), not yet run:
 - The failure `NOTIFY` reads the status from the transferee's `sip_invite_failure_status`, and FreeSWITCH reads the
   reason phrase from the same variable, so the body is `SIP/2.0 486 486`. That is valid sipfrag, and backends read
   the code. Our build's patch reads the phrase from `sip_invite_failure_phrase` ([decision 1](#decided-in-review)).
+- Only the transferee's dialplan can ack. A transferee that ends first (the caller hangs up while the target rings,
+  or a peer sends its `NOTIFY 200` and its BYE together) would leave the backend with no `NOTIFY`, parked for 600 s.
+  Our second patch acks as the transferee's leg ends: `200` when the peer had reported it, else `487`. Then it ends
+  the backend's leg.
+- A refused REFER leaves only its code in the channel (`sip_refer_status_code`). The same patch keeps its phrase
+  (`sip_refer_status_phrase`), which is how the dialplan knows Kamailio's `403 Transfer At Edge` from a peer's `403`.
 - The first build step is a spike that runs this on `freeswitch:dev` against sipbench, before any operator code,
   as #44 did for Kamailio's modules.
 
@@ -245,7 +250,9 @@ call. FreeSWITCH bridges the caller straight to the consultation call's far end,
   consultation call (its "nightmare transfer"), at the Refer-To's address, which is that node's backend profile. The
   5080 ACL admits only backends, so the operator adds the fleet's own nodes to the list. The `backend` context
   refuses a node's INVITE that has no `Replaces` ([decision 8](#decided-in-review)).
-- **If the Replaces doesn't match** (the consultation call ended), the backend gets `NOTIFY 481` and keeps its call.
+- **If the Replaces doesn't match** (the consultation call ended), the backend gets a failure `NOTIFY` and keeps its
+  call. FreeSWITCH writes that one itself, as `403`.
+- **Kamailio doesn't count these.** It never sees the REFER's outcome. The call record has them.
 - **The Peer's `refer` doesn't apply.** A Refer-To with `Replaces` always takes this path. A peer can't resolve a
   dialog between our backend and our node.
 
@@ -267,21 +274,21 @@ platform has the colleague's phone take the user's place.
   confirms mod_sofia does this with no dialplan extension of ours.
 - **It is recorded as a transfer**, mode `replaces`, peer the sender, outcome `completed` or the refusal.
 - **The table lives in the active proxy.** After a failover, calls answered before it can't be replaced (`481`)
-  until they end. This is the same bounded trade-off as #51's admission counts.
+  until a re-INVITE from their node records them again. This is the same bounded trade-off as #51's admission counts.
 
 ## A REFER from the far end
 
-A peer (a PBX that called one of our numbers, say) can REFER our leg elsewhere. Today FreeSWITCH would transfer the
-backend's leg to the target with no checks.
+A peer (a PBX that called one of our numbers, say) can REFER our leg elsewhere.
 
 - **The edge carries it out, as a new call from that peer** ([decision 7](#decided-in-review)). The transfer leg goes
   to Kamailio with `X-Edge-Transfer: peer` and `X-Edge-Peer: <the peer>`, and Kamailio routes it by the inbound
   rules, as if the peer had called the Refer-To number. A peer can transfer a call only to where it could call
-  itself: another of our numbers, a fleet, or a Peer an inbound rule names. It can't reach the PSTN through us.
-- **The backend's leg is the transferee.** The target, a backend again, gets a new call with the named headers.
-  The old backend leg ends when the target answers.
+  itself: another of our numbers, a fleet, or a Peer an inbound rule names. It can't reach the PSTN through us. A number no inbound rule takes is refused (`403`),
+  even where a call to it would go to the fleet by `spec.dispatch`.
+- **The backend's leg is the transferee.** The target, a backend again, gets a new call with the named headers,
+  and the two talk once it answers.
 - **The peer's leg is parked and gets the `NOTIFY`** (`confirm_blind_transfer` on the trunks leg), so on a failure
-  the peer keeps its call to the old backend.
+  the peer keeps its call to the backend. On an answer it hangs up, or the edge ends its leg.
 
 ## A transfer back into the PBX
 
@@ -340,6 +347,7 @@ Kamailio sees every transfer: the transfer leg (edge and peer modes), and the pa
 | A backend has to | Because |
 | --- | --- |
 | Wait for the final `NOTIFY` before hanging up | The fallback needs its leg. A backend that hangs up after the `202` leaves the caller to the fleet's fallback |
+| Send the REFER once it's talking to the caller, not in the same instant as its `200 OK` | FreeSWITCH takes a few tens of milliseconds to connect the legs. A REFER before that still transfers the caller, but FreeSWITCH drops the backend's leg with no `NOTIFY`, so a failure has nothing to fall back to |
 | Put context in headers the fleet names, on the REFER or the original call | Only those headers, and User-to-User, cross to the transfer leg |
 | Use a Refer-To the edge can route: its own host, a number or a SIP user an outbound rule allows | Anything else is `unroutable` |
 | Place an attended transfer's consultation call through the edge | The edge can only replace a dialog it holds |
@@ -371,31 +379,23 @@ On top of [#51's list](outbound.md#what-a-peer-must-allow):
 
 ## sipbench
 
-The runner plays the backend and the caller, and peer mocks play the targets. The runner's own transfer target
-goes away: transfers reach a Peer mock through Kamailio, so concurrent runners no longer share `TRANSFER_HOST`.
-The mocks gain REFER handling: answer `202` and send a scripted `NOTIFY` (a status, after a delay, or none), and
-record the REFER's headers.
+The runner plays the caller, or the backend (`at: backend`) where the test is what the backend hears. The mock plays
+the other, or a Peer that takes a passed REFER and answers it as scripted (a refusal, or `202` and a `NOTIFY` with a
+status after a delay, or none). The targets are the runner's own, reached as a Peer through Kamailio.
 
 | Scenario | Checks |
 | --- | --- |
-| `transfer-edge-answered` | the backend's REFER reaches a Peer mock through the outbound rule; the backend gets `NOTIFY 200` only once the target answers; caller and target hear each other |
-| `transfer-edge-fallback` | busy, no answer, `603`, and an unroutable Refer-To (an unknown host, a number no rule allows): the backend gets `NOTIFY` with the status and hears the caller again |
-| `transfer-edge-caller-hangs-up` | the caller hangs up while the target rings; the backend gets `NOTIFY 487`; the outcome is `cancelled` |
-| `transfer-edge-limited` | a transfer over the Peer's cap gets `503 Peer Limit` and falls back |
-| `transfer-headers` | the conversation ID (from the REFER, and from the original call) and User-to-User reach the target; an unnamed `X-` header and an `X-Edge-*` on the REFER don't |
-| `transfer-caller-id` | with `Caller` the target sees the original caller and our number in `Diversion`; with `Rule`, the rule's number |
-| `transfer-pass` | a passed REFER reaches a mock that needs `+1` and its own host on the Refer-To; a PBX-shaped mock gets a REFER to extension `7555` untouched, with User-to-User as a header, from a fleet in `E164NoPlus` |
-| `transfer-pass-fallback` | the peer's `NOTIFY 486`, and a `202` with no `NOTIFY`: the backend gets the caller back, outcomes `busy` and `no_notify` |
-| `transfer-pass-edge-prefix` | on a `Pass` Peer, an extension is passed and a PSTN number is transferred at the edge |
-| `transfer-attended` | on one node, and across two nodes: the caller ends up with the consultation call's target, and both backend legs end; on a `Pass` Peer too, where the REFER isn't passed |
-| `transfer-replaces-from-peer` | a peer mock's INVITE with `Replaces` reaches the node holding the call and takes the old leg's place with the backend; an unknown Call-ID gets `481`; another Peer naming the call gets `403` |
-| `transfer-from-peer` | a peer's REFER to another of our numbers reaches that number's backend; a REFER to a PSTN number is refused and the peer keeps its call |
-| `transfer-pbx-hairpin` | a call out through a PBX mock transferred back into it: passed where the mock takes a REFER, bridged where it doesn't (two calls on the PBX's cap), with the conversation ID, User-to-User and the IVR's caller name arriving (`callerName: Pass`) |
+| `transfer-edge-answered` | the backend's REFER reaches a Peer through the outbound rule; the backend gets `NOTIFY 200` only once the target answers; caller and target hear each other |
+| `transfer-edge-fallback` | busy, no answer, `603`, an unknown host, a local `tel:`, a number no rule allows, and the Peer's cap: the backend gets `NOTIFY` with the status and hears the caller again; a caller who hangs up while the target rings gives `NOTIFY 487` |
+| `transfer-headers` | the conversation ID (from the REFER, and from the original call) and User-to-User reach the target; an unnamed `X-` header and an `X-Edge-*` on the REFER don't. With `Caller` the target sees the original caller, with a `Diversion`; with `Rule`, the rule's number. A call transferred back into the PBX it came from is bridged, with the caller's name (`callerName: Pass`) |
+| `transfer-pass` | a passed REFER reaches a Peer that needs `+1` and its own host on the Refer-To; a PBX gets a REFER to extension `7555` untouched, with User-to-User and the conversation ID as headers, while a number in its `referAtEdge` is transferred at the edge. The Peer's `NOTIFY 486`, no `NOTIFY`, and a refused REFER each give the backend its caller back |
+| `transfer-attended` | on one node (on a `Pass` Peer, where the REFER isn't passed), and across two: the caller ends up with the consultation call's target, and both backend legs end |
+| `transfer-from-peer` | a peer's INVITE with `Replaces` takes the old leg's place with the backend; an unknown Call-ID gets `481`; another Peer naming the call gets `403`. A peer's REFER to another of our numbers reaches that number's backend; one to a number outside is refused and the peer keeps its call |
 | `transfer-record` | the call record's `transfers` entry for an answered, a fallen-back and a passed transfer; `kamailio_transfers_total` follows |
 
-`30-blind-transfer` becomes `transfer-edge-answered`. The gap list in `sipbench/README.md` drops transfers from the
-far end and attended transfers. The conformance record's `i3f-5.2-refer` moves to covered, with progress and the
-final status in the `NOTIFY` and a leg placed toward a carrier peer.
+Every scenario with Peers costs a Kamailio reload each way, so each holds several of the cases. `make
+check-kamailio-behaviour` checks, against Kamailio alone, what one shared fleet can't: a fleet in `E164NoPlus`, and
+every outcome's count.
 
 ## Decided in review
 

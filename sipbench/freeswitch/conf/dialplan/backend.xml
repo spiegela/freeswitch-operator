@@ -12,6 +12,20 @@
       </condition>
     </extension>
 
+    <!-- An INVITE with Replaces (an attended transfer, from another of the fleet's nodes) is FreeSWITCH's own to
+         answer when the call it names is on this node. One that gets here names none. -->
+    <extension name="replaces-nothing">
+      <condition field="${sip_replaces_call_id}" expression="^.+$">
+        <action application="respond" data="481 Call/Transaction Does Not Exist"/>
+      </condition>
+    </extension>
+    <!-- The profile admits the fleet's own nodes for that alone (acl.conf.xml's "fleet-nodes"). -->
+    <extension name="not-a-backend">
+      <condition field="${acl(${sip_network_ip} backend)}" expression="^false$">
+        <action application="respond" data="403 Backends Only"/>
+      </condition>
+    </extension>
+
     <extension name="outbound">
       <condition field="destination_number" expression="^(.+)$">
         <!-- FreeSWITCH copies the backend's X- headers onto the leg out. X-Edge-* are the edge's: a backend can't
@@ -20,6 +34,12 @@
         <action application="unset" data="sip_h_X-Edge-To-Peer"/>
         <action application="unset" data="sip_h_X-Edge-Peer"/>
         <action application="unset" data="sip_h_X-Edge-Refer"/>
+        <action application="unset" data="sip_h_X-Edge-Transfer"/>
+        <!-- The backend's Call-ID, so the call tracer puts both legs in one trace and one call record, as on an
+             inbound call (trunks.xml). -->
+        <action application="set" data="sip_h_X-CID=${sip_call_id}"/>
+        <!-- Whose leg this is, for the transfers context: a REFER on it is a backend's. -->
+        <action application="set" data="edge_leg=backend"/>
         <!-- The caller ID is the From the backend sent: FreeSWITCH would otherwise take a P-Asserted-Identity's
              number, which the edge's caller ID check then sees instead (it strips the header either way). -->
         <action application="set" data="effective_caller_id_number=${sip_from_user}"/>
@@ -29,7 +49,10 @@
         <!-- A REFER from the backend transfers the far end's leg (transfers context); its own leg waits for the
              outcome, as on an inbound call. -->
         <action application="set" data="confirm_blind_transfer=true"/>
-        <action application="bridge" data="{force_transfer_context=transfers,force_transfer_dialplan=XML}sofia/trunks/$1@${kamailio_address}"/>
+        <!-- And the far end's REFER transfers this leg, the same way. -->
+        <action application="set" data="force_transfer_context=transfers"/>
+        <action application="set" data="force_transfer_dialplan=XML"/>
+        <action application="bridge" data="{force_transfer_context=transfers,force_transfer_dialplan=XML,confirm_blind_transfer=true}sofia/trunks/$1@${kamailio_address}"/>
         <!-- Reached only when the call failed: the peer's own status (or Kamailio's refusal) goes back to the
              backend, not FreeSWITCH's mapping of the hangup cause, with the Q.850 cause. -->
         <action application="set" data="proto_specific_hangup_cause=${last_bridge_proto_specific_hangup_cause}"/>

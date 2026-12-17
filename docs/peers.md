@@ -165,9 +165,8 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
 - **What FreeSWITCH needs to know travels in headers.** Kamailio removes any `X-Edge-*` header a peer sent, so a
   peer can't forge one. It then adds the peer's tag (`X-Edge-Peer`, built) and the flags FreeSWITCH acts on, such as
   `X-Edge-Refer: edge|pass` (built: on a call from the peer, and on the peer's answer to a call to it).
-  FreeSWITCH's dialplan reads them. With `edge`, it sets `force_transfer_context` and places the transfer itself,
-  as sipbench does today. With `pass`, it passes the REFER on to the peer (#80; sipbench's bench dialplan does it
-  for a call bridged to a Peer). Toward a peer, Kamailio removes them again.
+  FreeSWITCH's dialplan reads them. With `edge`, it places the transfer itself; with `pass`, it passes the REFER on
+  to the peer ([transfers](transfers.md)). Toward a peer, Kamailio removes them again.
 
 ### What #48 built
 
@@ -177,7 +176,8 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
   edge numbers are E.164: a call from a peer is normalised on the way in and written in the fleet's format on the
   way to a node; a call to a peer the other way round. The Request-URI, From, To, and a REFER's Refer-To and
   Referred-By all get it. A rule matches 4 to 15 digits only, so names (up to 20 characters), SIP user names and
-  short codes pass untouched.
+  short codes pass untouched. `extensionDigits` (0, the default, to 9) raises that minimum: a number of that many
+  digits or fewer is a PBX's extension, and no format touches it.
 - **`spec.hosts`**: `from` replaces the From host toward the peer (restored on the way back), `requestURI` the
   Request-URI and To host, while the call still goes to the peer's destination. A REFER passed to the peer gets
   them too: `requestURI` in its Refer-To, `from` in its Referred-By, with the Refer-To's headers (an embedded
@@ -189,7 +189,11 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
   the Peer's parent, and the challenge is passed back as before. The operator reads the Secret straight from the
   API server (its cache holds only the Secrets it labels), and again every minute while a Peer names one: a changed
   password reaches Kamailio within a minute.
-- **`spec.refer`** (`Edge`, the default, or `Pass`) is the `X-Edge-Refer` value above.
+- **`spec.refer`** (`Edge`, the default, or `Pass`) is the `X-Edge-Refer` value above. With `Pass`,
+  `spec.referAtEdge.prefixes` lists the E.164 prefixes whose transfers the edge places all the same, for a peer that
+  takes a REFER to its own extensions but not to the PSTN.
+- **`spec.callerName`** (`Remove`, the default, or `Pass`): whether the From's display name goes to the peer, on every
+  call to it. A PBX shows it; carriers look the name up themselves.
 - **Toward every peer** Kamailio sets `User-Agent: edge` and `Server: edge`, removes Organization, Warning and
   `X-Edge-*`, and replaces the SDP session name (`s=edge`).
 

@@ -8,7 +8,8 @@
 
     Who carries the transfer out is the transferee's peer's X-Edge-Refer (Kamailio sets it: on a call from a peer, or
     on a peer's answer to a call to it). With pass the REFER goes on to the peer, and the edge waits for its final
-    NOTIFY; otherwise the edge places the new call through Kamailio, by the outbound rules (X-Edge-Transfer: edge).
+    NOTIFY; otherwise the edge places the new call through Kamailio: a backend's transfer by the outbound rules
+    (X-Edge-Transfer: edge), a peer's by the inbound ones, as a call from it (X-Edge-Transfer: peer, X-Edge-Peer).
   -->
   <context name="transfers">
 
@@ -69,6 +70,14 @@
         <action application="park"/>
       </condition>
     </extension>
+    <!-- Kamailio refused to pass it: the Peer's referAtEdge lists the number, so the edge places this one. -->
+    <extension name="await-at-edge">
+      <condition field="destination_number" expression="^transfer-await$"/>
+      <condition field="${sip_refer_status_code} ${sip_refer_status_phrase}" expression="^403 Transfer At Edge$">
+        <action application="sched_cancel"/>
+        <action application="transfer" data="transfer-edge XML transfers"/>
+      </condition>
+    </extension>
     <extension name="await-refused">
       <condition field="destination_number" expression="^transfer-await$"/>
       <condition field="${sip_refer_status_code}" expression="^([3-6][0-9][0-9])$">
@@ -113,17 +122,32 @@
         <action application="set" data="call_timeout=$${transfer_ring_seconds}"/>
         <action application="set" data="bridge_pre_execute_aleg_app=blind_transfer_ack"/>
         <action application="set" data="bridge_pre_execute_aleg_data=true"/>
-        <action application="bridge" data="{sip_h_X-Edge-Transfer=edge,api_on_answer='sched_api +5 none uuid_kill ${blind_transfer_uuid}'}sofia/trunks/${transfer_user}@$${transfer_via}"/>
+        <action application="bridge" data="{${transfer_as},api_on_answer='sched_api +5 none uuid_kill ${blind_transfer_uuid}'}sofia/trunks/${transfer_user}@$${transfer_via}"/>
         <action application="transfer" data="transfer-failed XML transfers"/>
+      </condition>
+    </extension>
+
+    <!-- Whose REFER it is, for the leg Kamailio routes: a backend's, by its leg's edge_leg; a peer's, by the header
+         Kamailio puts on every REFER from one. The leg decides where it can: a backend could send the header. -->
+    <extension name="whose" continue="true">
+      <condition field="${uuid_getvar(${blind_transfer_uuid} edge_leg)}|${sip_h_X-Edge-Transfer}" expression="^(?!backend\|).*\|peer$">
+        <action application="set" data="transfer_as=sip_h_X-Edge-Transfer=peer,sip_h_X-Edge-Peer=${sip_h_X-Edge-Peer}" inline="true"/>
+        <anti-action application="set" data="transfer_as=sip_h_X-Edge-Transfer=edge" inline="true"/>
       </condition>
     </extension>
 
     <!-- Passed to the peer: the REFER goes on (deflect, returning at once), then the wait above. On a leg to a peer
          the peer's answer says (sip_rh_); the INVITE's header (sip_h_) only on a leg from one, as a leg to a peer
-         also carries the X-Edge-Refer of the call's first leg, copied on the bridge. -->
+         also carries the X-Edge-Refer of the call's first leg, copied on the bridge. Never to a backend, whose leg
+         carries that copy too. -->
     <extension name="pass">
-      <condition field="${sip_rh_X-Edge-Refer}|${sip_h_X-Edge-Refer}" expression="^(pass\|.*|\|pass)$"/>
+      <condition field="destination_number" expression="^(?!transfer-edge$)"/>
+      <condition field="${edge_leg}|${sip_rh_X-Edge-Refer}|${sip_h_X-Edge-Refer}" expression="^\|(pass\|.*|\|pass)$"/>
       <condition field="${sip_refer_to}" expression="^&lt;?(sips?:[^&gt;]+)&gt;?">
+        <!-- What an earlier transfer in the call left behind. -->
+        <action application="unset" data="sip_refer_status_code"/>
+        <action application="unset" data="sip_refer_status_phrase"/>
+        <action application="unset" data="sip_refer_target_status_code"/>
         <action application="set" data="sip_refer_continue_after_reply=true"/>
         <action application="sched_transfer" data="+$${transfer_notify_seconds} transfer-notify-timeout XML transfers"/>
         <action application="deflect" data="$1"/>

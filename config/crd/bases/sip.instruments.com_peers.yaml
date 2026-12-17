@@ -90,6 +90,16 @@ spec:
                 required:
                 - name
                 type: object
+              callerName:
+                default: Remove
+                description: |-
+                  callerName is what becomes of the caller's display name in every call to the peer: Remove, the peer gets the
+                  number alone (carriers use CNAM whatever is sent); Pass, the name goes too, for a PBX that shows it to the
+                  person answering.
+                enum:
+                - Remove
+                - Pass
+                type: string
               destinations:
                 description: |-
                   destinations are where calls to the peer go, in failover order: the first that is up takes each call, and a
@@ -209,6 +219,15 @@ spec:
                       this country.'
                     pattern: ^[1-9][0-9]{0,2}$
                     type: string
+                  extensionDigits:
+                    description: |-
+                      extensionDigits: a user of only digits, this many or fewer, is an extension, not a number: no format rule
+                      touches it, so a PBX's 7555 stays 7555 in a call's Request-URI and To and in a REFER's Refer-To and
+                      Referred-By. The fleet's format is applied too, so set its own extensionDigits with this one. 0 (the default): only 3 digits or fewer pass as they are.
+                    format: int32
+                    maximum: 9
+                    minimum: 0
+                    type: integer
                   inbound:
                     default: E164
                     description: inbound is how the peer writes numbers in what it
@@ -263,6 +282,25 @@ spec:
                 - Edge
                 - Pass
                 type: string
+              referAtEdge:
+                description: |-
+                  referAtEdge takes some transfers back from a Pass Peer: those to the numbers it lists are placed by the edge,
+                  as with refer Edge, for a peer that carries out a transfer to its own extensions but not to the PSTN.
+                properties:
+                  prefixes:
+                    description: |-
+                      prefixes of the Refer-To numbers (E.164) the edge transfers itself. An extension, or any user that isn't an
+                      E.164 number, matches none and is passed.
+                    items:
+                      pattern: ^\+[0-9]{1,15}$
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - prefixes
+                type: object
               sources:
                 description: |-
                   sources the peer's signaling comes from: CIDRs (IPv4 or IPv6; a single address is a /32 or /128) or DNS names.

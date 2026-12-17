@@ -188,6 +188,15 @@ spec:
                           is in this country.'
                         pattern: ^[1-9][0-9]{0,2}$
                         type: string
+                      extensionDigits:
+                        description: |-
+                          extensionDigits: a user of only digits, this many or fewer, is an extension, not a number: no format rule
+                          touches it, so a PBX's 7555 stays 7555 in a call's Request-URI and To and in a REFER's Refer-To and
+                          Referred-By. Set it on the fleets that call or transfer to a PBX's extensions, and on that Peer. 0 (the default): only 3 digits or fewer pass as they are.
+                        format: int32
+                        maximum: 9
+                        minimum: 0
+                        type: integer
                       format:
                         description: format the fleet writes and takes numbers in.
                         enum:

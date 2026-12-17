@@ -1,0 +1,124 @@
+name: transfer-edge-fallback
+area: transfers
+description: >
+  Transfers the edge places that fail: the target is busy (486), declines (603) or never answers (480 once the fleet's
+  ringSeconds are up); the Refer-To names a host that isn't the edge's, or a local tel: number (404); no outbound rule
+  allows the number (Kamailio's 403); or the Peer already has its one call (503). Each time the backend gets NOTIFY
+  with that status and no sooner, its leg is bridged to the caller again, and the caller hears it: the 1800 Hz the
+  backend plays after its REFER. A caller who hangs up while the target rings ends the transfer: the backend gets
+  NOTIFY 487.
+requires: [proxy, fleet, mock]
+long: true
+timeoutMs: 120000
+peers:
+  - name: targets
+    sources: [runner]
+    destinations: [{endpoint: target, healthCheck: false}]
+  - name: one-call
+    sources: [192.0.2.11/32]
+    maxCalls: 1
+    destinations: [{endpoint: target, healthCheck: false}]
+routes:
+  - name: transfers
+    rules:
+      - name: targets
+        matches: [{number: {prefix: "+1555555010"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: targets}]
+      - name: one-call
+        matches: [{number: {prefix: "+1555555011"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: one-call}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+target:
+  steps: [{answer: {}}, {wait: {ms: 20000}}]
+  routes:
+    "+15555550101": [{ring: {ms: 500}}, {reject: {code: 486}}]
+    "+15555550102": [{ring: {ms: 500}}, {reject: {code: 603}}]
+    "+15555550103": [{ring: {ms: 0}}]
+backend:
+  routes:
+    # Each speaks (1000 Hz), transfers, and after the failed transfer speaks again (1800 Hz).
+    to-busy: {steps: [{answer: {}}, {tone: {hz: 1000, ms: 500}}, {refer: {to: "+15555550101"}}, {wait: {ms: 2500}}, {tone: {hz: 1800, ms: 1500}}]}
+    to-decline: {steps: [{answer: {}}, {tone: {hz: 1000, ms: 500}}, {refer: {to: "+15555550102"}}, {wait: {ms: 2500}}, {tone: {hz: 1800, ms: 1500}}]}
+    to-noanswer: {steps: [{answer: {}}, {tone: {hz: 1000, ms: 500}}, {refer: {to: "+15555550103"}}, {wait: {ms: 10000}}, {tone: {hz: 1800, ms: 1500}}]}
+    to-elsewhere: {steps: [{answer: {}}, {tone: {hz: 1000, ms: 500}}, {refer: {to: "sip:+15555550101@elsewhere.test"}}, {wait: {ms: 1500}}, {tone: {hz: 1800, ms: 1500}}]}
+    to-local-tel: {steps: [{answer: {}}, {tone: {hz: 1000, ms: 500}}, {refer: {to: "tel:5550101"}}, {wait: {ms: 1500}}, {tone: {hz: 1800, ms: 1500}}]}
+    to-no-rule: {steps: [{answer: {}}, {tone: {hz: 1000, ms: 500}}, {refer: {to: "+447700900123"}}, {wait: {ms: 1500}}, {tone: {hz: 1800, ms: 1500}}]}
+    to-one-call: {steps: [{answer: {}}, {tone: {hz: 1000, ms: 500}}, {refer: {to: "+15555550110"}}, {wait: {ms: 1500}}, {tone: {hz: 1800, ms: 1500}}]}
+calls:
+  - id: busy
+    to: to-busy
+    steps: [{wait: {ms: 6000}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1000, 1800]
+      endedBy: local
+      backend: {referAccepted: true, referNotify: 486, referNotifyMs: {min: 500, max: 2500}, endedBy: remote}
+  - id: declined
+    to: to-decline
+    steps: [{wait: {ms: 6000}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1000, 1800]
+      endedBy: local
+      backend: {referAccepted: true, referNotify: 603, endedBy: remote}
+  - id: no-answer
+    to: to-noanswer
+    steps: [{wait: {ms: 14000}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1000, 1800]
+      endedBy: local
+      backend: {referAccepted: true, referNotify: 480, referNotifyMs: {min: 7000, max: 10000}, endedBy: remote}
+  - id: unknown-host
+    to: to-elsewhere
+    startMs: 7000
+    steps: [{wait: {ms: 5000}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1000, 1800]
+      endedBy: local
+      backend: {referAccepted: true, referNotify: 404, endedBy: remote}
+  - id: local-tel
+    to: to-local-tel
+    startMs: 7000
+    steps: [{wait: {ms: 5000}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1000, 1800]
+      endedBy: local
+      backend: {referAccepted: true, referNotify: 404, endedBy: remote}
+  - id: no-rule
+    to: to-no-rule
+    startMs: 7000
+    steps: [{wait: {ms: 5000}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1000, 1800]
+      endedBy: local
+      backend: {referAccepted: true, referNotify: 403, endedBy: remote}
+  - id: caller-hangs-up
+    to: to-noanswer
+    startMs: 15000
+    steps: [{wait: {ms: 4000}}, {hangup: {}}]
+    expect:
+      status: 200
+      endedBy: local
+      backend: {referAccepted: true, referNotify: 487, endedBy: remote}
+      target: {answered: false}
+  # The Peer's one call, and a second transfer to it meanwhile.
+  - id: takes-the-peer
+    to: to-one-call
+    startMs: 20000
+    steps: [{wait: {ms: 8000}}, {hangup: {}}]
+    expect: {status: 200, backend: {referAccepted: true, referNotify: 200}, target: {answered: true}}
+  - id: over-the-cap
+    to: to-one-call
+    startMs: 22500
+    steps: [{wait: {ms: 5000}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1000, 1800]
+      endedBy: local
+      backend: {referAccepted: true, referNotify: 503, endedBy: remote}

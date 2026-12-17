@@ -50,6 +50,8 @@ type Route struct {
 	// Registrar keeps registrations for the user and sends its calls on to them; Steps then run on the caller's
 	// leg once a contact has answered.
 	Registrar *Registrar `yaml:"registrar,omitempty" json:"registrar,omitempty"`
+	// Refer answers a REFER as scripted, instead of carrying it out (see Require.ReferTo).
+	Refer *Refer `yaml:"refer,omitempty" json:"refer,omitempty"`
 }
 
 // Validate checks the route's script and peer settings.
@@ -62,6 +64,11 @@ func (r Route) Validate() error {
 	}
 	if r.Challenge != nil {
 		if err := r.Challenge.validate(); err != nil {
+			return err
+		}
+	}
+	if r.Refer != nil {
+		if err := r.Refer.validate(); err != nil {
 			return err
 		}
 	}
@@ -143,11 +150,16 @@ type Server struct {
 	// shortcut: a call never retried leaves its count here until /reset; bound it if the mock ever runs for long
 	// under real traffic.
 	challenged map[string]int
-	// requires holds each call's peer rules while it is up, by dialog ID, for the REFERs sent in it.
-	requires map[string]*Require
+	// up holds each call while it is up, by dialog ID, with its route, for the REFERs sent in it.
+	up map[string]upCall
 
 	// Diago places the calls registrar routes send on to their contacts. Set it before serving.
 	Diago *diago.Diago
+}
+
+type upCall struct {
+	d     *diago.DialogServerSession
+	route Route
 }
 
 // NewServer starts from cfg; POST /reset returns to it.
@@ -157,7 +169,7 @@ func NewServer(cfg *Config, log *slog.Logger) *Server {
 	}
 	return &Server{log: log, initial: cfg.clone(), cfg: cfg.clone(), store: &uas.Store{}, runs: map[string]map[string]Route{},
 		bindings: map[string]map[string][]binding{}, challenged: map[string]int{},
-		requires: map[string]*Require{}}
+		up: map[string]upCall{}}
 }
 
 // Store exposes the call records.
@@ -240,11 +252,11 @@ func (s *Server) HandleCall(d *diago.DialogServerSession) {
 		}
 	}
 	s.mu.Lock()
-	s.requires[d.ID] = route.Require
+	s.up[d.ID] = upCall{d, route}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		delete(s.requires, d.ID)
+		delete(s.up, d.ID)
 		s.mu.Unlock()
 	}()
 	hold := time.Duration(cfg.HoldMs) * time.Millisecond
@@ -276,15 +288,21 @@ func (s *Server) onRefer(d *diago.DialogServerSession) func(*diago.DialogClientS
 	}
 }
 
-// ReferMiddleware refuses a REFER whose Refer-To its call's route doesn't take (Require.ReferTo) before diago
-// accepts it. Pass it to diago.WithServerRequestMiddleware.
+// ReferMiddleware records each REFER, and answers it where its call's route says how (Route.Refer) or doesn't take
+// its Refer-To (Require.ReferTo), before diago accepts it. Pass it to diago.WithServerRequestMiddleware.
 func (s *Server) ReferMiddleware(next sipgo.RequestHandler) sipgo.RequestHandler {
 	return func(req *sip.Request, tx sip.ServerTransaction) {
 		if req.Method == sip.REFER {
 			id, _ := sip.DialogIDFromRequestUAS(req)
 			s.mu.RLock()
-			r := s.requires[id]
+			c := s.up[id]
 			s.mu.RUnlock()
+			s.store.AddRefer(id, req)
+			if c.route.Refer != nil {
+				c.route.Refer.answer(c.d, req, tx, s.store, s.log)
+				return
+			}
+			r := c.route.Require
 			var to sip.Uri
 			ps := sip.NewParams()
 			if h := req.GetHeader("Refer-To"); h != nil {

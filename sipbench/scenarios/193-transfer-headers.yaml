@@ -1,0 +1,99 @@
+name: transfer-headers
+area: transfers
+description: >
+  What reaches a transfer's target. The caller, Ada at +15555550123, comes in from a PBX. The target sees her number
+  and our number in Diversion, or with setCallerID.transfers: Rule the rule's own number and no Diversion; never her
+  name, and none of the edge's headers. The conversation ID and User-to-User on the REFER win over the original
+  call's; without any, the original call's goes; an X- header the fleet doesn't list, and an X-Edge-* a backend
+  writes, stay home. A transfer back to the PBX's own extension (a hairpin: its call in and the new one) is bridged at
+  the edge, and as the PBX asks for names (callerName: Pass), Ada's reaches the extension too, with User-to-User from
+  the Refer-To URI.
+requires: [proxy, fleet, mock]
+timeoutMs: 90000
+peers:
+  - name: pbx
+    sources: [runner]
+    callerName: Pass
+    destinations: [{endpoint: mock, healthCheck: false}]
+  - name: carrier
+    sources: [192.0.2.11/32]
+    destinations: [{endpoint: target, healthCheck: false}]
+routes:
+  - name: transfers
+    rules:
+      - name: caller
+        matches: [{number: {prefix: "+15555550101"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: carrier}]
+      - name: rule
+        matches: [{number: {prefix: "+15555550102"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100", transfers: Rule}}]
+        backendRefs: [{kind: Peer, name: carrier}]
+      - name: extension
+        matches: [{user: {exact: "7555"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: pbx}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+backend:
+  routes:
+    own-headers:
+      steps:
+        - answer: {}
+        - wait: {ms: 500}
+        - refer:
+            to: "+15555550101"
+            headers: {X-Conversation-Id: from-the-refer, User-to-User: 56a390f3;encoding=hex, X-Private: "1", X-Edge-Route: forged}
+    no-headers: {steps: [{answer: {}}, {wait: {ms: 500}}, {refer: {to: "+15555550102"}}]}
+    hairpin: {steps: [{answer: {}}, {wait: {ms: 500}}, {refer: {to: "sip:7555@{{edge}}?User-to-User=56a390f3%3Bencoding%3Dhex"}}]}
+    # The PBX's extension.
+    "7555": {steps: [{answer: {}}, {tone: {hz: 1800, ms: 2000}}]}
+calls:
+  - id: as-the-caller
+    to: own-headers
+    from: "+15555550123"
+    fromName: Ada
+    headers: {X-Conversation-Id: from-the-call}
+    steps: [{wait: {ms: 4000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {referNotify: 200}
+      target:
+        answered: true
+        from: "+15555550123"
+        fromName: ""
+        headers: {X-Conversation-Id: from-the-refer, User-to-User: 56a390f3;encoding=hex, Diversion: ""}
+        noHeaders: [X-Private, X-Edge-Route, X-Edge-Transfer, X-Edge-Peer, X-Edge-Refer, X-Edge-To-Peer]
+  - id: as-the-rule
+    to: no-headers
+    from: "+15555550123"
+    fromName: Ada
+    headers: {X-Conversation-Id: from-the-call, X-Private: "1"}
+    startMs: 5000
+    steps: [{wait: {ms: 4000}}, {hangup: {}}]
+    expect:
+      status: 200
+      backend: {referNotify: 200}
+      target:
+        answered: true
+        from: "+15550100"
+        fromName: ""
+        headers: {X-Conversation-Id: from-the-call}
+        noHeaders: [X-Private, Diversion, User-to-User]
+  - id: hairpin
+    to: hairpin
+    from: "+15555550123"
+    fromName: Ada
+    headers: {X-Conversation-Id: from-the-call}
+    startMs: 10000
+    steps: [{wait: {ms: 4000}}, {hangup: {}}]
+    expect:
+      status: 200
+      tonesHeard: [1800]
+      # The last of the two legs the mock had: the extension's.
+      backend:
+        calls: 2
+        answered: true
+        from: "+15555550123"
+        fromName: Ada
+        headers: {X-Conversation-Id: from-the-call, User-to-User: 56a390f3;encoding=hex}
+        noHeaders: [X-Edge-Transfer, X-Edge-Peer]
