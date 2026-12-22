@@ -783,6 +783,15 @@ func (r *FreeswitchClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: f.Namespace, Name: f.Name}})
 			}
 		}
+		// The fleets whose calls out go to the proxy pod it names (proxyPodAddress).
+		var proxies sipv1alpha1.KamailioClusterList
+		if err := r.List(ctx, &proxies, client.InNamespace(o.GetNamespace())); err == nil {
+			for i := range proxies.Items {
+				if kamailioRouteName(&proxies.Items[i]) == svc {
+					out = append(out, dispatchedFleets(&proxies.Items[i])...)
+				}
+			}
+		}
 		return out
 	})
 
