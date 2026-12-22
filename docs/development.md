@@ -124,7 +124,8 @@ What the move dropped:
   inbound RTP on a flush. Not seen to matter for a relaying edge: the bench's audio checks pass on both builds.
 - **JSON event trimming (`switch_event.c`)**, for jambonz. The exporter subscribes to plain events, so nothing here.
 - **`mod_opusfile` forced to 48 kHz.** Ogg Opus files now play at their own rate. The edge plays none.
-- `mod_avmd`, `mod_httapi` and `mod_conference` patches: modules the edge doesn't load. The RED frame cap
+- `mod_avmd`, `mod_httapi` and `mod_conference` patches: the edge loads only `mod_httapi`, stock, for
+  [IVR applications](ivr.md). The RED frame cap
   (`switch_core_media.c`) is upstream in 1.11.4.
 
 ## The report card

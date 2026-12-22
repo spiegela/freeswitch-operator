@@ -1,4 +1,5 @@
-# One image with the bench binaries: sipbench (the runner), mockbackend, and lkagent (a stand-in LiveKit agent).
+# One image with the bench binaries: sipbench (the runner), mockbackend, lkagent (a stand-in LiveKit agent) and
+# mockivr (an IVR application).
 # The build stage runs on the build machine's own platform and cross-compiles for the target.
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 ARG TARGETOS
@@ -13,7 +14,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     export CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
  && go build -trimpath -ldflags="-s -w" -o /out/sipbench ./cmd/sipbench \
  && go build -trimpath -ldflags="-s -w" -o /out/mockbackend ./cmd/mockbackend \
- && go build -trimpath -ldflags="-s -w" -o /out/lkagent ./cmd/lkagent
+ && go build -trimpath -ldflags="-s -w" -o /out/lkagent ./cmd/lkagent \
+ && go build -trimpath -ldflags="-s -w" -o /out/mockivr ./cmd/mockivr
 
 FROM alpine:3.22
 # tc and ip impair the runner's own traffic for the netem scenarios, and need NET_ADMIN, which only the runner's

@@ -15,5 +15,7 @@
     <!-- Voice detectors for barge-in (BARGE_IN_VAD=freeswitch; vars.xml): the project's own (images/freeswitch), with
          Silero's model at /usr/local/share/speech_detect/silero_vad.onnx. -->
     <load module="mod_speech_detect"/>
+    <!-- IVR applications over HTTP (httapi.conf.xml). A fleet that runs none can leave it out. -->
+    <load module="mod_httapi"/>
   </modules>
 </configuration>

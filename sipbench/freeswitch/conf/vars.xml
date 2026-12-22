@@ -24,6 +24,8 @@
   <X-PRE-PROCESS cmd="exec-set" data="backend_host=/bin/sh /usr/local/freeswitch/conf/bin/env.sh BACKEND_HOST mockbackend:5060"/>
   <!-- Where calls to "lk<number>" go: LiveKit SIP, where an agent answers. The backend when unset. host[:port] -->
   <X-PRE-PROCESS cmd="exec-set" data="livekit_host=/bin/sh /usr/local/freeswitch/conf/bin/env.sh LIVEKIT_HOST $${backend_host}"/>
+  <!-- The IVR application (docs/ivr.md): the URL its calls are driven from, a Service of its own. -->
+  <X-PRE-PROCESS cmd="exec-set" data="ivr_url=/bin/sh /usr/local/freeswitch/conf/bin/env.sh IVR_URL http://mockivr:8090/ivr"/>
   <!-- Where calls the backend places go out: the Kamailio that dispatches to this fleet, from the operator; none when
        there is none (compose), and they're refused. -->
   <X-PRE-PROCESS cmd="exec-set" data="kamailio_address=/bin/sh /usr/local/freeswitch/conf/bin/podinfo.sh kamailio-address none"/>

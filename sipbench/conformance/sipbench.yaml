@@ -841,3 +841,24 @@ cases:
     expect: An INVITE to a node's 5080 from a pod that isn't a backend, on a node with none, gets 403.
     status: covered
     scenarios: [raw-backend-only-from-backends]
+
+  - id: sb-ivr-app
+    ref: ivr-app
+    title: An IVR application drives a call over HTTP and transfers it
+    area: dtmf
+    component: edge
+    expect: >
+      A route gives a number to an application, which plays a prompt, collects keys and transfers the caller, bridged,
+      by the outbound rules. The target gets the caller's X- headers and none of the edge's.
+    status: covered
+    scenarios: [ivr-app]
+
+  - id: sb-ivr-app-missing
+    ref: ivr-app-missing
+    title: An IVR application that can't be reached gets the fallback
+    area: error-handling
+    component: edge
+    expect: The caller hears the fallback and is hung up on; the call doesn't reach the backend instead.
+    status: partial
+    gap: The scenario names an application with no httapi profile; one that is down or times out isn't checked.
+    scenarios: [ivr-app-missing]
