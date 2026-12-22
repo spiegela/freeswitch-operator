@@ -27,7 +27,7 @@ calls:
       status: 200
       backend: {answered: true, otherNodeThan: a}
       cdr: {outcome: answered, hangup: caller, sipStatus: 200, legs: [200, 200], failovers: 0, talked: true}
-  # Sent to a's node, dark: answered by b's after Kamailio's 5 s.
+  # Sent to a's node, dark: answered by b's after Kamailio's 5 s (its timer ticks every 1/16 s, so up to that early).
   - id: c
     to: agent
     startAfter: dark
@@ -35,7 +35,7 @@ calls:
     expect:
       status: 200
       backend: {answered: true, otherNodeThan: a}
-      cdr: {outcome: answered, hangup: caller, sipStatus: 200, legs: [200, 200], failovers: 1, minSetupMs: 5000,
+      cdr: {outcome: answered, hangup: caller, sipStatus: 200, legs: [200, 200], failovers: 1, minSetupMs: 4900,
         talked: true}
 actions:
   # Dark for longer than c's failover and the operator's (as node-blip-mid-call's node is).
