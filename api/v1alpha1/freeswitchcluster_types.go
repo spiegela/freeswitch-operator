@@ -43,12 +43,13 @@ const (
 	// volume, for the backend profile's ACL; readiness reloads FreeSWITCH's ACLs when it changes.
 	BackendSourcesAnnotation = "sip.instruments.com/backend-sources"
 	// KamailioAddressAnnotation is set by the operator on each FreeSWITCH pod: where the fleet sends the calls its
-	// backends place, the signaling address of the KamailioCluster dispatching to it (the address the active proxy
-	// holds), or "none". The pod reads it from its downward-API volume.
+	// backends place: the signaling address of the KamailioCluster dispatching to it (the address the active proxy
+	// holds), the address of the pod holding it where a cloud translates it to another on the node, or "none". The pod
+	// reads it from its downward-API volume.
 	KamailioAddressAnnotation = "sip.instruments.com/kamailio-address"
 	// TransfersAnnotation is set by the operator on each FreeSWITCH pod: spec.transfers as lines of name=value
-	// (ring, notify, hosts), and the fleet's own addresses (nodes). The pod reads it from its downward-API volume at
-	// the readiness reload, so a change doesn't roll the fleet.
+	// (ring, notify, hosts: its own and the proxy's signaling addresses), and the fleet's own addresses (nodes). The
+	// pod reads it from its downward-API volume at the readiness reload, so a change doesn't roll the fleet.
 	TransfersAnnotation = "sip.instruments.com/transfers"
 	// AgentBindAddressesAnnotation is set by the address agent on its own pod: the pools' bind addresses its node
 	// has on an interface, comma-separated and sorted.

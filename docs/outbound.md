@@ -37,7 +37,10 @@ backend ──INVITE sip:+15551230000@node:5080──▶ FreeSWITCH (backend pro
 
 - **The backend context bridges every call to Kamailio** at the signaling address of the `KamailioCluster` that
   dispatches to the fleet (the first, by name, should several; its `status.signalingAddresses[0]`, the pool address
-  the active proxy holds, which moves with a failover). The operator writes it on each FreeSWITCH pod, as it does
+  the active proxy holds, which moves with a failover). Where a cloud translates that address to a bind address of its
+  own (an AWS pool with `privateAddress: Secondary`), it is the node address of the pod holding it instead, rewritten
+  when another pod takes it over: the public address would take the call out of the network and back through the
+  firewall, from an address Kamailio doesn't know as a node's. The operator writes it on each FreeSWITCH pod, as it does
   Kamailio's sources (`sip.instruments.com/kamailio-address`, reaching the pod as `FS_KAMAILIO_ADDRESS_FILE`; `none`
   when no KamailioCluster dispatches to the fleet, and the context then answers `503 Outbound Not Configured`).
   Kamailio sees a request from one of its nodes.
@@ -354,7 +357,9 @@ Aaron approved the recommended answer to each question on 2026-12-04. The reason
 5. **FreeSWITCH sends a backend's call to the `KamailioCluster`'s signaling address,** written on each pod. The pool
    address is the one stable address of the active proxy and follows it without the operator acting on a failover.
    If the address agent's translation gets in the way on AWS, the fallback is the active proxy's private address,
-   rewritten on each failover.
+   rewritten on each failover. It does: the first call out on AWS (2026-12-22) timed out, so a `Secondary` pool uses
+   the fallback. A `Primary` pool still gets the signaling address, and calls out through one are untested: Kamailio
+   has one listener there, whose Record-Route names the public address on both sides.
    *Rejected:* the `kamailio-sip` Service, which can pick a standby that has no address to send from.
 6. **Dial codes: digits 1–8, the longest known code, with nothing between the code and the number. Unconfirmed
    assumption.** This is what's built, and it stays an assumption until the eONE team confirms what eONE sends. If

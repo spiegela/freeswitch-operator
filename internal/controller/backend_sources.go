@@ -89,21 +89,55 @@ func (r *FreeswitchClusterReconciler) backendSources(ctx context.Context, fsc *s
 	return slices.Compact(out), next, nil
 }
 
-// kamailioAddress is the KamailioAddressAnnotation value for a fleet: the signaling address of the KamailioCluster
-// that dispatches to it (by name, the first, should several), which the active proxy holds; or none.
-func kamailioAddress(ctx context.Context, c client.Reader, namespace, fleet string) (string, error) {
+// kamailioAddress is the KamailioAddressAnnotation value for a fleet: where to reach the active proxy of the
+// KamailioCluster that dispatches to it (by name, the first, should several), or none; and that proxy's signaling
+// addresses. It is the signaling address itself, which the active proxy holds, unless a cloud translates that to
+// another one on the node (its pool's bindAddress): the way there leaves the network and comes back through the
+// firewall, from an address Kamailio doesn't know as a node's. Then it is the address of the pod holding it.
+func kamailioAddress(ctx context.Context, c client.Reader, namespace, fleet string) (string, []string, error) {
 	var kcs sipv1alpha1.KamailioClusterList
 	if err := c.List(ctx, &kcs, client.InNamespace(namespace)); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	slices.SortFunc(kcs.Items, func(a, b sipv1alpha1.KamailioCluster) int { return strings.Compare(a.Name, b.Name) })
-	for _, kc := range kcs.Items {
+	for i := range kcs.Items {
+		kc := &kcs.Items[i]
 		if slices.ContainsFunc(kc.Spec.Dispatch, func(d sipv1alpha1.DispatchTarget) bool { return d.FreeswitchCluster == fleet }) &&
 			len(kc.Status.SignalingAddresses) > 0 {
-			return kc.Status.SignalingAddresses[0], nil
+			addr, err := proxyPodAddress(ctx, c, kc, kc.Status.SignalingAddresses[0])
+			return addr, kc.Status.SignalingAddresses, err
 		}
 	}
-	return none, nil
+	return none, nil, nil
+}
+
+// proxyPodAddress is the address of the proxy pod holding a signaling address that is translated to a bind address of
+// its own, or else the signaling address. It is read from the route EndpointSlice, where the bind address's name
+// points (buildKamailioRouteSlice), so it stays at the last pod while none holds the address.
+func proxyPodAddress(ctx context.Context, c client.Reader, kc *sipv1alpha1.KamailioCluster, signaling string) (string, error) {
+	name := addressPoolName(kc.Spec.ExternalAddress)
+	if name == "" {
+		return signaling, nil
+	}
+	var pool sipv1alpha1.SIPAddressPool
+	if err := c.Get(ctx, types.NamespacedName{Name: name}, &pool); err != nil {
+		return signaling, client.IgnoreNotFound(err)
+	}
+	i := slices.IndexFunc(pool.Status.Addresses, func(a sipv1alpha1.PoolAddress) bool { return a.Address == signaling })
+	if i < 0 || pool.Status.Addresses[i].BindAddress == "" || pool.Status.Addresses[i].BindAddress == signaling {
+		return signaling, nil
+	}
+	var slice discoveryv1.EndpointSlice
+	if err := c.Get(ctx, types.NamespacedName{Namespace: kc.Namespace, Name: kamailioRouteName(kc)}, &slice); err != nil {
+		return signaling, client.IgnoreNotFound(err)
+	}
+	label := bindAddressLabel(pool.Status.Addresses[i].BindAddress)
+	for _, ep := range slice.Endpoints {
+		if ep.Hostname != nil && *ep.Hostname == label && len(ep.Addresses) > 0 {
+			return ep.Addresses[0], nil
+		}
+	}
+	return signaling, nil
 }
 
 // transferTimes are spec.transfers' ringSeconds and notifySeconds, with the API's defaults when unset.
@@ -118,16 +152,18 @@ func transferTimes(t *sipv1alpha1.FleetTransfers) (ring, notify int32) {
 	return ring, notify
 }
 
-// transfersInfo is the TransfersAnnotation value for spec.transfers: ring, notify and hosts, as bin/transfers.sh in
-// the FreeSWITCH config reads them, and nodes, the fleet's own addresses, for bin/kamailio-acl.sh: one node finishes
-// an attended transfer whose other call is on another by sending it an INVITE with Replaces.
-func transfersInfo(t *sipv1alpha1.FleetTransfers, pods []corev1.Pod) string {
+// transfersInfo is the TransfersAnnotation value for spec.transfers: ring, notify and hosts (its own, then the proxy's
+// signaling addresses, which peers name in Refer-To), as bin/transfers.sh in the FreeSWITCH config reads them, and
+// nodes, the fleet's own addresses, for bin/kamailio-acl.sh: one node finishes an attended transfer whose other call
+// is on another by sending it an INVITE with Replaces.
+func transfersInfo(t *sipv1alpha1.FleetTransfers, signaling []string, pods []corev1.Pod) string {
 	ring, notify := transferTimes(t)
-	hosts := ""
+	var hosts []string
 	if t != nil {
-		hosts = strings.Join(t.Hosts, " ")
+		hosts = append(hosts, t.Hosts...)
 	}
-	return fmt.Sprintf("ring=%d\nnotify=%d\nhosts=%s\nnodes=%s", ring, notify, hosts, strings.Join(nodeAddresses(pods), " "))
+	hosts = append(hosts, signaling...)
+	return fmt.Sprintf("ring=%d\nnotify=%d\nhosts=%s\nnodes=%s", ring, notify, strings.Join(hosts, " "), strings.Join(nodeAddresses(pods), " "))
 }
 
 // nodeAddresses are the fleet's pods' addresses and their nodes' (which a network that masquerades shows instead),
@@ -168,14 +204,14 @@ func syncPodAnnotation(ctx context.Context, c client.Client, pods []corev1.Pod, 
 // syncOutboundAnnotations writes on each pod where its backends' calls go (the Kamailio address) and who may place
 // them (the backend sources), and the sources in status. It returns when to look again.
 func (r *FreeswitchClusterReconciler) syncOutboundAnnotations(ctx context.Context, fsc *sipv1alpha1.FreeswitchCluster, pods []corev1.Pod, status *sipv1alpha1.FreeswitchClusterStatus) (time.Duration, error) {
-	addr, err := kamailioAddress(ctx, r.Client, fsc.Namespace, fsc.Name)
+	addr, signaling, err := kamailioAddress(ctx, r.Client, fsc.Namespace, fsc.Name)
 	if err != nil {
 		return 0, err
 	}
 	if err := syncPodAnnotation(ctx, r.Client, pods, sipv1alpha1.KamailioAddressAnnotation, addr); err != nil {
 		return 0, err
 	}
-	if err := syncPodAnnotation(ctx, r.Client, pods, sipv1alpha1.TransfersAnnotation, transfersInfo(fsc.Spec.Transfers, pods)); err != nil {
+	if err := syncPodAnnotation(ctx, r.Client, pods, sipv1alpha1.TransfersAnnotation, transfersInfo(fsc.Spec.Transfers, signaling, pods)); err != nil {
 		return 0, err
 	}
 	sources, next, resolveErr := r.backendSources(ctx, fsc)

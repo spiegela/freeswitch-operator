@@ -112,8 +112,9 @@ from, so the configuration can refuse everything else.
   ready endpoints with their nodes' addresses, and CIDRs or DNS names), and the operator writes the addresses on
   each pod (`sip.instruments.com/backend-sources`, `FS_BACKEND_SOURCES_FILE`, in `status.backendSources` too) for
   the `backend` ACL, reloaded the same way. Unset admits only loopback. It writes beside it where the backends'
-  calls go out, the signaling address of the KamailioCluster that dispatches to the fleet
-  (`sip.instruments.com/kamailio-address`). See [the 5080 ACL](outbound.md#the-5080-acl).
+  calls go out, the signaling address of the KamailioCluster that dispatches to the fleet, or its active pod's own
+  address behind an AWS `Secondary` pool (`sip.instruments.com/kamailio-address`). See
+  [the 5080 ACL](outbound.md#the-5080-acl).
 - **No NetworkPolicy.** FreeSWITCH runs on the host network, and most CNIs don't apply NetworkPolicy to host-network
   pods (Cilium's host firewall can, with a cluster-wide policy of its own). The ACL doesn't depend on the CNI.
 
