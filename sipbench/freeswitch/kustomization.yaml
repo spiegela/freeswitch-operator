@@ -15,6 +15,7 @@ configMapGenerator:
       - conf/autoload_configs/acl.conf.xml
       - conf/autoload_configs/console.conf.xml
       - conf/autoload_configs/event_socket.conf.xml
+      - conf/autoload_configs/httapi.conf.xml
       - conf/autoload_configs/logfile.conf.xml
       - conf/autoload_configs/modules.conf.xml
       - conf/autoload_configs/pre_load_modules.conf.xml

@@ -11,6 +11,8 @@
 # - G.722 (mod_spandsp's codecs, on spandsp's G.722), for the codec-g722 bench scenario and wideband trunks.
 # - mod_lua. The edge's own config doesn't load it: with it loaded, a dialplan or API caller can run inline Lua.
 # - mod_opusfile, Ogg Opus files, on Debian's libopusfile and libopusenc.
+# And two that only a fleet running IVR applications loads (docs/ivr.md): mod_httapi, and mod_avmd, which hears an
+# answering machine's beep.
 # Video is left out (--disable-libvpx --disable-libyuv): a SIP edge relays audio.
 #
 #   docker build -t freeswitch-base:dev images/freeswitch-base
@@ -27,7 +29,8 @@ ARG LIBFVAD_VERSION=v1.0
 ARG LIBFVAD_COMMIT=99fd86bbb8093a8d0433db3da1d8959c1682adcc
 # FreeSWITCH's modules.conf, one source directory per line.
 ARG MODULES="\
-applications/mod_commands applications/mod_db applications/mod_dptools applications/mod_expr applications/mod_hash \
+applications/mod_avmd applications/mod_commands applications/mod_db applications/mod_dptools applications/mod_expr applications/mod_hash \
+applications/mod_httapi \
 applications/mod_spandsp \
 codecs/mod_amr codecs/mod_g723_1 codecs/mod_opus \
 databases/mod_pgsql \

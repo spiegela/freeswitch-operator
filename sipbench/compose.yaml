@@ -54,6 +54,15 @@ services:
       timeout: 3s
       retries: 15
 
+  # An IVR application (docs/ivr.md), apart from the edge as a real one is.
+  mockivr:
+    image: ${SIPBENCH_IMAGE:-sipbench:dev}
+    entrypoint: ["mockivr"]
+    command: []
+    depends_on:
+      mockbackend:   # which builds the image
+        condition: service_healthy
+
   sipbench:
     image: ${SIPBENCH_IMAGE:-sipbench:dev}
     profiles: ["bench"]
@@ -64,7 +73,7 @@ services:
       SIPBENCH_MOCK: http://mockbackend:8080
       SIPBENCH_ESL: freeswitch:8021
       SIPBENCH_TARGET: 0.0.0.0:5090
-      SIPBENCH_CAPS: mock,esl,codec:pcmu,codec:pcma,netem,sip-trace,chat-unauthenticated
+      SIPBENCH_CAPS: mock,ivr,esl,codec:pcmu,codec:pcma,netem,sip-trace,chat-unauthenticated
     volumes:
       - ./scenarios:/bench/scenarios:ro
       - ./reports:/bench/reports

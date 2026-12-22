@@ -1,0 +1,27 @@
+name: ivr-app-missing
+area: ivr
+description: >
+  A route names an application the fleet has no httapi profile for. The caller hears the fallback and is hung up on, as
+  when an application doesn't answer, and the call doesn't reach the backend.
+requires: [mock, ivr]
+peers:
+  - name: bench
+    sources: [runner]
+routes:
+  - name: ivr-missing
+    rules:
+      - matches: [{number: {prefix: "+15550178"}}]
+        filters: [{type: SetHeader, setHeader: {name: X-Edge-App, value: nowhere}}]
+        backendRefs: [{kind: FreeswitchCluster, name: fleet}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+calls:
+  - id: a
+    to: "+15550178"
+    headers: {X-Edge-App: nowhere}
+    steps: [{tone: {hz: 600, ms: 10000}}]
+    expect:
+      status: 200
+      tonesHeard: [1400]
+      tonesNotHeard: [1000, 1800]
+      endedBy: remote
+      backend: {calls: 0}

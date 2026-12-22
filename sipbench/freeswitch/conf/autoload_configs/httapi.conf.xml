@@ -1,0 +1,48 @@
+<configuration name="httapi.conf" description="IVR applications over HTTP (docs/ivr.md)">
+  <profiles>
+    <!--
+      One profile per application. Its name is what a route's X-Edge-App header says (dialplan/trunks.xml), and
+      gateway-url is the application's Service. The permissions are what an application may do to a call: collect
+      keys, transfer, and read and set the few variables those need. Everything else stays off, dial and conference
+      included, which mod_httapi allows unless told not to.
+    -->
+    <profile name="ivr">
+      <params>
+        <param name="gateway-url" value="$${ivr_url}"/>
+        <param name="method" value="POST"/>
+        <!-- Seconds. An application answers each request within timeout, or the caller gets the fallback. -->
+        <param name="timeout" value="30"/>
+        <param name="connect-timeout" value="2"/>
+      </params>
+      <permissions>
+        <permission name="dial" value="false"/>
+        <permission name="conference" value="false"/>
+        <permission name="set-params" value="true"/>
+        <!-- The call's variables and SIP headers, on the first request and the last. -->
+        <permission name="extended-data" value="true"/>
+        <permission name="execute-apps" value="true">
+          <application-list>
+            <application name="play_and_get_digits"/>
+            <application name="flush_dtmf"/>
+            <application name="bridge"/>
+          </application-list>
+        </permission>
+        <permission name="get-vars" value="true">
+          <variable-list>
+            <variable name="ivr_digits"/>
+            <variable name="vxml_digits"/>
+            <variable name="originate_disposition"/>
+            <variable name="last_bridge_hangup_cause"/>
+          </variable-list>
+        </permission>
+        <permission name="set-vars" value="true">
+          <variable-list>
+            <variable name="hangup_after_bridge"/>
+            <variable name="continue_on_fail"/>
+            <variable name="transfer_ringback"/>
+          </variable-list>
+        </permission>
+      </permissions>
+    </profile>
+  </profiles>
+</configuration>

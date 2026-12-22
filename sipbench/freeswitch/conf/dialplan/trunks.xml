@@ -16,6 +16,38 @@
       </condition>
     </extension>
 
+    <!--
+      A call a route gives to an IVR application (docs/ivr.md): X-Edge-App names its httapi profile. The application
+      drives the call over HTTP from here and hangs it up. When httapi comes back with the call still up, the
+      application failed (no answer, an error, a profile that doesn't exist), and the caller gets the fallback.
+      Kamailio strips X-Edge-* from what peers send, so a caller can't pick an application.
+    -->
+    <extension name="to-app">
+      <condition field="${sip_h_X-Edge-App}" expression="^([A-Za-z0-9_-]+)$">
+        <!-- A transfer copies this call's X- headers onto its leg. These are what the edge routes by. -->
+        <action application="unset" data="sip_h_X-Edge-App"/>
+        <action application="unset" data="sip_h_X-Edge-Route"/>
+        <action application="unset" data="sip_h_X-Edge-To-Peer"/>
+        <action application="unset" data="sip_h_X-Edge-Peer"/>
+        <action application="unset" data="sip_h_X-Edge-Refer"/>
+        <action application="unset" data="sip_h_X-Edge-Transfer"/>
+        <action application="set" data="sip_h_X-CID=${sip_call_id}"/>
+        <!-- Exported, so a transfer's leg has them too: the media timeouts, and what a REFER from it does. -->
+        <action application="export" data="media_timeout=$${media_timeout_ms}"/>
+        <action application="export" data="media_hold_timeout=$${media_hold_timeout_ms}"/>
+        <action application="export" data="force_transfer_context=transfers"/>
+        <action application="export" data="force_transfer_dialplan=XML"/>
+        <action application="export" data="confirm_blind_transfer=true"/>
+        <!-- Where the application sends a transfer: sofia/trunks/<number>@<this>, so it goes by the outbound rules. -->
+        <action application="set" data="edge_outbound=$${transfer_via}"/>
+        <action application="set" data="httapi_profile=$1"/>
+        <action application="answer"/>
+        <action application="httapi"/>
+        <action application="playback" data="tone_stream://%($${fallback_tone_ms},0,$${fallback_tone_hz})"/>
+        <action application="hangup" data="NORMAL_TEMPORARY_FAILURE"/>
+      </condition>
+    </extension>
+
     <extension name="backend-target" continue="true">
       <condition field="destination_number" expression="^.+$">
         <action application="set" data="bench_target_host=$${backend_host}" inline="true"/>

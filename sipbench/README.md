@@ -249,7 +249,8 @@ calls:
 ```
 
 Capabilities a run provides are set with `-caps` (default `mock,esl,codec:pcmu,codec:pcma,sip-trace`): `mock` when
-the backend is mockbackend, `esl` when the runner can reach FreeSWITCH's event socket, `codec:*` for codecs the
+the backend is mockbackend, `ivr` when the edge can reach `mockivr`, the stand-in IVR application
+([docs/ivr.md](../docs/ivr.md)), `esl` when the runner can reach FreeSWITCH's event socket, `codec:*` for codecs the
 edge and runner both support, `proxy` when the edge address is Kamailio rather than a FreeSWITCH node, `fleet`, added by `-fleet namespace/name` (`SIPBENCH_FLEET`), when the runner
 can act on the FreeswitchCluster under test, `netem` when the runner may impair its own traffic with tc (it
 needs `NET_ADMIN`; compose and the kind Job provide both), `sip-trace` when the edge address is a SIP node's

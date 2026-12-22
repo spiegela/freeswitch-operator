@@ -221,8 +221,9 @@ deploy() {
 
   say "applying the edge"
   "$KUSTOMIZE" build "$ROOT/deploy/kind" | "${KUBECTL[@]}" apply --server-side --force-conflicts -f -
-  "${KUBECTL[@]}" -n "$NS" rollout restart deployment/mockbackend
+  "${KUBECTL[@]}" -n "$NS" rollout restart deployment/mockbackend deployment/mockivr
   "${KUBECTL[@]}" -n "$NS" rollout status deployment/mockbackend --timeout=120s
+  "${KUBECTL[@]}" -n "$NS" rollout status deployment/mockivr --timeout=120s
   say "waiting for the fleet to be Ready and current"
   wait_fleet 600
   say "waiting for the proxies to be Ready and every Kamailio to load the dispatcher list"
