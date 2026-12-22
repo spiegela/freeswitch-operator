@@ -105,11 +105,13 @@ jobs:
             {"image-go-mod": "/go/pkg/mod", "image-go-build": "/root/.cache/go-build"}
           skip-extraction: ${{ github.event_name == 'pull_request' }}
 
-      # FreeSWITCH's image builds on the published base (images/freeswitch-base) unless a pull request changes the
-      # base, or none is published yet: then kind.sh builds it here too (FreeSWITCH from source, several minutes).
+      # FreeSWITCH's image builds on the published base (images/freeswitch-base) unless the change under test
+      # changes the base, or none is published yet: then kind.sh builds it here too (FreeSWITCH from source, several
+      # minutes).
       - name: Pick FreeSWITCH's base
         env:
-          BASE_REF: ${{ github.base_ref }}
+          # On a push, what the branch was: the base it changes is still being published while this runs.
+          BASE_REF: ${{ github.base_ref || (github.ref_type == 'branch' && github.event.before) || '' }}
         run: |
           changed=false
           if [ -n "$BASE_REF" ]; then
