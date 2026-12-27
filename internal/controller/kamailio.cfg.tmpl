@@ -261,7 +261,8 @@ modparam("tm", "remap_503_500", 0)
 #                                             or a Peer's OPTIONS), caller_id (403), fleet_limit (503),
 #                                             destination (403: every Peer's allowedDestinations refused the number),
 #                                             peer_limit (503: every Peer left was at its maxCalls), no_destination
-#                                             (503: no Peer had a destination up); and replaces (a peer's INVITE
+#                                             (503: no Peer had a destination up, or no node for
+#                                             an IVR application); and replaces (a peer's INVITE
 #                                             with Replaces: 481 for a call the edge doesn't have, 403 for another
 #                                             Peer's)
 #   kamailio_caller_id_total{route,outcome}   outbound calls' caller IDs: kept (in the rule's list), replaced (by
@@ -269,7 +270,8 @@ modparam("tm", "remap_503_500", 0)
 #                                             Diversion)
 #   kamailio_transfers_total{peer,mode,outcome}   transfers, each once its outcome is known (docs/transfers.md), by
 #                                             mode: edge (a backend's, placed here: peer the Peer that took the leg, or
-#                                             none when the edge refused it first), pass (a backend's REFER passed to
+#                                             none when the edge refused it first, application when it went to
+#                                             an IVR application), pass (a backend's REFER passed to
 #                                             the Peer), peer (a Peer's REFER, carried out by the inbound rules) and
 #                                             replaces (a Peer's INVITE with Replaces), peer the sender in both.
 #                                             Outcomes: completed, busy, no_answer, declined, refused, failed,
@@ -633,7 +635,8 @@ route[SUSPENDED] {
 # backend context removes it from backends' calls), with the caller's number passed through; or a call a backend
 # placed, which an outbound rule must allow (route(OUTBOUND)). Either goes to the rule's Peers in order, each with
 # its own number format, hosts, destination limits, cap and credentials (route(NEXT_PEER), branch_route[TO_PEER]),
-# counted in the dialog profiles.
+# counted in the dialog profiles. An outbound rule with fleets in place of Peers is an IVR application's
+# (route(TO_APP)).
 route[FROM_NODE_INVITE] {
 	$avp(inbound) = $null;
 	if ($hdr(X-Edge-Route) != $null && $sht(route=>r::$hdr(X-Edge-Route)::p::0) != $null && $sht(route=>r::$hdr(X-Edge-Route)::p::0) == $rd) {
@@ -661,6 +664,11 @@ route[FROM_NODE_INVITE] {
 	if ($avp(xfer) != $null) {
 		route(TRANSFER_HEADERS);
 	}
+{{- if .Sets}}
+	if ($avp(inbound) == $null && $sht(route=>r::$avp(rule)::ds) != $null) {
+		route(TO_APP);
+	}
+{{- end}}
 	$avp(pi) = 0;
 	$avp(lim) = $null;
 	$avp(dst) = $null;
@@ -688,6 +696,42 @@ route[FROM_NODE_INVITE] {
 	route(TOWARD_PEER);
 	route(RELAY);
 }
+{{- if .Sets}}
+
+# A call a backend placed (a transfer, usually) to an IVR application: to a node of the outbound rule's fleets, with
+# the rule's headers, X-Edge-App among them, which names the application. The rule alone names it: every X-Edge-* on
+# the request goes first. Counted as the fleet's call and the rule's, and a transfer completes when the node answers,
+# under "application" in the Peer's place (onreply_route[NODE_REPLY]).
+route[TO_APP] {
+	remove_hf_re("^X-Edge-");
+	$var(i) = 0;
+	while ($sht(route=>r::$avp(rule)::h::$var(i)) != $null) {
+		append_hf("$sht(route=>r::$avp(rule)::h::$var(i))\r\n");
+		$var(i) = $var(i) + 1;
+	}
+	append_hf("X-Edge-Route: $avp(rule)\r\n");
+	$avp(topeer) = "application";
+	$var(ds) = $sht(route=>r::$avp(rule)::ds);
+	if (!ds_select_routes("$var(ds)", "0")) {
+		$var(code) = 503;
+		$var(reason) = "No FreeSWITCH Available";
+		$var(why) = "no_destination";
+		route(REFUSE);
+	}
+	dlg_manage();
+	$dlg_var(rule) = $avp(rule);
+	set_dlg_profile("route_out", "$avp(rule)");
+	$dlg_var(fleet) = $var(nodeset);
+	set_dlg_profile("fleet_out", "$var(nodeset)");
+	route(GAUGES);
+	t_set_fr(FR_INV_TIMER, DS_FR_TIMER);
+	t_on_reply("NODE_REPLY");
+	t_on_failure("DS_FAILOVER");
+	t_on_branch("TO_FLEET");
+	route(TO_NODES);
+	route(RELAY);
+}
+{{- end}}
 
 # A call a backend placed: its dial code taken off and its numbers made E.164 (from the fleet's format), the outbound
 # rule it takes into $avp(rule), checked (Reject, the kill switch), and its caller ID (the rule's SetCallerID) and the

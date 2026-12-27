@@ -23,6 +23,10 @@
 #               number, a Diversion from the rule's default, X-Conversation-Id and X-CID but no other X- header;
 #               under out/tenant (transfers: Rule) the caller ID check applies, with no Diversion; a ring-out
 #               (CANCEL with cause 19) and an unroutable target are counted
+#   application a transfer to +1555017 (out/app) from east reaches a node of west, in its format, with the caller's
+#               number, X-Edge-App: ivr and X-Edge-Route from the rule alone (the X-Edge-* the node sent are gone),
+#               X-Conversation-Id and no other X- header; its 486 comes back. One west answers counts as a completed
+#               transfer, peer "application", and shows in the rule's gauge
 #   limits      the pbx's one call ringing, a second gets 503 Peer Limit; east's one call ringing, a second gets
 #               503 Outbound Limit; the gauges show them, and the caller ID counter its outcomes
 #   hack/check-kamailio-outbound.sh <rendered config dir> <kamailio image>
@@ -203,6 +207,19 @@ has "the metrics" "$m" 'kamailio_transfers_total\{peer="carrier-a", mode="edge",
   'kamailio_transfers_total\{peer="none", mode="edge", outcome="unroutable"\} 1( .*)?' \
   'kamailio_transfers_total\{peer="carrier-a", mode="edge", outcome="no_answer"\} 1( .*)?' \
   'kamailio_caller_id_total\{route="out/us", outcome="transfer"\} 2( .*)?'
+
+echo "application"
+r=$(invite east xf-app "sip:+15550177@$K" '"Jane Caller" <sip:+15557770000@172.30.0.31>' "X-Edge-Transfer: edge" \
+  "X-Edge-App: forged" "X-Edge-To-Peer: voice-ai" "X-Conversation-Id: conv-2" "X-Junk: no")
+has "west's INVITE" "$(got west xf-app)" "INVITE sip:15550177@$K SIP/2.0" "From: .*<sip:15557770000@172.30.0.31>;tag=xf-app" \
+  "X-Edge-App: ivr" "X-Edge-Route: out/app" "X-Conversation-Id: conv-2" "!X-Edge-App: forged" "!X-Edge-To-Peer:.*" \
+  "!X-Edge-Transfer:.*" "!X-Junk:.*"
+has "east's replies" "$r" "SIP/2.0 486 Busy Here"
+has "west's replies" "$(invite west xf-app-up "sip:15550170200@$K" "<sip:15557770000@172.30.0.32>" "X-Edge-Transfer: edge")" \
+  "SIP/2.0 200 OK"
+has "the metrics" "$(metrics)" 'kamailio_transfers_total\{peer="application", mode="edge", outcome="busy"\} 1( .*)?' \
+  'kamailio_transfers_total\{peer="application", mode="edge", outcome="completed"\} 1( .*)?' \
+  'kamailio_outbound_route_calls\{route="out/app"\} 1(\.0+)?( .*)?'
 
 echo "limits"
 invite west ob-pbx1 "sip:700115551230180@$K" "<sip:15550170@172.30.0.32>" >/dev/null

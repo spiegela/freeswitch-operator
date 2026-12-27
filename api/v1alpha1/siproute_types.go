@@ -89,7 +89,7 @@ type SIPRouteSpec struct {
 // +kubebuilder:validation:XValidation:rule="!self.matches.exists(m, has(m.fromBackend)) || (has(self.filters) && self.filters.exists(f, f.type == 'SetCallerID' || f.type == 'Reject'))",message="an outbound rule has a SetCallerID filter (or a Reject)"
 // +kubebuilder:validation:XValidation:rule="!has(self.filters) || !self.filters.exists(f, f.type == 'SetCallerID') || self.matches.all(m, has(m.fromBackend))",message="SetCallerID is for outbound rules (fromBackend)"
 // +kubebuilder:validation:XValidation:rule="!has(self.filters) || self.filters.filter(f, f.type == 'SetCallerID').size() <= 1",message="at most one SetCallerID filter per rule"
-// +kubebuilder:validation:XValidation:rule="!self.matches.exists(m, has(m.fromBackend)) || !has(self.backendRefs) || self.backendRefs.all(b, has(b.kind) && b.kind == 'Peer')",message="an outbound rule's backends are Peers"
+// +kubebuilder:validation:XValidation:rule="!self.matches.exists(m, has(m.fromBackend)) || !has(self.backendRefs) || self.backendRefs.all(b, has(b.kind) && b.kind == 'Peer') || (has(self.filters) && self.filters.exists(f, has(f.setHeader) && f.setHeader.name.lowerAscii() == 'x-edge-app' && f.setHeader.value.matches('^[A-Za-z0-9_-]+$')))",message="an outbound rule's backends are Peers, or FreeswitchClusters with a SetHeader X-Edge-App naming an IVR application"
 // +kubebuilder:validation:XValidation:rule="!has(self.backendRefs) || self.backendRefs.all(b, has(b.kind) && b.kind == 'Peer') || self.backendRefs.all(b, !has(b.kind) || b.kind != 'Peer')",message="a rule's backends are all Peers or all FreeswitchClusters"
 type SIPRouteRule struct {
 	// name of the rule, unique in the route; it defaults to the rule's index. The rule is "<route>/<name>" in the
@@ -113,8 +113,9 @@ type SIPRouteRule struct {
 
 	// backendRefs, in failover order: the call goes to the first with an active node (or destination), and on to the
 	// next on a 503 or silence, as spec.dispatch does. A FreeswitchCluster must be in the parent's spec.dispatch. A
-	// Peer must be an accepted Peer of the parent: an outbound rule's backends are Peers; an inbound rule's call to a
-	// Peer goes through a spec.dispatch fleet, which bridges it back out to the Peer.
+	// Peer must be an accepted Peer of the parent: an inbound rule's call to a Peer goes through a spec.dispatch fleet,
+	// which bridges it back out to the Peer. An outbound rule's backends are Peers, or, for an IVR application the
+	// fleets run, FreeswitchClusters, with a SetHeader filter X-Edge-App naming the application.
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=map
 	// +listMapKey=name
@@ -146,8 +147,8 @@ type SIPRouteMatch struct {
 	// +optional
 	FromPeer string `json:"fromPeer,omitempty"`
 
-	// fromBackend makes the match outbound: calls a backend places through a fleet's nodes, which Kamailio sends to
-	// the rule's Peers. {} matches any fleet's calls.
+	// fromBackend makes the match outbound: calls a backend places through a fleet's nodes, its transfers included,
+	// which Kamailio sends to the rule's Peers, or to an IVR application (X-Edge-App). {} matches any fleet's calls.
 	// +optional
 	FromBackend *SIPRouteFromBackend `json:"fromBackend,omitempty"`
 }

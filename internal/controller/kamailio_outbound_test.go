@@ -35,7 +35,8 @@ func callerID(def string, numbers ...string) sipv1alpha1.SIPRouteFilter {
 // +15550100 and +15550101, default +15550100, to carrier-a then carrier-b), out/premium (+1900, refused), out/strict
 // (+44, +15550100 only, no default), out/tenant (west's +1 after code 7001, to the pbx, transfers under its caller ID
 // check), out/agent (support-agent,
-// to voice-ai with the route's own credentials), out/stopped (+33, suspended); inbound: in/to-ai (+15550191 to
+// to voice-ai with the route's own credentials), out/stopped (+33, suspended), out/app (+1555017, to the IVR
+// application ivr on west); inbound: in/to-ai (+15550191 to
 // voice-ai, through a fleet).
 func checkOutbound() (routes []sipv1alpha1.SIPRoute, peers []*sipv1alpha1.Peer, fleets []dispatchSet, sets []peerSet, cred map[string]string) {
 	at := func(n string) []sipv1alpha1.PeerDestination {
@@ -63,6 +64,7 @@ func checkOutbound() (routes []sipv1alpha1.SIPRoute, peers []*sipv1alpha1.Peer, 
 	agent := sipv1alpha1.SIPRouteMatch{User: &sipv1alpha1.SIPRouteUserMatch{Exact: "support-agent"}, FromBackend: &sipv1alpha1.SIPRouteFromBackend{}}
 	tenantID := callerID("+15550170", "+15550170")
 	tenantID.SetCallerID.Transfers = sipv1alpha1.SIPRouteTransferCallerIDRule
+	app := sipv1alpha1.SIPRouteFilter{Type: sipv1alpha1.SIPRouteFilterSetHeader, SetHeader: &sipv1alpha1.SIPRouteSetHeader{Name: "X-Edge-App", Value: "ivr"}}
 	withCreds := toPeers("voice-ai")
 	withCreds[0].AuthSecretRef = &sipv1alpha1.PeerSecretRef{Name: "agent-creds"}
 	routes = []sipv1alpha1.SIPRoute{
@@ -78,6 +80,8 @@ func checkOutbound() (routes []sipv1alpha1.SIPRoute, peers []*sipv1alpha1.Peer, 
 				Filters: []sipv1alpha1.SIPRouteFilter{callerID("+15550100", "+15550100")}, BackendRefs: withCreds},
 			sipv1alpha1.SIPRouteRule{Name: "stopped", Matches: []sipv1alpha1.SIPRouteMatch{outMatch("+33", "", "")}, Suspended: true,
 				Filters: []sipv1alpha1.SIPRouteFilter{callerID("+15550100", "+15550100")}, BackendRefs: toPeers("carrier-a")},
+			sipv1alpha1.SIPRouteRule{Name: "app", Matches: []sipv1alpha1.SIPRouteMatch{outMatch("+1555017", "", "")},
+				Filters: []sipv1alpha1.SIPRouteFilter{callerID("+15550100", "+15550100"), app}, BackendRefs: to("west")},
 		),
 		testRoute("in", 5,
 			sipv1alpha1.SIPRouteRule{Name: "to-ai", Matches: []sipv1alpha1.SIPRouteMatch{user("+15550191", "")}, BackendRefs: toPeers("voice-ai")},
@@ -102,6 +106,7 @@ func TestRenderOutbound(t *testing.T) {
 		{"2", "70014455512300", ""},            // a code's call is matched among its rules only
 		{"1", "70015551230000", ""},            // east's rules name no code: 7001 is part of an unrouted number
 		{"1", "support-agent", "out/agent"},
+		{"1", "+15550177", "out/app"},
 		{"1", "+815551230000", ""},
 	} {
 		code, rest := siproute.DialCode(table, tc.set, tc.user)
@@ -124,6 +129,9 @@ func TestRenderOutbound(t *testing.T) {
 		siproute.RuleKey("out/tenant", "cidx"):          "Rule",
 		siproute.RuleKey("out/us", "cidx"):              "",
 		siproute.RuleKey("out/stopped", "suspended"):    "1",
+		siproute.RuleKey("out/app", "ds"):               "2=4", // fleets, not Peers: an IVR application's
+		siproute.RuleKey("out/app", "p::0"):             "",
+		siproute.RuleKey("out/app", "h::0"):             "X-Edge-App: ivr",
 		siproute.RuleKey("in/to-ai", "p::0"):            "voice-ai",
 		siproute.RuleKey("in/to-ai", "ds"):              "",
 		siproute.RuleKey("out/premium", "reject"):       "403",

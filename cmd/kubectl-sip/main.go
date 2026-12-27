@@ -6,7 +6,8 @@
 // says which SIPRoute rule a call to that number (or name) from that Peer would take, before any call is placed, and
 // what it would do: the backends in failover order, the rewritten number and the headers, or the refusal. With
 // --from-fleet it answers for a call out that the fleet's backends place (docs/outbound.md): the dial code taken
-// off, the outbound rule, its caller ID policy and its Peers in order, or the refusal. The number is as Kamailio
+// off, the outbound rule, its caller ID policy and its Peers in order (or an IVR application's headers and fleets),
+// or the refusal. The number is as Kamailio
 // sees it once the fleet's number format is undone: E.164. It reads
 // the route and dialplan tables the operator wrote for the cluster and walks them as Kamailio does (package
 // siproute), so its answer is the tables' own; status.tables says whether every pod holds them yet. Put it on the
@@ -147,6 +148,13 @@ func explainRule(b *strings.Builder, table map[string]string, dialplan string, f
 			}
 		}
 	}
+	explainHeaders(b, table, id)
+	backends := append(ruleFleets(table, fleet, id), rulePeers(table, id)...)
+	fmt.Fprintf(b, "  backends, in failover order: %s\n", orNone(backends))
+}
+
+// explainHeaders says which headers a rule's calls get toward FreeSWITCH.
+func explainHeaders(b *strings.Builder, table map[string]string, id string) {
 	headers := []string{"X-Edge-Route: " + id}
 	for i := 0; ; i++ {
 		h, ok := table[siproute.RuleKey(id, "h::"+strconv.Itoa(i))]
@@ -156,6 +164,10 @@ func explainRule(b *strings.Builder, table map[string]string, dialplan string, f
 		headers = append(headers, h)
 	}
 	fmt.Fprintf(b, "  headers: %s\n", strings.Join(headers, "; "))
+}
+
+// ruleFleets are a rule's FreeswitchClusters, in order; fleet names each dispatcher set's.
+func ruleFleets(table, fleet map[string]string, id string) []string {
 	var backends []string
 	for part := range strings.SplitSeq(table[siproute.RuleKey(id, "ds")], ";") {
 		set, _, _ := strings.Cut(part, "=")
@@ -165,8 +177,7 @@ func explainRule(b *strings.Builder, table map[string]string, dialplan string, f
 			backends = append(backends, "set "+set)
 		}
 	}
-	backends = append(backends, rulePeers(table, id)...)
-	fmt.Fprintf(b, "  backends, in failover order: %s\n", orNone(backends))
+	return backends
 }
 
 // rulePeers are a rule's Peers, in order.
@@ -188,7 +199,9 @@ func explainOut(kc *sipv1alpha1.KamailioCluster, tables map[string]string, numbe
 		return "", errors.New("the operator hasn't written a route table for this cluster (an older operator?)")
 	}
 	set := ""
+	fleets := map[string]string{}
 	for _, s := range kc.Status.Sets {
+		fleets[strconv.Itoa(int(s.SetID))] = s.FreeswitchCluster
 		if s.FreeswitchCluster == fleet {
 			set = strconv.Itoa(int(s.SetID))
 		}
@@ -233,7 +246,12 @@ func explainOut(kc *sipv1alpha1.KamailioCluster, tables map[string]string, numbe
 			other = "replaced by " + d
 		}
 		fmt.Fprintf(&b, "  caller ID: %d listed numbers kept; any other %s\n", listed, other)
-		fmt.Fprintf(&b, "  Peers, in failover order: %s\n", orNone(rulePeers(table, id)))
+		if apps := ruleFleets(table, fleets, id); len(apps) > 0 { // an IVR application's (docs/ivr.md)
+			explainHeaders(&b, table, id)
+			fmt.Fprintf(&b, "  fleets, in failover order: %s\n", strings.Join(apps, ", "))
+		} else {
+			fmt.Fprintf(&b, "  Peers, in failover order: %s\n", orNone(rulePeers(table, id)))
+		}
 	}
 	b.WriteString(syncState(kc))
 	return b.String(), nil

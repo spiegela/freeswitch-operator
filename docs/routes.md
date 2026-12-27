@@ -18,7 +18,9 @@ The [review's decisions](#decided-in-review) are recorded at the end.
 3. **Filters:** `RewriteNumber` (regex), `SetHeader` (`X-Edge-*` only), `Reject`; `SetCallerID` for outbound rules
    (#51).
 4. **Backends in failover order,** like `spec.dispatch`: `FreeswitchCluster`s, or `Peer`s (#51), not both in one
-   rule. An inbound rule's Peer is reached through FreeSWITCH ([inbound to a Peer](outbound.md#inbound-to-a-peer)).
+   rule. An inbound rule's Peer is reached through FreeSWITCH ([inbound to a Peer](outbound.md#inbound-to-a-peer)). An
+   outbound rule's are Peers, or fleets when it names an
+   [IVR application](ivr.md#transferring-a-call-to-an-application).
 5. **No match keeps today's behaviour.** An inbound call that matches no route goes to `spec.dispatch`, so a cluster
    with no routes is unchanged. An outbound call that matches none is refused (#51's default deny).
 6. **Routes are data.** Matching is a hash lookup in a `route` htable; rewrites are `dialplan` rules. Adding a route
