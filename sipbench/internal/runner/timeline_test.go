@@ -64,6 +64,8 @@ type fakeFleet struct {
 	failovers []string
 	// podTimes are what PodTimes reports, by pod.
 	podTimes map[string]fleet.PodTimes
+	// apps are the IVR application's ready replicas, and each one's log.
+	apps map[string]string
 }
 
 type fakeBlackout struct {
@@ -213,7 +215,18 @@ func (f *fakeFleet) NodeReady(_ context.Context, node string) (bool, error) {
 	return true, nil
 }
 
+func (f *fakeFleet) ReadyPods(context.Context, string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Sorted(maps.Keys(f.apps)), nil
+}
+
 func (f *fakeFleet) PodLog(_ context.Context, pod string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if log, ok := f.apps[pod]; ok {
+		return log, nil
+	}
 	return "dark eth0\nrestored eth0\n", nil
 }
 
@@ -232,6 +245,7 @@ func (f *fakeFleet) DeletePodNow(_ context.Context, pod string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleted = append(f.deleted, pod+" (now)")
+	delete(f.apps, pod)
 	for i, m := range f.status.Members {
 		if m.Pod == pod && f.spare != "" {
 			f.status.Members[i].Node, f.status.Members[i].State, f.status.Members[i].Address = f.spare, "Active", "10.0.0.9"

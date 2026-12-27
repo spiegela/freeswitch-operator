@@ -200,6 +200,9 @@ type Fleet interface {
 	StartSender(ctx context.Context, node, image, to, message, bench string) (string, error)
 	// Blackout reports on a pod StartBlackout started.
 	Blackout(ctx context.Context, pod string) (BlackoutState, error)
+	// ReadyPods names the pods in the fleet's namespace that match a label selector and are ready, those being
+	// deleted left out.
+	ReadyPods(ctx context.Context, selector string) ([]string, error)
 	// PodLog returns a pod's log.
 	PodLog(ctx context.Context, pod string) (string, error)
 	// DeletePod deletes a pod; one already gone is no error.
@@ -1042,9 +1045,7 @@ func (k *kube) ProxyHolding(ctx context.Context, addr string) (ProxyPod, bool, e
 		if p.Annotations[ExternalAddressAnnotation] != addr || p.DeletionTimestamp != nil {
 			continue
 		}
-		ready := slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
-			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-		})
+		ready := podReady(&p)
 		if !found || ready && !out.Ready {
 			out, found = ProxyPod{Pod: p.Name, Node: p.Spec.NodeName, Ready: ready}, true
 		}
@@ -1174,6 +1175,27 @@ func (k *kube) Blackout(ctx context.Context, pod string) (BlackoutState, error) 
 		}
 	}
 	return st, nil
+}
+
+// podReady reports whether a pod's Ready condition is True.
+func podReady(p *corev1.Pod) bool {
+	return slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
+}
+
+func (k *kube) ReadyPods(ctx context.Context, selector string) ([]string, error) {
+	pods, err := k.core.CoreV1().Pods(k.ns).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, p := range pods.Items {
+		if p.DeletionTimestamp == nil && podReady(&p) {
+			out = append(out, p.Name)
+		}
+	}
+	return out, nil
 }
 
 func (k *kube) PodLog(ctx context.Context, pod string) (string, error) {

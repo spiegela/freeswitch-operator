@@ -8,7 +8,7 @@ results. The application is an HTTP service with a Deployment of its own, not a 
 
 The working example is sipbench's: the [profile](../sipbench/freeswitch/conf/autoload_configs/httapi.conf.xml), the
 [dialplan](../sipbench/freeswitch/conf/dialplan/trunks.xml) (`to-app`), an [application](../sipbench/cmd/mockivr/main.go)
-and the scenarios `ivr-app`, `ivr-app-transfer` and `ivr-app-missing`.
+and the scenarios `ivr-app`, `ivr-app-transfer`, `ivr-app-replica-killed` and `ivr-app-missing`.
 
 ## Sending a number to an application
 
@@ -93,6 +93,10 @@ FreeSWITCH holds both legs until the transferred call ends.
 No answer, an error, or a profile that doesn't exist: the caller, already answered, hears the fallback tone and is hung up
 on. FreeSWITCH doesn't retry the request, so an application should finish the ones it has before it stops.
 
+A replica that dies between two requests costs the call nothing: another replica answers the next one, from its params.
+`ivr-app-replica-killed` kills the one that had the call. The Service needs a second or two to drop a replica that dies
+without warning, and a request sent to it meanwhile fails, as one it was answering does. Run at least two replicas.
+
 ## Long calls
 
 A transferred call stays on its node for as long as it lasts. Drains and rolling updates wait for these calls as for any
@@ -101,5 +105,5 @@ longest transfer worth keeping, and expect a roll to take that long per node.
 
 ## Not built yet
 
-- A bench scenario that kills an application replica mid-call.
+- A retry of a request whose replica died while answering it.
 - Recovery of an IVR call whose node is lost.

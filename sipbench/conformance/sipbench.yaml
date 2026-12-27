@@ -873,3 +873,14 @@ cases:
       agent gets NOTIFY 200. No X-Edge-* header a caller or a backend sends picks the application.
     status: covered
     scenarios: [ivr-app-transfer]
+
+  - id: sb-ivr-app-replica-killed
+    ref: ivr-app-replica-killed
+    title: An IVR application's replica dies mid-call and another carries the call on
+    area: resilience
+    component: edge
+    expect: >
+      The replica that answered the call's first request is killed; another answers the next one, and the call reaches
+      its transfer.
+    status: covered
+    scenarios: [ivr-app-replica-killed]
