@@ -112,6 +112,7 @@
       <condition field="destination_number" expression="^transfer-place$">
         <!-- The edge's own headers never ride a transfer leg: the call's (Kamailio wrote them for the first leg) and
              any a REFER carried. -->
+        <action application="unset" data="sip_h_X-Edge-App"/>
         <action application="unset" data="sip_h_X-Edge-Route"/>
         <action application="unset" data="sip_h_X-Edge-To-Peer"/>
         <action application="unset" data="sip_h_X-Edge-Peer"/>

@@ -8,7 +8,7 @@ results. The application is an HTTP service with a Deployment of its own, not a 
 
 The working example is sipbench's: the [profile](../sipbench/freeswitch/conf/autoload_configs/httapi.conf.xml), the
 [dialplan](../sipbench/freeswitch/conf/dialplan/trunks.xml) (`to-app`), an [application](../sipbench/cmd/mockivr/main.go)
-and the scenarios `ivr-app` and `ivr-app-missing`.
+and the scenarios `ivr-app`, `ivr-app-transfer` and `ivr-app-missing`.
 
 ## Sending a number to an application
 
@@ -25,6 +25,37 @@ rules:
 The value is the name of a profile in `httapi.conf.xml`, whose `gateway-url` is the application's Service (`IVR_URL` in the
 example). Kamailio strips `X-Edge-*` from what peers send, so a caller can't pick an application. A route can set other
 `X-Edge-*` headers for the application to read, up to what the route allows.
+
+## Transferring a call to an application
+
+A voice agent, or any backend, sends its caller to an application with a REFER to a number, as it does to anywhere else
+([transfers](transfers.md)). An [outbound rule](outbound.md) for the number names the application the same way:
+
+```yaml
+rules:
+  - name: billing-menu
+    matches: [{number: {prefix: "+15550177"}, fromBackend: {}}]
+    filters:
+      - {type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}
+      - {type: SetHeader, setHeader: {name: X-Edge-App, value: ivr}}
+    backendRefs: [{kind: FreeswitchCluster, name: edge}]
+```
+
+- **Only a rule names an application.** Kamailio removes every `X-Edge-*` from the backend's call before it adds the
+  rule's, so a backend reaches the applications the rules give it and can't name another. A peer's own REFER goes by the
+  inbound rules, never these.
+- **Its headers are the transfer's:** User-to-User and the `X-` headers the fleet's `spec.transfers.headers` names, from
+  the REFER or else the original call. The first request has them, as `variable_sip_h_X-...`.
+- **The caller's number** is the original caller's, unless the rule's `SetCallerID` says `transfers: Rule`. A caller with
+  no number, and a call a backend places itself, get the rule's check.
+- **The transfer completes when the application's node answers,** before the application's first request. An application
+  that then fails gives the caller the fallback, not back to the agent.
+- The call counts against the fleet's `maxOutboundCalls`, and in `kamailio_transfers_total` with `peer="application"`.
+- `kubectl sip route --from-fleet` says which application a number reaches.
+
+The caller stays on two of the fleet's sessions, its own and the application's, until the call ends.
+
+## The fleet
 
 The fleet needs `mod_httapi` in `modules.conf.xml`. The image has it, and `mod_avmd`, but neither loads unless listed.
 
@@ -70,6 +101,5 @@ longest transfer worth keeping, and expect a roll to take that long per node.
 
 ## Not built yet
 
-- A voice agent's transfer to an IVR number: an outbound rule reaches only Peers, so it can't name an application.
 - A bench scenario that kills an application replica mid-call.
 - Recovery of an IVR call whose node is lost.

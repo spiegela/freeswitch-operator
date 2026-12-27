@@ -20,7 +20,8 @@
       A call a route gives to an IVR application (docs/ivr.md): X-Edge-App names its httapi profile. The application
       drives the call over HTTP from here and hangs it up. When httapi comes back with the call still up, the
       application failed (no answer, an error, a profile that doesn't exist), and the caller gets the fallback.
-      Kamailio strips X-Edge-* from what peers send, so a caller can't pick an application.
+      Kamailio strips X-Edge-* from what peers send, and from a backend's transfer to an application, so only a route
+      picks one.
     -->
     <extension name="to-app">
       <condition field="${sip_h_X-Edge-App}" expression="^([A-Za-z0-9_-]+)$">
