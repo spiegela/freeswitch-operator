@@ -29,7 +29,9 @@
     <extension name="outbound">
       <condition field="destination_number" expression="^(.+)$">
         <!-- FreeSWITCH copies the backend's X- headers onto the leg out. X-Edge-* are the edge's: a backend can't
-             claim an inbound rule's bridge (X-Edge-Route) or anything else the edge reads. -->
+             claim an inbound rule's bridge (X-Edge-Route), name an application (X-Edge-App; only an outbound rule
+             does) or set anything else the edge reads. -->
+        <action application="unset" data="sip_h_X-Edge-App"/>
         <action application="unset" data="sip_h_X-Edge-Route"/>
         <action application="unset" data="sip_h_X-Edge-To-Peer"/>
         <action application="unset" data="sip_h_X-Edge-Peer"/>

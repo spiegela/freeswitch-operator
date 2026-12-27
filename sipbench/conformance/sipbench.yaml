@@ -862,3 +862,14 @@ cases:
     status: partial
     gap: The scenario names an application with no httapi profile; one that is down or times out isn't checked.
     scenarios: [ivr-app-missing]
+
+  - id: sb-ivr-app-transfer
+    ref: ivr-app-transfer
+    title: A voice agent transfers its call to an IVR application, with its headers
+    area: transfer
+    component: edge
+    expect: >
+      An outbound rule gives the REFER's number to the application, which reads the conversation ID on the REFER; the
+      agent gets NOTIFY 200. No X-Edge-* header a caller or a backend sends picks the application.
+    status: covered
+    scenarios: [ivr-app-transfer]

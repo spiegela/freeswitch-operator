@@ -1,0 +1,64 @@
+name: ivr-app-transfer
+area: ivr
+description: >
+  A voice agent transfers its call to an IVR application (docs/ivr.md): its REFER names a number an outbound rule gives
+  to the application (X-Edge-App, on the fleet). The agent gets NOTIFY 200 when the application's node answers, and its
+  leg ends. The caller hears the prompt, keys 1234 and is transferred on to the runner's target. The application read
+  the conversation ID the agent put on the REFER, not the original call's, and the target gets both copies of it. An
+  X- header the fleet doesn't name stays home, and neither the X-Edge-App the caller sends nor the one on the REFER
+  picks the application: each names one the fleet doesn't have, which would play the fallback.
+requires: [proxy, fleet, mock, ivr]
+peers:
+  - name: transfer-target
+    # The runner's own address: a Peer's sources close the edge to every other source, the runner's call included.
+    sources: [runner]
+    destinations:
+      - endpoint: target
+        healthCheck: false
+routes:
+  - name: ivr
+    rules:
+      - name: app
+        matches: [{number: {prefix: "+15550177"}, fromBackend: {}}]
+        filters:
+          - {type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}
+          - {type: SetHeader, setHeader: {name: X-Edge-App, value: ivr}}
+        backendRefs: [{kind: FreeswitchCluster, name: fleet}]
+      - name: target
+        matches: [{user: {exact: target}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: transfer-target}]
+    expect: {Accepted: "True", ResolvedRefs: "True", Conflicted: "False"}
+backend:
+  routes:
+    agent-to-ivr:
+      steps:
+        - answer: {}
+        - wait: {ms: 500}
+        - refer:
+            to: "+15550177"
+            headers: {X-Conversation-Id: from-the-refer, X-Private: "1", X-Edge-App: nowhere}
+calls:
+  - id: a
+    to: agent-to-ivr
+    from: "+15555550123"
+    headers: {X-Edge-App: nowhere, X-Conversation-Id: from-the-call}
+    steps:
+      - wait: {ms: 4000}
+      - digits: {digits: "1234", gapMs: 150}
+      - tone: {hz: 600, ms: 5000}
+      - hangup: {}
+    expect:
+      status: 200
+      tonesHeard: [1000, 1800]
+      tonesNotHeard: [1400]
+      endedBy: local
+      backend: {calls: 1, answered: true, referAccepted: true, referNotify: 200}
+      target:
+        answered: true
+        tonesHeard: [600]
+        headers: {X-Conversation-Id: from-the-refer, X-Ivr-Conversation-Id: from-the-refer}
+        noHeaders: [X-Private, X-Edge-App, X-Edge-Route, X-Edge-Transfer]
+        endedBy: remote
+metrics:
+  - {query: 'sum(kamailio_transfers_total{peer="application",mode="edge",outcome="completed"})', increase: 1}
