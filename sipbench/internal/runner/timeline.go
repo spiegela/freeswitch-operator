@@ -106,6 +106,9 @@ type timeline struct {
 	podTimes  fleet.PodTimes
 	recovered recoveryTimes
 
+	// killedApps are the IVR application's replicas killAppOf killed, by call.
+	killedApps map[string]killedApp
+
 	// peers are the scenario's Peers while they exist.
 	peers *peerSet
 	// routes are the scenario's SIPRoutes while they exist.
@@ -132,6 +135,7 @@ func newTimeline(r *Runner, s *scenario.Scenario, key string, calls map[string]*
 	t := &timeline{
 		r: r, s: s, key: key, calls: calls, start: start,
 		done: map[string]chan struct{}{}, aborted: make(chan struct{}), pods: map[string]fleet.Member{},
+		killedApps: map[string]killedApp{},
 	}
 	for _, a := range s.Actions {
 		if a.Name != "" {
@@ -341,6 +345,12 @@ func (t *timeline) do(ctx context.Context, a *scenario.Action) (string, error) {
 
 	case a.WaitFailover != nil:
 		return t.waitFailover(ctx, a.WaitFailover)
+
+	case a.KillAppOf != "":
+		return t.killApp(ctx, a.KillAppOf)
+
+	case a.ExpectAppElsewhere != "":
+		return t.expectAppElsewhere(ctx, a.ExpectAppElsewhere)
 	}
 	return "", errors.New("no action")
 }

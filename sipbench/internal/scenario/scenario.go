@@ -678,6 +678,12 @@ type Action struct {
 	// SuspendRule sets the kill switch (spec.rules[].suspended) of a rule of one of the scenario's routes, as a
 	// person would: the route is updated, and the action ends there.
 	SuspendRule *SuspendRule `yaml:"suspendRule,omitempty"`
+	// KillAppOf kills, with no grace, the replica of the bench's IVR application (mockivr) that answered the named
+	// call's first request. It fails unless another replica is ready to answer the rest. It needs the "ivr" capability.
+	KillAppOf string `yaml:"killAppOf,omitempty"`
+	// ExpectAppElsewhere checks that another replica than the one killAppOf killed answered a later request of the
+	// named call, one that moved it on (not the last, sent when the call has ended).
+	ExpectAppElsewhere string `yaml:"expectAppElsewhere,omitempty"`
 }
 
 // SuspendRule names a rule, by its name, and whether it is to be suspended.
@@ -701,6 +707,10 @@ const CallRecoveryCapability = "call-recovery"
 // SIP, which takes them into the room of the bench's stand-in agent (cmd/lkagent), and the runner can ask the agent
 // what it saw (-lkagent).
 const LiveKitCapability = "livekit"
+
+// IVRCapability is the capability of a run whose fleet hands calls to the bench's IVR application, mockivr
+// (docs/ivr.md).
+const IVRCapability = "ivr"
 
 // CallTraceCapability is what a run must provide for expect.callTrace: a call tracer (cmd/call-tracer) the runner
 // sends HEP copies of each call's SIP to, and which exports its spans to the runner (-call-tracer).
@@ -942,6 +952,8 @@ func (a *Action) Kind() string {
 	add(a.DownDestination != "", "downDestination")
 	add(a.WaitPeerAvailable != nil, "waitPeerAvailable")
 	add(a.SuspendRule != nil, "suspendRule")
+	add(a.KillAppOf != "", "killAppOf")
+	add(a.ExpectAppElsewhere != "", "expectAppElsewhere")
 	if len(kinds) != 1 {
 		return ""
 	}
@@ -1234,7 +1246,8 @@ func (s *Scenario) validateRepeats() error {
 		}
 	}
 	for i, a := range s.Actions {
-		refs := []string{a.AfterAnswered, a.AfterEnded, a.DrainNodeOf, a.Hangup, a.CrashFreeswitchOf, a.ExpectRecovered, a.MoveFreeswitchOf, a.FailOverOf}
+		refs := []string{a.AfterAnswered, a.AfterEnded, a.DrainNodeOf, a.Hangup, a.CrashFreeswitchOf, a.ExpectRecovered, a.MoveFreeswitchOf, a.FailOverOf,
+			a.KillAppOf, a.ExpectAppElsewhere}
 		if a.WaitMember != nil {
 			refs = append(refs, a.WaitMember.Of)
 		}
@@ -1425,7 +1438,7 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 			return fmt.Errorf("%s: needs exactly one of drainNodeOf, uncordon, rollFleet, breakConfig, "+
 				"restoreConfig, waitMember, waitFleetCurrent, expectRollStuck, blackoutNodeOf, waitNode, hangup, "+
 				"crashFreeswitchOf, expectRecovered, moveFreeswitchOf, failOverOf, removePeers, moveName, downDestination, "+
-				"waitPeerAvailable", label)
+				"waitPeerAvailable, suspendRule, killAppOf, expectAppElsewhere", label)
 		}
 		if kind == "removePeers" && len(s.Peers) == 0 {
 			return fmt.Errorf("%s: removePeers with no peers", label)
@@ -1442,7 +1455,7 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 		for field, call := range map[string]string{
 			"afterAnswered": a.AfterAnswered, "afterEnded": a.AfterEnded, "drainNodeOf": a.DrainNodeOf, "hangup": a.Hangup,
 			"crashFreeswitchOf": a.CrashFreeswitchOf, "expectRecovered": a.ExpectRecovered, "moveFreeswitchOf": a.MoveFreeswitchOf,
-			"failOverOf": a.FailOverOf,
+			"failOverOf": a.FailOverOf, "killAppOf": a.KillAppOf, "expectAppElsewhere": a.ExpectAppElsewhere,
 		} {
 			if call != "" && !calls[call] {
 				return fmt.Errorf("%s: %s names no call %q", label, field, call)
@@ -1508,6 +1521,14 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 		case a.CrashFreeswitchOf != "" || a.ExpectRecovered != "":
 			if !slices.Contains(s.Requires, CallRecoveryCapability) {
 				return fmt.Errorf("%s: crashFreeswitchOf and expectRecovered need requires: [%s]", label, CallRecoveryCapability)
+			}
+		case a.KillAppOf != "":
+			if !slices.Contains(s.Requires, IVRCapability) {
+				return fmt.Errorf("%s: killAppOf needs requires: [%s]", label, IVRCapability)
+			}
+		case a.ExpectAppElsewhere != "":
+			if !slices.ContainsFunc(s.Actions[:i], func(b Action) bool { return b.KillAppOf == a.ExpectAppElsewhere }) {
+				return fmt.Errorf("%s: expectAppElsewhere needs a killAppOf of the same call before it", label)
 			}
 		case a.WaitNode != nil:
 			if !calls[a.WaitNode.Of] {

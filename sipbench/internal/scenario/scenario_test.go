@@ -179,6 +179,10 @@ func TestParseErrors(t *testing.T) {
 			"actions: [{moveFreeswitchOf: b}]",
 		"move repeated": "name: x\nrequires: [fleet, spare-node, call-recovery]\ncalls: [{id: a, to: b, repeat: {count: 2}, expect: {status: 200}}]\n" +
 			"actions: [{moveFreeswitchOf: a}]",
+		"kill app unrequired":    fleetCalls + "actions: [{killAppOf: a}]",
+		"kill app no call":       "name: x\nrequires: [fleet, ivr]\ncalls: [{id: a, to: b, expect: {status: 200}}]\nactions: [{killAppOf: b}]",
+		"kill app repeated":      "name: x\nrequires: [fleet, ivr]\ncalls: [{id: a, to: b, repeat: {count: 2}, expect: {status: 200}}]\nactions: [{killAppOf: a}]",
+		"app elsewhere, no kill": "name: x\nrequires: [fleet, ivr]\ncalls: [{id: a, to: b, expect: {status: 200}}]\nactions: [{expectAppElsewhere: a}]",
 		"bad node state":         fleetCalls + "actions: [{waitNode: {of: a, state: Unknown}}]",
 		"wait node no call":      fleetCalls + "actions: [{waitNode: {of: b, state: Ready}}]",
 		"break nothing":          fleetCalls + "actions: [{breakConfig: {configMap: c, key: k, replace: x, with: x}}]",
