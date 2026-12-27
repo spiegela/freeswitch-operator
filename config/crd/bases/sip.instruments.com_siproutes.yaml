@@ -84,8 +84,9 @@ spec:
                       description: |-
                         backendRefs, in failover order: the call goes to the first with an active node (or destination), and on to the
                         next on a 503 or silence, as spec.dispatch does. A FreeswitchCluster must be in the parent's spec.dispatch. A
-                        Peer must be an accepted Peer of the parent: an outbound rule's backends are Peers; an inbound rule's call to a
-                        Peer goes through a spec.dispatch fleet, which bridges it back out to the Peer.
+                        Peer must be an accepted Peer of the parent: an inbound rule's call to a Peer goes through a spec.dispatch fleet,
+                        which bridges it back out to the Peer. An outbound rule's backends are Peers, or, for an IVR application the
+                        fleets run, FreeswitchClusters, with a SetHeader filter X-Edge-App naming the application.
                       items:
                         description: SIPRouteBackendRef is where a matching call goes.
                         properties:
@@ -256,8 +257,8 @@ spec:
                         properties:
                           fromBackend:
                             description: |-
-                              fromBackend makes the match outbound: calls a backend places through a fleet's nodes, which Kamailio sends to
-                              the rule's Peers. {} matches any fleet's calls.
+                              fromBackend makes the match outbound: calls a backend places through a fleet's nodes, its transfers included,
+                              which Kamailio sends to the rule's Peers, or to an IVR application (X-Edge-App). {} matches any fleet's calls.
                             properties:
                               dialCode:
                                 description: |-
@@ -352,9 +353,12 @@ spec:
                   - message: at most one SetCallerID filter per rule
                     rule: '!has(self.filters) || self.filters.filter(f, f.type ==
                       ''SetCallerID'').size() <= 1'
-                  - message: an outbound rule's backends are Peers
+                  - message: an outbound rule's backends are Peers, or FreeswitchClusters
+                      with a SetHeader X-Edge-App naming an IVR application
                     rule: '!self.matches.exists(m, has(m.fromBackend)) || !has(self.backendRefs)
-                      || self.backendRefs.all(b, has(b.kind) && b.kind == ''Peer'')'
+                      || self.backendRefs.all(b, has(b.kind) && b.kind == ''Peer'')
+                      || (has(self.filters) && self.filters.exists(f, has(f.setHeader)
+                      && f.setHeader.name.lowerAscii() == ''x-edge-app'' && f.setHeader.value.matches(''^[A-Za-z0-9_-]+$'')))'
                   - message: a rule's backends are all Peers or all FreeswitchClusters
                     rule: '!has(self.backendRefs) || self.backendRefs.all(b, has(b.kind)
                       && b.kind == ''Peer'') || self.backendRefs.all(b, !has(b.kind)

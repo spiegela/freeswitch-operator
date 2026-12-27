@@ -169,6 +169,9 @@ A transfer at the edge reaches exactly what the backend could reach by placing a
 | The rule's caller ID policy for transfers ([below](#caller-id-on-a-transfer)) | `403 Caller ID Not Allowed` | `unroutable` |
 | The fleet's outbound limit, the Peer's destinations and cap | `503 Outbound Limit`, `403 Destination Not Allowed`, `503 Peer Limit` | `limited` |
 
+An outbound rule can also give the number to an [IVR application](ivr.md#transferring-a-call-to-an-application) on the
+fleet, in place of a Peer. The Peer's checks then don't apply.
+
 - **The number is the Refer-To user,** normalised from the fleet's format to E.164 as a backend's called number is.
   A dial code works as it does for a call.
 - **Admission counts the transfer leg** against the fleet's limit and the Peer's cap, as a call the backend placed.
@@ -331,7 +334,8 @@ Kamailio sees every transfer: the transfer leg (edge and peer modes), and the pa
 (pass). It counts each once, when the outcome is known:
 
 - `kamailio_transfers_total{peer,mode,outcome}`. `peer` is the Peer that took the transfer leg or the REFER, or
-  `none` when the edge refused it before choosing one. In modes `peer` and `replaces` it's the Peer that sent the REFER or the INVITE.
+  `none` when the edge refused it before choosing one, or `application` when it went to an
+  [IVR application](ivr.md#transferring-a-call-to-an-application). In modes `peer` and `replaces` it's the Peer that sent the REFER or the INVITE.
 - **`no_notify` needs a timer in Kamailio.** On a passed REFER's `202`, Kamailio stores the dialog in an `xfer`
   htable that expires after `notifySeconds`. A final `NOTIFY` removes it, and
   `event_route[htable:expired:xfer]` counts what's left.

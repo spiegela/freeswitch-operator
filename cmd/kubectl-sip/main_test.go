@@ -60,7 +60,7 @@ func TestExplain(t *testing.T) {
 }
 
 // Outbound keys as the operator renders them (see TestRenderOutbound): any fleet's +1 to two Peers with a caller ID
-// policy, a dial code's rule for set 2, a suspended rule and a refusal.
+// policy, a dial code's rule for set 2, a suspended rule, a refusal and an IVR application's rule.
 const outTable = "id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int)\n" +
 	"1:oc\\:\\:2\\:\\:7001:0:0:1:0\n" +
 	"2:out\\:\\:*\\:\\:p\\:\\:+1:0:0:out/us:0\n" +
@@ -74,7 +74,11 @@ const outTable = "id(int,auto) key_name(string) key_type(int) value_type(int) ke
 	"10:r\\:\\:out/tenant\\:\\:p\\:\\:0:0:0:pbx:0\n" +
 	"11:r\\:\\:out/stopped\\:\\:suspended:0:0:1:0\n" +
 	"12:r\\:\\:out/premium\\:\\:reject:0:0:403:0\n" +
-	"13:r\\:\\:out/premium\\:\\:reason:0:0:Rejected:0\n"
+	"13:r\\:\\:out/premium\\:\\:reason:0:0:Rejected:0\n" +
+	"14:out\\:\\:*\\:\\:p\\:\\:+1555017:0:0:out/menu:0\n" +
+	"15:r\\:\\:out/menu\\:\\:cidd:0:0:+15550100:0\n" +
+	"16:r\\:\\:out/menu\\:\\:ds:0:0:2=4;1=4:0\n" +
+	"17:r\\:\\:out/menu\\:\\:h\\:\\:0:0:0:X-Edge-App\\: ivr:0\n"
 
 func TestExplainOut(t *testing.T) {
 	kc := &sipv1alpha1.KamailioCluster{Status: sipv1alpha1.KamailioClusterStatus{
@@ -94,6 +98,8 @@ func TestExplainOut(t *testing.T) {
 		{"+33155512300", "east", []string{"refused: 403 Route Suspended"}},
 		{"+19005550100", "east", []string{"refused: 403 Rejected"}},
 		{"+447700900123", "east", []string{"no outbound rule matches"}},
+		{"+15550177", "east", []string{"out/menu (number prefix +1555017)",
+			"headers: X-Edge-Route: out/menu; X-Edge-App: ivr", "fleets, in failover order: west, east"}},
 	} {
 		out, err := explainOut(kc, tables, tc.number, tc.fleet)
 		if err != nil {

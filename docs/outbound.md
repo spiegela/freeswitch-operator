@@ -111,7 +111,11 @@ spec:
   the code is stripped. On the way to a Peer the number is written in that Peer's format, as today.
 - **`user: {exact: ...}`** reaches a voice AI platform by its SIP user name. Names never match a number format's rule
   (#48), so they pass untouched.
-- **Outbound backends are Peers only.** Inbound backends are fleets or Peers, but a rule doesn't mix them.
+- **Outbound backends are Peers,** or, for an [IVR application](ivr.md#transferring-a-call-to-an-application),
+  `FreeswitchCluster`s with a `SetHeader` that names it (`X-Edge-App`). Without that header a fleet is refused: the call
+  would only come back to the backends. Kamailio removes the call's own `X-Edge-*`, adds the rule's, and sends it to a
+  node of those fleets, counted against the placing fleet's limit and in the rule's gauge. `SetCallerID` is still
+  required, and sets the number the application sees. Inbound backends are fleets or Peers. A rule doesn't mix them.
 - **Failover across Peers.** The rule's Peers' dispatcher sets, in order: their destinations, failing over on a 503
   or silence, then the next Peer's. Each branch applies its own Peer's number format, hosts, caller ID header,
   destination limits, cap and credentials, the number formats and hosts in a branch route (`TO_PEER`), as

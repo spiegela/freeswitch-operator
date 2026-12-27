@@ -283,8 +283,17 @@ var _ = Describe("KamailioCluster routes", func() {
 		m := []sipv1alpha1.SIPRouteMatch{prefix("+1", "")}
 		Expect(k8sClient.Create(ctx, newRoute(ns, "fine", sipv1alpha1.SIPRouteRule{Name: "a", Matches: m, BackendRefs: to("east"), Filters: []sipv1alpha1.SIPRouteFilter{rewrite, header("X-Edge-Assistant", "x")}},
 			sipv1alpha1.SIPRouteRule{Matches: []sipv1alpha1.SIPRouteMatch{user("SUPPORT", "carrier")}, Filters: []sipv1alpha1.SIPRouteFilter{reject}}))).To(Succeed())
+		out := []sipv1alpha1.SIPRouteMatch{outMatch("+1", "", "")}
+		cid := callerID("+15550100", "+15550100")
+		Expect(k8sClient.Create(ctx, newRoute(ns, "fine-out", sipv1alpha1.SIPRouteRule{Matches: out, BackendRefs: toPeers("carrier"), Filters: []sipv1alpha1.SIPRouteFilter{cid}},
+			sipv1alpha1.SIPRouteRule{Matches: []sipv1alpha1.SIPRouteMatch{outMatch("+1555017", "", "")}, BackendRefs: to("east"), Filters: []sipv1alpha1.SIPRouteFilter{cid, header("X-Edge-App", "ivr")}}))).To(Succeed())
 		for name, rule := range map[string]sipv1alpha1.SIPRouteRule{
 			"no-target":    {Matches: m},
+			"out-to-fleet": {Matches: out, BackendRefs: to("east"), Filters: []sipv1alpha1.SIPRouteFilter{cid}},
+			"out-header":   {Matches: out, BackendRefs: to("east"), Filters: []sipv1alpha1.SIPRouteFilter{cid, header("X-Edge-Assistant", "ivr")}},
+			"out-bad-app":  {Matches: out, BackendRefs: to("east"), Filters: []sipv1alpha1.SIPRouteFilter{cid, header("X-Edge-App", "an app")}},
+			"out-no-cid":   {Matches: out, BackendRefs: to("east"), Filters: []sipv1alpha1.SIPRouteFilter{header("X-Edge-App", "ivr")}},
+			"out-mixed":    {Matches: out, BackendRefs: append(to("east"), toPeers("carrier")...), Filters: []sipv1alpha1.SIPRouteFilter{cid, header("X-Edge-App", "ivr")}},
 			"both":         {Matches: m, BackendRefs: to("east"), Filters: []sipv1alpha1.SIPRouteFilter{reject}},
 			"reject-plus":  {Matches: m, Filters: []sipv1alpha1.SIPRouteFilter{reject, header("X-Edge-A", "1")}},
 			"two-rewrites": {Matches: m, BackendRefs: to("east"), Filters: []sipv1alpha1.SIPRouteFilter{rewrite, rewrite}},
