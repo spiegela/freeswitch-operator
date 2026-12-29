@@ -410,6 +410,22 @@ spec:
                   type: object
                   x-kubernetes-map-type: atomic
                 type: array
+              media:
+                description: media is the least encryption the edge takes from its
+                  Peers.
+                properties:
+                  minimumEncryption:
+                    default: None
+                    description: |-
+                      minimumEncryption: with Required, a Peer whose spec.media.encryption isn't Required and that has no
+                      plainRTPReason isn't Accepted (EncryptionBelowMinimum): its requests are dropped unanswered, as an unknown
+                      source's are, and no call goes to it. Peers it refuses lose service at once when it is set:
+                      status.plainMediaPeers shows beforehand which have no reason. spec.trustedPeers entries aren't checked.
+                    enum:
+                    - None
+                    - Required
+                    type: string
+                type: object
               metrics:
                 default: {}
                 description: metrics configures the Prometheus metrics port.
@@ -920,6 +936,35 @@ spec:
                 description: observedGeneration is the generation the status describes.
                 format: int64
                 type: integer
+              plainMediaPeers:
+                description: |-
+                  plainMediaPeers are the Peers naming this cluster whose calls can carry plain RTP (spec.media.encryption None or
+                  Optional), each with its plainRTPReason: the trunks that may carry audio unencrypted.
+                items:
+                  description: PlainMediaPeer is a Peer whose calls can carry plain
+                    RTP.
+                  properties:
+                    encryption:
+                      description: 'encryption the Peer has: None or Optional.'
+                      enum:
+                      - None
+                      - Optional
+                      - Required
+                      type: string
+                    name:
+                      description: name of the Peer.
+                      type: string
+                    reason:
+                      description: reason is its plainRTPReason.
+                      type: string
+                  required:
+                  - encryption
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               readyReplicas:
                 description: readyReplicas is the number of pods ready to take calls.
                 format: int32

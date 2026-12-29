@@ -138,6 +138,16 @@ func TestKamailioConfigRenders(t *testing.T) {
 		ob := renderPeerBehaviour(opeers, ofleets, nil)
 		ob.cred = ocred
 		writeTables(t, filepath.Join(out, "tables-outbound"), nil, routes, ofleets, ob, osets...)
+		// tables-srtp: check-kamailio-srtp's Peers, one for each spec.media.encryption (checkSRTP).
+		sroutes, speers, ssets := checkSRTP()
+		east := []dispatchSet{{cluster: "east", setID: 1}}
+		claims, _ = peerClaims(nil, speers, nil)
+		srefs := make([]*sipv1alpha1.Peer, 0, len(ssets))
+		for _, s := range ssets {
+			srefs = append(srefs, s.peer)
+		}
+		writeTables(t, filepath.Join(out, "tables-srtp"), claims, sroutes, east, renderPeerBehaviour(srefs, east, nil), ssets...)
+		writeSRTPCall(t, filepath.Join(out, "tables-srtp-call"))
 		// The tls case's listener and profiles, in the two tables every case is checked with: one TLS Peer with its
 		// own CA, one on the public roots.
 		later := testNow.Add(365 * 24 * time.Hour)

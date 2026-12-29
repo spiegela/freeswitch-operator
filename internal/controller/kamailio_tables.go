@@ -116,6 +116,38 @@ func peerClaims(trusted []sipv1alpha1.TrustedPeer, peers []sipv1alpha1.Peer, res
 	return claims, conflicts
 }
 
+// mediaEncryption is the Peer's spec.media.encryption, None when unset.
+func mediaEncryption(p *sipv1alpha1.Peer) sipv1alpha1.MediaEncryption {
+	if p.Spec.Media == nil || p.Spec.Media.Encryption == "" {
+		return sipv1alpha1.MediaEncryptionNone
+	}
+	return p.Spec.Media.Encryption
+}
+
+// plainMediaPeers are the Peers whose calls can carry plain RTP, by name, and belowMinimum why the fleet refuses those
+// of them its minimumEncryption doesn't take.
+func plainMediaPeers(media *sipv1alpha1.KamailioMediaSpec, peers []sipv1alpha1.Peer) (plain []sipv1alpha1.PlainMediaPeer, belowMinimum map[string]string) {
+	belowMinimum = map[string]string{}
+	for i := range peers {
+		p := &peers[i]
+		enc := mediaEncryption(p)
+		if enc == sipv1alpha1.MediaEncryptionRequired {
+			continue
+		}
+		reason := ""
+		if p.Spec.Media != nil {
+			reason = p.Spec.Media.PlainRTPReason
+		}
+		plain = append(plain, sipv1alpha1.PlainMediaPeer{Name: p.Name, Encryption: enc, Reason: reason})
+		if reason == "" && media != nil && media.MinimumEncryption == sipv1alpha1.MinimumEncryptionRequired {
+			belowMinimum[p.Name] = "the cluster's spec.media.minimumEncryption is Required and spec.media.encryption is " + string(enc) +
+				": set it to Required, or say in spec.media.plainRTPReason why this peer may send plain RTP"
+		}
+	}
+	slices.SortFunc(plain, func(a, b sipv1alpha1.PlainMediaPeer) int { return strings.Compare(a.Name, b.Name) })
+	return plain, belowMinimum
+}
+
 // overlap describes the first source of c that overlaps another tag's in claims and can't be shared, or is empty.
 // Two claims share a source when both have a match, name the same CIDR (Kamailio takes the first subnet a source
 // is in, so a source in two different ones would only ever reach one set of rules), and their rules differ.

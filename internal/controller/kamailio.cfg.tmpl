@@ -125,6 +125,7 @@ loadmodule "maxfwd.so"
 loadmodule "textops.so"
 # hf_iterator: a transfer leg's X- headers, kept by name (route[TRANSFER_HEADERS]).
 loadmodule "textopsx.so"
+loadmodule "sdpops.so"
 loadmodule "siputils.so"
 loadmodule "xlog.so"
 loadmodule "sanity.so"
@@ -260,7 +261,9 @@ modparam("tm", "remap_503_500", 0)
 #                                             node's new requests: no_route (403: no outbound rule, or not an INVITE
 #                                             or a Peer's OPTIONS), caller_id (403), fleet_limit (503),
 #                                             destination (403: every Peer's allowedDestinations refused the number),
-#                                             peer_limit (503: every Peer left was at its maxCalls), no_destination
+#                                             peer_limit (503: every Peer left was at its maxCalls), srtp_required
+#                                             (488: an offer without SRTP from a Peer that requires it, or a node's
+#                                             to one), srtp_suite (488: keys with no suite the edge has), no_destination
 #                                             (503: no Peer had a destination up, or no node for
 #                                             an IVR application); and replaces (a peer's INVITE
 #                                             with Replaces: 481 for a call the edge doesn't have, 403 for another
@@ -293,6 +296,9 @@ modparam("xhttp_prom", "prom_counter", "name=silent_drops_total; label=cause")
 modparam("xhttp_prom", "prom_gauge", "name=peer_destination_up; label=peer:uri")
 modparam("xhttp_prom", "prom_counter", "name=caller_id_total; label=route:outcome")
 modparam("xhttp_prom", "prom_counter", "name=transfers_total; label=peer:mode:outcome")
+#   kamailio_media_calls_total{peer,media}    calls answered, from a Peer or to one, by what the answer's SDP gave
+#                                             them: srtp or rtp
+modparam("xhttp_prom", "prom_counter", "name=media_calls_total; label=peer:media")
 #   kamailio_outbound_route_calls{route}      calls up (or being set up) by an outbound rule, or an inbound rule to a
 #   kamailio_outbound_fleet_calls{fleet}      Peer; by the fleet whose backends placed them; by the Peer they went to.
 #   kamailio_outbound_peer_calls{peer}        Set from the dialog profiles as calls start and end.
@@ -496,6 +502,8 @@ request_route {
 		route(FROM_PEER);
 		if (is_method("INVITE")) {
 			$avp(held) = $avp(peer);
+			$var(mp) = $avp(peer);
+			route(OFFER_FROM_PEER);
 			if ($hdr(Replaces) != $null) {
 				route(REPLACES);
 			}
@@ -672,6 +680,7 @@ route[FROM_NODE_INVITE] {
 	$avp(pi) = 0;
 	$avp(lim) = $null;
 	$avp(dst) = $null;
+	$avp(nokeys) = $null;
 	if (!route(NEXT_PEER)) {
 		route(NO_PEER);
 	}
@@ -718,6 +727,8 @@ route[TO_APP] {
 		$var(why) = "no_destination";
 		route(REFUSE);
 	}
+	$var(mp) = "";  # no Peer: plain RTP between our own nodes
+	route(OFFER_TO_PEER);
 	dlg_manage();
 	$dlg_var(rule) = $avp(rule);
 	set_dlg_profile("route_out", "$avp(rule)");
@@ -1028,8 +1039,9 @@ route[REPLACES] {
 }
 
 # The next of the rule's Peers ($avp(rule)'s, from index $avp(pi)) that can take the call: its destination limits
-# allow the number ($rU, E.164 by now), it is under its cap, and it has a destination up, which goes into $du. Sets
-# $avp(topeer) and returns true, or returns false, noting in $avp(dst) and $avp(lim) why Peers were passed over.
+# allow the number ($rU, E.164 by now), the node's offer has SRTP keys if it requires them, it is under its cap, and
+# it has a destination up, which goes into $du. Sets $avp(topeer) and returns true, or returns false, noting in
+# $avp(dst), $avp(nokeys) and $avp(lim) why Peers were passed over.
 route[NEXT_PEER] {
 	while ($sht(route=>r::$avp(rule)::p::$avp(pi)) != $null) {
 		$var(peer) = $sht(route=>r::$avp(rule)::p::$avp(pi));
@@ -1037,6 +1049,10 @@ route[NEXT_PEER] {
 		$var(ok) = 1;
 		if (!route(DESTINATION_ALLOWED)) {
 			$avp(dst) = 1;
+			$var(ok) = 0;
+		}
+		if ($var(ok) == 1 && $sht(peer=>p::$var(peer)::media) == "required" && !route(SRTP_KEYS)) {
+			$avp(nokeys) = 1;
 			$var(ok) = 0;
 		}
 		if ($var(ok) == 1 && $sht(peer=>p::$var(peer)::max) != $null) {
@@ -1059,7 +1075,8 @@ route[NEXT_PEER] {
 	return -1;
 }
 
-# No Peer of the rule could take the call: 503 when one was at its cap, 403 when one refused the number, else 503.
+# No Peer of the rule could take the call: 503 when one was at its cap, 403 when one refused the number, 488 when one
+# requires SRTP and the node offered no keys, else 503.
 route[NO_PEER] {
 	if ($avp(lim) != $null) {
 		$var(code) = 503;
@@ -1069,6 +1086,10 @@ route[NO_PEER] {
 		$var(code) = 403;
 		$var(reason) = "Destination Not Allowed";
 		$var(why) = "destination";
+	} else if ($avp(nokeys) != $null) {
+		$var(code) = 488;
+		$var(reason) = "SRTP Required";
+		$var(why) = "srtp_required";
 	} else {
 		$var(code) = 503;
 		$var(reason) = "No Peer Destination Available";
@@ -1450,6 +1471,8 @@ branch_route[TO_PEER] {
 	if ($var(uri) != $tu) {
 		uac_replace_to("$var(uri)");
 	}
+	$var(mp) = $avp(topeer);
+	route(OFFER_TO_PEER);
 	add_rr_param(";ep=$avp(topeer)");
 	if ($sht(cred=>r::$avp(rule)::$avp(topeer)::user) != $null) {
 		add_rr_param(";er=$avp(rule)");
@@ -1527,6 +1550,14 @@ route[IN_DIALOG] {
 		route(TLS_BACK);
 {{- end}}
 		t_on_failure("PEER_AUTH");
+		if (is_method("INVITE|UPDATE")) {
+			$var(mp) = $avp(dpeer);
+			if ($sht(peer=>p::$var(mp)::media) == "required" && has_body() && route(LIVE_MEDIA) && !route(SRTP_KEYS)) {
+				route(SRTP_REFUSED);
+			}
+			route(OFFER_TO_PEER);
+			t_on_reply("PEER_ANSWER");
+		}
 		if ($sht(peer=>f::$var(nodeset)::dpfrom) != $null) {
 			$var(dpa) = $(sht(peer=>f::$var(nodeset)::dpfrom){s.int});
 		}
@@ -1538,6 +1569,12 @@ route[IN_DIALOG] {
 		}
 	} else {
 		t_on_reply("NODE_REPLY");
+		$var(mp) = $avp(dpeer);
+		if (is_method("INVITE|UPDATE")) {
+			route(OFFER_FROM_PEER);
+		} else if (is_method("ACK")) {
+			route(ANSWER_FROM_PEER);
+		}
 		if (is_method("REFER")) {
 			route(PEER_REFER);
 		} else if (is_method("NOTIFY")) {
@@ -1568,6 +1605,130 @@ route[IN_DIALOG] {
 			append_hf("Referred-By: <$var(uri)>\r\n");
 		}
 	}
+}
+
+# SRTP is SDES (RFC 4568): the keys are a=crypto lines in the SDP. FreeSWITCH takes them with RTP/SAVP alone, and offers
+# each leg it places two audio sections on one port: RTP/SAVP with keys, then RTP/AVP without. Kamailio knows the Peer,
+# so it makes of each offer and answer what the Peer's spec.media.encryption says (p::<peer>::media: optional,
+# required, or unset for None). $var(mp) is the Peer. The checks read the message as it came ($rb), whatever has been
+# changed since, and look at sections with a port: 0 is a section refused, or taken away.
+
+# Whether the SDP has any section with a port.
+route[LIVE_MEDIA] {
+	if ($rb =~ "(^|[\r\n])m=[a-z]+ +[1-9]") {
+		return 1;
+	}
+	return -1;
+}
+
+# Whether an RTP/SAVP audio section has keys of a suite FreeSWITCH is set to take.
+route[SRTP_KEYS] {
+	if (has_body() && $rb =~ "(^|[\r\n])m=audio +[1-9][0-9/]* +RTP/SAVP [^\r\n]*[\r\n]+([^m\r\n][^\r\n]*[\r\n]+)*a=crypto:[0-9]+ +AES_CM_128_HMAC_SHA1_(80|32) ") {
+		return 1;
+	}
+	return -1;
+}
+
+# Whether an RTP/AVP audio section has them (best-effort SRTP: the far end may answer without).
+route[AVP_KEYS] {
+	if (has_body() && $rb =~ "(^|[\r\n])m=audio +[1-9][0-9/]* +RTP/AVP [^\r\n]*[\r\n]+([^m\r\n][^\r\n]*[\r\n]+)*a=crypto:[0-9]+ +AES_CM_128_HMAC_SHA1_(80|32) ") {
+		return 1;
+	}
+	return -1;
+}
+
+# Whether an audio section has another profile than RTP/SAVP.
+route[OTHER_AUDIO] {
+	if ($rb =~ "(^|[\r\n])m=audio +[1-9][0-9/]* +([^R]|RTP/AVP|RTP/SAVPF)") {
+		return 1;
+	}
+	return -1;
+}
+
+route[SRTP_REFUSED] {
+	prom_counter_inc("rejected_requests_total", "1", "srtp_required");
+	xlog("L_INFO", "refused $rm from $si:$sp: Peer $var(mp) requires SRTP and the offer has none (Call-ID $ci)\n");
+	sl_send_reply("488", "SRTP Required");
+	exit;
+}
+
+# An offer from the Peer $var(mp), or none: then the node's reply is the offer. A Peer that requires SRTP offers it and
+# nothing else (another audio section could be the one taken). Keys with RTP/AVP go to the node as RTP/SAVP, and its
+# answer comes back as RTP/AVP (onreply_route[NODE_REPLY]).
+route[OFFER_FROM_PEER] {
+	if (!has_body()) {
+		$avp(offerless) = $var(mp);
+		return;
+	}
+	if (!route(LIVE_MEDIA)) {
+		return;
+	}
+	if ($sht(peer=>p::$var(mp)::media) == "required" && (!route(SRTP_KEYS) || route(OTHER_AUDIO))) {
+		route(SRTP_REFUSED);
+	}
+	if (route(AVP_KEYS)) {
+		subst_body("!^m=audio +([1-9][0-9/]*) +RTP/AVP !m=audio \\1 RTP/SAVP !");
+		$avp(avpkeys) = 1;
+		return;
+	}
+	if ($rb =~ "(^|[\r\n])m=audio +[1-9][0-9/]* +RTP/SAVP " && !route(SRTP_KEYS) && !route(OTHER_AUDIO)) {
+		# FreeSWITCH would answer it with 200 and no audio.
+		prom_counter_inc("rejected_requests_total", "1", "srtp_suite");
+		xlog("L_INFO", "refused $rm from Peer $var(mp) at $si:$sp: no SRTP suite the edge has (Call-ID $ci)\n");
+		sl_send_reply("488", "SRTP Suite Not Supported");
+		exit;
+	}
+}
+
+# A node's offer to the Peer $var(mp), one audio section of the two: RTP/SAVP with keys (required), the same as RTP/AVP,
+# which the peer may answer without keys (optional), or RTP/AVP without (None). An offer of one section, as
+# FreeSWITCH's later ones in a call are, stays as it is.
+route[OFFER_TO_PEER] {
+	if (!route(SRTP_KEYS) || !($rb =~ "(^|[\r\n])m=audio +[1-9][0-9/]* +RTP/AVP ")) {
+		return;
+	}
+	if ($sht(peer=>p::$var(mp)::media) == $null) {
+		sdp_remove_transport("RTP/SAVP");
+		return;
+	}
+	sdp_remove_transport("RTP/AVP");
+	if ($sht(peer=>p::$var(mp)::media) == "optional") {
+		subst_body("!^m=audio +([1-9][0-9/]*) +RTP/SAVP !m=audio \\1 RTP/AVP !");
+	}
+}
+
+# An answer from the Peer $var(mp), in its reply or its ACK: with keys, RTP/SAVP for the node whatever the Peer wrote;
+# without, from a Peer that requires SRTP, port 0, on which FreeSWITCH ends the call with 488.
+route[ANSWER_FROM_PEER] {
+	if (!has_body() || !route(LIVE_MEDIA)) {
+		return;
+	}
+	if (route(AVP_KEYS)) {
+		subst_body("!^m=audio +([1-9][0-9/]*) +RTP/AVP !m=audio \\1 RTP/SAVP !");
+		return;
+	}
+	if ($sht(peer=>p::$var(mp)::media) == "required" && !route(SRTP_KEYS)) {
+		xlog("L_WARN", "Peer $var(mp) requires SRTP and answered without it: the call ends (Call-ID $ci)\n");
+		subst_body("!^m=([a-z]+) +[1-9][0-9/]* !m=\\1 0 !g");
+	}
+}
+
+# Counts an answered call of the Peer $var(mp) by the SDP in this 2xx; not one ANSWER_FROM_PEER has just ended.
+route[COUNT_MEDIA] {
+	if (!has_body() || !route(LIVE_MEDIA)) {
+		return;
+	}
+	if (route(SRTP_KEYS) || route(AVP_KEYS)) {
+		prom_counter_inc("media_calls_total", "1", "$var(mp)", "srtp");
+	} else if ($sht(peer=>p::$var(mp)::media) != "required") {
+		prom_counter_inc("media_calls_total", "1", "$var(mp)", "rtp");
+	}
+}
+
+# A Peer's reply to a re-INVITE or UPDATE from a node.
+onreply_route[PEER_ANSWER] {
+	$var(mp) = $avp(topeer);
+	route(ANSWER_FROM_PEER);
 }
 
 # A REFER FreeSWITCH passes to the Peer $avp(dpeer). To a number its referAtEdge.prefixes lists (E.164 by the fleet's
@@ -1662,6 +1823,8 @@ onreply_route[NODE_REPLY] {
 	if (status =~ "^2" && is_method("INVITE")) {
 		if ($avp(held) != $null && $ct != $null) {
 			$sht(replaces=>$ci) = $avp(held) + "|" + $(ct{nameaddr.uri});
+			$var(mp) = $avp(held);
+			route(COUNT_MEDIA);
 			$avp(held) = $null;
 		}
 		if ($avp(xfer) != $null) {
@@ -1671,6 +1834,12 @@ onreply_route[NODE_REPLY] {
 	}
 	remove_hf("Server");
 	append_hf("Server: edge\r\n");
+	if ($avp(avpkeys) != $null) {
+		subst_body("!^m=audio +([0-9/]+) +RTP/SAVP !m=audio \\1 RTP/AVP !");
+	} else if ($avp(offerless) != $null) {
+		$var(mp) = $avp(offerless);
+		route(OFFER_TO_PEER);
+	}
 	route(STRIP_TOWARD_PEER);
 }
 
@@ -1685,6 +1854,12 @@ onreply_route[PEER_REPLY] {
 	if (status =~ "^2" && $avp(node) != $null) {
 		$sht(replaces=>$ci) = $avp(topeer) + "|" + $avp(node);
 		$avp(node) = $null;
+		$var(mp) = $avp(topeer);
+		route(COUNT_MEDIA);
+	}
+	if (is_method("INVITE") && status =~ "^(1[0-9][0-9]|2[0-9][0-9])$") {
+		$var(mp) = $avp(topeer);
+		route(ANSWER_FROM_PEER);
 	}
 	if (status =~ "^(18[0-9]|2[0-9][0-9])$") {
 		remove_hf_re("^X-Edge-");

@@ -168,6 +168,23 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
   FreeSWITCH's dialplan reads them. With `edge`, it places the transfer itself; with `pass`, it passes the REFER on
   to the peer ([transfers](transfers.md)). Toward a peer, Kamailio removes them again.
 
+### SRTP
+
+`spec.media.encryption` says whether calls with the peer carry SRTP (SDES: the keys are in the SDP, so anything but
+`None` needs `transport: TLS`):
+
+```yaml
+spec:
+  transport: TLS
+  media: {encryption: Required}    # None (the default) | Optional | Required
+```
+
+`Required` refuses a call without SRTP, each way (`488 SRTP Required`). `Optional` offers keys and takes an answer with
+or without. `None` offers plain RTP. The Peer's `MediaEncrypted` condition says which it is, the KamailioCluster's
+`status.plainMediaPeers` lists every Peer that can send plain RTP, and its `spec.media.minimumEncryption: Required`
+refuses those that don't say why in `media.plainRTPReason`. [TLS and SRTP](tls-srtp.md#srtp) has the rest, and what a
+FreeSWITCH config of your own needs.
+
 ### What #48 built
 
 - **`spec.numbers`** (`inbound`, `outbound`: `E164`, the default, `E164NoPlus` or `National` with `countryCode`)

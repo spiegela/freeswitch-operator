@@ -207,6 +207,35 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
+              media:
+                description: 'media is whether calls with the peer carry SRTP. Unset:
+                  plain RTP.'
+                properties:
+                  encryption:
+                    default: None
+                    description: |-
+                      encryption: None, plain RTP toward the peer; Optional, SRTP when the peer takes the keys the edge offers, or
+                      offers its own, and plain RTP otherwise; Required, SRTP or no call: an offer from the peer without RTP/SAVP and
+                      AES_CM_128_HMAC_SHA1_80 or _32 keys gets 488 SRTP Required, and a plain answer from it ends the call. Optional
+                      and Required need transport TLS.
+                    enum:
+                    - None
+                    - Optional
+                    - Required
+                    type: string
+                  plainRTPReason:
+                    description: |-
+                      plainRTPReason is why this peer may send audio unencrypted, or what accepts that risk. A KamailioCluster whose
+                      spec.media.minimumEncryption is Required takes a peer without encryption Required only if it has one.
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: 'plainRTPReason is for a peer that can send plain RTP:
+                    encryption Required can''t'
+                  rule: '!has(self.plainRTPReason) || !has(self.encryption) || self.encryption
+                    != ''Required'''
               numbers:
                 description: |-
                   numbers is how the peer writes numbers, each way. Numbers from the peer are made E.164 (the Request-URI, From
@@ -387,11 +416,18 @@ spec:
                 + self.transport.lowerAscii()))'
             - message: tls needs transport TLS
               rule: '!has(self.tls) || (has(self.transport) && self.transport == ''TLS'')'
+            - message: 'media.encryption needs transport TLS: the SRTP keys travel
+                in the SDP'
+              rule: '!has(self.media) || !has(self.media.encryption) || self.media.encryption
+                == ''None'' || (has(self.transport) && self.transport == ''TLS'')'
           status:
             description: status defines the observed state of Peer
             properties:
               conditions:
-                description: 'conditions: Resolved, for a Peer with DNS names in spec.sources.'
+                description: |-
+                  conditions: MediaEncrypted (every call has SRTP); Resolved, for a Peer with DNS names in spec.sources;
+                  TLSVerification, while spec.tls.verify is None; and TLSForwardSecrecy, while a Peer with SRTP may use a suite
+                  without it.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -460,7 +496,8 @@ spec:
                     conditions:
                       description: |-
                         conditions: Accepted (False with reason Conflicted when an older Peer, or a spec.trustedPeers entry, claims an
-                        overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working),
+                        overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working; or
+                        EncryptionBelowMinimum when the parent requires SRTP and the Peer has neither it nor a plainRTPReason),
                         Available, for a Peer with destinations ("1/2 destinations up"), and ResolvedRefs, for a Peer with an
                         authSecretRef.
                       items:

@@ -14,7 +14,11 @@ Kamailio's own statistics (`kamailio_tm_*`, `kamailio_sl_*`, `kamailio_core_*`, 
   Peer claims, once the fleet has one), `unmatched_peer` (`403`: from a source Peers share, matching none of their
   `spec.match` rules), `replaces` (an INVITE with `Replaces` for a call we don't have, `481`, or another Peer's,
   `403`), `route` (a [SIPRoute](routes.md) rule's `Reject`, or `503` for a rule with no backend that
-  resolves).
+  resolves), `srtp_required` (`488`: a Peer with `media.encryption: Required` offered no SRTP, or a call to one came
+  from FreeSWITCH without keys), `srtp_suite` (`488`: SRTP keys with no suite the edge has).
+- `kamailio_media_calls_total{peer,media}`: calls answered, from a Peer or to one, by what the answer's SDP gave them:
+  `srtp` or `rtp`. An `Optional` Peer falling back to plain RTP shows up here. An answer with no SDP in its `200` isn't
+  counted.
 - `kamailio_node_silent_timeouts_total`: a node didn't answer within 5 s.
 - `kamailio_transfers_total{peer,mode,outcome}`: a backend's transfer placed at the edge (`mode="edge"`), counted
   once its [outcome](transfers.md#outcomes) is known. From the Peer's answer, with `peer` the Peer: `completed`,

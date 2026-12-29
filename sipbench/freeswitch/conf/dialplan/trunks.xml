@@ -39,6 +39,7 @@
         <action application="export" data="force_transfer_context=transfers"/>
         <action application="export" data="force_transfer_dialplan=XML"/>
         <action application="export" data="confirm_blind_transfer=true"/>
+        <action application="export" data="nolocal:rtp_secure_media_outbound=$${srtp_offer}"/>
         <!-- Where the application sends a transfer: sofia/trunks/<number>@<this>, so it goes by the outbound rules. -->
         <action application="set" data="edge_outbound=$${transfer_via}"/>
         <action application="set" data="httapi_profile=$1"/>
@@ -174,7 +175,7 @@
         <action application="set" data="force_transfer_context=transfers"/>
         <action application="set" data="force_transfer_dialplan=XML"/>
         <action application="set" data="confirm_blind_transfer=true"/>
-        <action application="bridge" data="{sip_route_uri=sip:${sip_network_ip}:${sip_network_port},force_transfer_context=transfers,force_transfer_dialplan=XML,confirm_blind_transfer=true}sofia/trunks/$1@${sip_h_X-Edge-To-Peer}"/>
+        <action application="bridge" data="{rtp_secure_media_outbound=$${srtp_offer},sip_route_uri=sip:${sip_network_ip}:${sip_network_port},force_transfer_context=transfers,force_transfer_dialplan=XML,confirm_blind_transfer=true}sofia/trunks/$1@${sip_h_X-Edge-To-Peer}"/>
       </condition>
     </extension>
 

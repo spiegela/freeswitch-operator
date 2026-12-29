@@ -1,0 +1,28 @@
+# freeswitch-operator #54: `sofia recover` brought an SRTP leg back with the key and the SSRC it had, and an RTP
+# sequence that starts over: the same keystream for other audio, which the peer's replay check also drops. A recovered
+# leg now takes a new SSRC and offers a new key in the re-INVITE recovery sends. See docs/tls-srtp.md, Recovery.
+--- a/src/switch_core_media.c
++++ b/src/switch_core_media.c
+@@ -14181,6 +14181,13 @@ SWITCH_DECLARE (void) switch_core_media_recover_session(switch_core_session_t *s
+ 		}
+ 	}
+ 
++	/* freeswitch-operator: the RTP sequence starts over, so an SRTP leg must not go on with the key and SSRC it had
++	   (that reuses keystream, and the peer drops it as a replay). A new SSRC here, a new key below, offered in the
++	   recovery's re-INVITE. */
++	if (switch_channel_get_variable(session->channel, "srtp_remote_audio_crypto_key")) {
++		switch_channel_set_variable(session->channel, "rtp_use_ssrc", NULL);
++	}
++
+ 	switch_core_media_gen_local_sdp(session, SDP_OFFER, NULL, 0, NULL, 1);
+ 	switch_core_media_set_video_codec(session, 1);
+ 
+@@ -14195,7 +14202,7 @@ SWITCH_DECLARE (void) switch_core_media_recover_session(switch_core_session_t *s
+ 	if ((tmp = switch_channel_get_variable(session->channel, "rtp_last_audio_local_crypto_key")) && a_engine->ssec[a_engine->crypto_type].remote_crypto_key) {
+ 		int idx = atoi(tmp);
+ 
+-		a_engine->ssec[a_engine->crypto_type].local_crypto_key = switch_core_session_strdup(session, tmp);
++		switch_core_media_build_crypto(smh, SWITCH_MEDIA_TYPE_AUDIO, idx, a_engine->crypto_type, SWITCH_RTP_CRYPTO_SEND, 1, 0);
+ 		switch_core_media_add_crypto(session, &a_engine->ssec[a_engine->crypto_type],SWITCH_RTP_CRYPTO_SEND);
+ 		switch_core_media_add_crypto(session, &a_engine->ssec[a_engine->crypto_type],SWITCH_RTP_CRYPTO_RECV);
+ 		switch_channel_set_flag(smh->session->channel, CF_SECURE);

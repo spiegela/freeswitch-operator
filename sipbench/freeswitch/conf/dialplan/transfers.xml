@@ -123,7 +123,7 @@
         <action application="set" data="call_timeout=$${transfer_ring_seconds}"/>
         <action application="set" data="bridge_pre_execute_aleg_app=blind_transfer_ack"/>
         <action application="set" data="bridge_pre_execute_aleg_data=true"/>
-        <action application="bridge" data="{${transfer_as},api_on_answer='sched_api +5 none uuid_kill ${blind_transfer_uuid}'}sofia/trunks/${transfer_user}@$${transfer_via}"/>
+        <action application="bridge" data="{${transfer_as},rtp_secure_media_outbound=$${srtp_offer},api_on_answer='sched_api +5 none uuid_kill ${blind_transfer_uuid}'}sofia/trunks/${transfer_user}@$${transfer_via}"/>
         <action application="transfer" data="transfer-failed XML transfers"/>
       </condition>
     </extension>

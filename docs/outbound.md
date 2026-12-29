@@ -188,7 +188,7 @@ What Kamailio does with a new request from a node, in order:
 | The rule's `Reject` | its code | `route` (as #31) |
 | `SetCallerID` | `403 Caller ID Not Allowed` | `caller_id` |
 | The fleet's outbound limit | `503 Outbound Limit` | `fleet_limit` |
-| Each Peer branch: its destination limits, then its cap | skipped; if none is left, `403 Destination Not Allowed` or `503 Peer Limit` | `destination`, `peer_limit` |
+| Each Peer branch: its destination limits, SRTP keys in the offer if it [requires them](tls-srtp.md#srtp), then its cap | skipped; if none is left, `403 Destination Not Allowed`, `488 SRTP Required` or `503 Peer Limit` | `destination`, `srtp_required`, `peer_limit` |
 
 - **OPTIONS from a node** to a Peer by name still go on (keepalives). Other requests outside a dialog get 403.
   Requests inside a dialog follow its route set, unchanged.

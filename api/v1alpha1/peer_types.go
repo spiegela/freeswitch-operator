@@ -30,6 +30,9 @@ const (
 	// PeerReasonConflicted: another Peer, or a spec.trustedPeers entry, claimed an overlapping source first, and
 	// spec.match doesn't tell the two apart.
 	PeerReasonConflicted = "Conflicted"
+	// PeerReasonEncryptionBelowMinimum: the parent's spec.media.minimumEncryption is Required, and the Peer can send
+	// plain RTP without saying why (spec.media.plainRTPReason).
+	PeerReasonEncryptionBelowMinimum = "EncryptionBelowMinimum"
 
 	// PeerResolved, in status.conditions, is True when every DNS name in spec.sources resolved at its last look.
 	// Only a Peer with a name in its sources has it.
@@ -64,6 +67,21 @@ const (
 	// PeerReasonVerificationOff: spec.tls.verify is None.
 	PeerReasonVerificationOff = "VerificationOff"
 
+	// PeerMediaEncrypted is True when every call with the Peer has SRTP (spec.media.encryption Required).
+	PeerMediaEncrypted = "MediaEncrypted"
+	// PeerReasonSRTPRequired: a call without SRTP is refused.
+	PeerReasonSRTPRequired = "SRTPRequired"
+	// PeerReasonPlainRTP: spec.media.encryption is None.
+	PeerReasonPlainRTP = "PlainRTP"
+	// PeerReasonPlainRTPPossible: spec.media.encryption is Optional, so the peer may take a call without SRTP.
+	PeerReasonPlainRTPPossible = "PlainRTPPossible"
+
+	// PeerTLSForwardSecrecy is False while a Peer with SRTP may use a TLS suite without forward secrecy: whoever
+	// records its signaling and later gets the edge's key can read the SRTP keys in it. Only such a Peer has it.
+	PeerTLSForwardSecrecy = "TLSForwardSecrecy"
+	// PeerReasonNoForwardSecrecy: spec.tls.ciphers lists a suite with RSA key exchange.
+	PeerReasonNoForwardSecrecy = "NoForwardSecrecy"
+
 	// PeerTLSConnectionShared, in a status.parents entry, is True when another TLS Peer of the parent has a
 	// destination at the same address and port. Kamailio keeps one connection per address, opened with the profile
 	// (CA, verify, ciphers) of whichever Peer connected first, so the other Peer's settings may not apply. Only such
@@ -87,6 +105,7 @@ type PeerParentRef struct {
 // PeerSpec defines the desired state of Peer.
 // +kubebuilder:validation:XValidation:rule="!has(self.transport) || !has(self.destinations) || self.destinations.all(d, !d.uri.contains(';transport=') || d.uri.endsWith(';transport=' + self.transport.lowerAscii()))",message="a destination's transport must be spec.transport"
 // +kubebuilder:validation:XValidation:rule="!has(self.tls) || (has(self.transport) && self.transport == 'TLS')",message="tls needs transport TLS"
+// +kubebuilder:validation:XValidation:rule="!has(self.media) || !has(self.media.encryption) || self.media.encryption == 'None' || (has(self.transport) && self.transport == 'TLS')",message="media.encryption needs transport TLS: the SRTP keys travel in the SDP"
 type PeerSpec struct {
 	// parentRefs are the KamailioClusters that take calls from this peer, in its namespace.
 	// +kubebuilder:validation:MinItems=1
@@ -186,6 +205,42 @@ type PeerSpec struct {
 	// the destination's host are checked against the image's public roots, with the default suites.
 	// +optional
 	TLS *PeerTLS `json:"tls,omitempty"`
+
+	// media is whether calls with the peer carry SRTP. Unset: plain RTP.
+	// +optional
+	Media *PeerMedia `json:"media,omitempty"`
+}
+
+// MediaEncryption is whether a peer's calls carry SRTP (SDES, RFC 4568: the keys are in the SDP).
+// +kubebuilder:validation:Enum=None;Optional;Required
+type MediaEncryption string
+
+const (
+	// MediaEncryptionNone: the edge offers the peer plain RTP. A call the peer offers with keys still gets SRTP.
+	MediaEncryptionNone MediaEncryption = "None"
+	// MediaEncryptionOptional: the edge offers keys with plain RTP's profile, and takes an answer with or without.
+	MediaEncryptionOptional MediaEncryption = "Optional"
+	// MediaEncryptionRequired: a call without SRTP is refused, each way.
+	MediaEncryptionRequired MediaEncryption = "Required"
+)
+
+// PeerMedia is a peer's media policy.
+// +kubebuilder:validation:XValidation:rule="!has(self.plainRTPReason) || !has(self.encryption) || self.encryption != 'Required'",message="plainRTPReason is for a peer that can send plain RTP: encryption Required can't"
+type PeerMedia struct {
+	// encryption: None, plain RTP toward the peer; Optional, SRTP when the peer takes the keys the edge offers, or
+	// offers its own, and plain RTP otherwise; Required, SRTP or no call: an offer from the peer without RTP/SAVP and
+	// AES_CM_128_HMAC_SHA1_80 or _32 keys gets 488 SRTP Required, and a plain answer from it ends the call. Optional
+	// and Required need transport TLS.
+	// +kubebuilder:default=None
+	// +optional
+	Encryption MediaEncryption `json:"encryption,omitempty"`
+
+	// plainRTPReason is why this peer may send audio unencrypted, or what accepts that risk. A KamailioCluster whose
+	// spec.media.minimumEncryption is Required takes a peer without encryption Required only if it has one.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	PlainRTPReason string `json:"plainRTPReason,omitempty"`
 }
 
 // PeerTransport is the transport the edge uses with a peer.
@@ -442,7 +497,8 @@ type PeerParentStatus struct {
 	SetID *int32 `json:"setID,omitempty"`
 
 	// conditions: Accepted (False with reason Conflicted when an older Peer, or a spec.trustedPeers entry, claims an
-	// overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working),
+	// overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working; or
+	// EncryptionBelowMinimum when the parent requires SRTP and the Peer has neither it nor a plainRTPReason),
 	// Available, for a Peer with destinations ("1/2 destinations up"), and ResolvedRefs, for a Peer with an
 	// authSecretRef.
 	// +listType=map
@@ -463,7 +519,9 @@ type PeerStatus struct {
 	// +optional
 	Resolved []PeerResolvedName `json:"resolved,omitempty"`
 
-	// conditions: Resolved, for a Peer with DNS names in spec.sources.
+	// conditions: MediaEncrypted (every call has SRTP); Resolved, for a Peer with DNS names in spec.sources;
+	// TLSVerification, while spec.tls.verify is None; and TLSForwardSecrecy, while a Peer with SRTP may use a suite
+	// without it.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

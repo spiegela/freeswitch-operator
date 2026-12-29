@@ -54,7 +54,7 @@
         <!-- And the far end's REFER transfers this leg, the same way. -->
         <action application="set" data="force_transfer_context=transfers"/>
         <action application="set" data="force_transfer_dialplan=XML"/>
-        <action application="bridge" data="{force_transfer_context=transfers,force_transfer_dialplan=XML,confirm_blind_transfer=true}sofia/trunks/$1@${kamailio_address}"/>
+        <action application="bridge" data="{force_transfer_context=transfers,force_transfer_dialplan=XML,confirm_blind_transfer=true,rtp_secure_media_outbound=$${srtp_offer}}sofia/trunks/$1@${kamailio_address}"/>
         <!-- Reached only when the call failed: the peer's own status (or Kamailio's refusal) goes back to the
              backend, not FreeSWITCH's mapping of the hangup cause, with the Q.850 cause. -->
         <action application="set" data="proto_specific_hangup_cause=${last_bridge_proto_specific_hangup_cause}"/>

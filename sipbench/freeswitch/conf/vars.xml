@@ -99,5 +99,9 @@
   <!-- G.722 (mod_spandsp) last: a far end offering G.711 keeps it, one offering only G.722 gets it end to end. -->
   <X-PRE-PROCESS cmd="set" data="global_codec_prefs=PCMU,PCMA,G722"/>
   <X-PRE-PROCESS cmd="set" data="outbound_codec_prefs=PCMU,PCMA,G722"/>
+  <!-- SRTP on the legs toward peers (docs/tls-srtp.md): every leg out through Kamailio offers two audio sections, one
+       with SDES keys (RTP/SAVP) and one without (RTP/AVP), and Kamailio leaves the one the call's Peer takes
+       (spec.media.encryption). The same for every peer. -->
+  <X-PRE-PROCESS cmd="set" data="srtp_offer=optional:AES_CM_128_HMAC_SHA1_80:AES_CM_128_HMAC_SHA1_32"/>
   <X-PRE-PROCESS cmd="set" data="console_loglevel=info"/>
 </include>
