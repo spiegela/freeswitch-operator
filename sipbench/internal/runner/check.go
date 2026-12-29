@@ -25,6 +25,9 @@ func check(c scenario.Call, cr CallResult, haveMock bool) []string {
 	if cr.Status != e.Status {
 		out = append(out, fmt.Sprintf("status %d, want %d", cr.Status, e.Status))
 	}
+	if e.TLSRefused && !cr.TLSRefused {
+		out = append(out, "the edge didn't refuse the TLS handshake")
+	}
 	if e.ReferStatus != 0 && cr.ReferStatus != e.ReferStatus {
 		out = append(out, fmt.Sprintf("REFER answered %d, want %d", cr.ReferStatus, e.ReferStatus))
 	}

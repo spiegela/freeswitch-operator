@@ -120,7 +120,7 @@ type PeerAuth struct {
 type PeerDestination struct {
 	// Endpoint names it: a lower-case letter, a to z, on port PeerEndpointPort plus its place in the alphabet;
 	// PeerEndpointMock, the mock backend, which then plays the peer (its routes' require and challenge);
-	// PeerEndpointTarget, the runner's transfer target; or PeerEndpointSRTP or PeerEndpointTLS, that target over TLS.
+	// PeerEndpointTarget, the runner's transfer target; or one of TLSEndpoints, that target over TLS.
 	Endpoint string `yaml:"endpoint"`
 	// HealthCheck is the destination's healthCheck: false, and Kamailio must never probe it.
 	HealthCheck *bool `yaml:"healthCheck,omitempty"`
@@ -136,15 +136,28 @@ const PeerEndpointMock = "mock"
 // transfer placed through Kamailio.
 const PeerEndpointTarget = "target"
 
-// PeerEndpointSRTP and PeerEndpointTLS as a destination's endpoint are the runner's transfer target (its
-// expect.target) as a TLS peer, at SRTPPort and TLSPort. The first answers with SRTP, when it is offered keys; the
-// second has plain RTP alone. The scenario must require TLSCapability.
+// The endpoints that are the runner's transfer target (its expect.target) as a TLS peer. PeerEndpointSRTP answers with
+// SRTP, when it is offered keys; the rest have plain RTP alone. PeerEndpointTLSLegacy negotiates only AES256-SHA. The
+// last four have certificates from the runner's own CA (RunnerCASecret): a good one, an expired one, one for another
+// name, and a good one again, for a Peer that trusts a different CA. The scenario must require TLSCapability.
 const (
-	PeerEndpointSRTP = "srtp"
-	PeerEndpointTLS  = "tls"
-	SRTPPort         = 5061
-	TLSPort          = 5062
+	PeerEndpointSRTP         = "srtp"
+	PeerEndpointTLS          = "tls"
+	PeerEndpointTLSLegacy    = "tls-legacy"
+	PeerEndpointTLSRunnerCA  = "tls-runner-ca"
+	PeerEndpointTLSExpired   = "tls-expired"
+	PeerEndpointTLSWrongName = "tls-wrong-name"
+	PeerEndpointTLSUnknownCA = "tls-unknown-ca"
 )
+
+// TLSEndpoints are those endpoints' ports. Each has its own: Kamailio keeps one connection per address and port.
+var TLSEndpoints = map[string]int{
+	PeerEndpointSRTP: 5061, PeerEndpointTLS: 5062, PeerEndpointTLSLegacy: 5063, PeerEndpointTLSRunnerCA: 5064,
+	PeerEndpointTLSExpired: 5065, PeerEndpointTLSWrongName: 5066, PeerEndpointTLSUnknownCA: 5067,
+}
+
+// RunnerCASecret as a Peer's tls.caSecretRef is a Secret the runner keeps its own CA in while the Peer exists.
+const RunnerCASecret = "sipbench-runner-ca"
 
 // TransportTLS is a call's transport to the edge's SIP over TLS.
 const TransportTLS = "tls"
@@ -268,6 +281,11 @@ type Call struct {
 	Transport string `yaml:"transport,omitempty"`
 	// SRTP has the caller offer RTP/SAVP with keys, and nothing else. Only with transport: tls.
 	SRTP bool `yaml:"srtp,omitempty"`
+	// LegacyCipher has the caller offer TLS 1.2 with AES256-SHA, and nothing else. Only with transport: tls.
+	LegacyCipher bool `yaml:"legacyCipher,omitempty"`
+	// KeepaliveMs sends the edge an OPTIONS this often on the call's connection, as peers do. One with no answer
+	// within 5 s closes the connection, and the next opens another. Only with transport: tls.
+	KeepaliveMs int `yaml:"keepaliveMs,omitempty"`
 	// Auth answers a 401 or 407 with digest credentials.
 	Auth *Auth `yaml:"auth,omitempty"`
 	// From is the calling user, or user@host to name the From host too (default: the host called). Default
@@ -390,6 +408,8 @@ func (e SIPExpect) Message() (string, string) {
 type Expect struct {
 	// Status is the final response code to the INVITE: 200, 486, 487 (cancelled), 503...
 	Status int `yaml:"status"`
+	// TLSRefused is instead of a status: the edge refuses the TLS handshake, so there is no INVITE.
+	TLSRefused bool `yaml:"tlsRefused,omitempty"`
 	// ReferStatus is the response to the REFER the caller sent (a refer step): 202, or the far end's refusal.
 	ReferStatus int `yaml:"referStatus,omitempty"`
 	// ReferNotify and ReferNotifyMs check the final NOTIFY that REFER got: its status, and how long after the REFER.
@@ -710,6 +730,10 @@ type Action struct {
 	// KillAppOf kills, with no grace, the replica of the bench's IVR application (mockivr) that answered the named
 	// call's first request. It fails unless another replica is ready to answer the rest. It needs the "ivr" capability.
 	KillAppOf string `yaml:"killAppOf,omitempty"`
+	// RenewCertificate has cert-manager renew the edge's certificate now, as cmctl renew does, and waits until a new
+	// connection to the edge gets the new one, with no Kamailio restart or roll. It needs TLSCapability, and an edge
+	// whose certificate the operator gets from cert-manager.
+	RenewCertificate *Wait `yaml:"renewCertificate,omitempty"`
 	// ExpectAppElsewhere checks that another replica than the one killAppOf killed answered a later request of the
 	// named call, one that moved it on (not the last, sent when the call has ended).
 	ExpectAppElsewhere string `yaml:"expectAppElsewhere,omitempty"`
@@ -983,6 +1007,7 @@ func (a *Action) Kind() string {
 	add(a.SuspendRule != nil, "suspendRule")
 	add(a.KillAppOf != "", "killAppOf")
 	add(a.ExpectAppElsewhere != "", "expectAppElsewhere")
+	add(a.RenewCertificate != nil, "renewCertificate")
 	if len(kinds) != 1 {
 		return ""
 	}
@@ -1167,8 +1192,8 @@ func validateCall(c Call) error {
 	if c.To == "" {
 		return fmt.Errorf("to is required")
 	}
-	if c.Expect.Status == 0 {
-		return fmt.Errorf("expect.status is required")
+	if (c.Expect.Status == 0) != c.Expect.TLSRefused {
+		return fmt.Errorf("expect.status or expect.tlsRefused is required, and not both")
 	}
 	for _, codec := range c.Codecs {
 		switch strings.ToLower(codec) {
@@ -1248,6 +1273,10 @@ func (s *Scenario) validateCallCaps() error {
 			return fmt.Errorf("call %q: transport must be tls, or unset for UDP", c.ID)
 		case c.SRTP && c.Transport != TransportTLS:
 			return fmt.Errorf("call %q: srtp needs transport: tls", c.ID)
+		case (c.LegacyCipher || c.KeepaliveMs != 0 || c.Expect.TLSRefused) && c.Transport != TransportTLS:
+			return fmt.Errorf("call %q: legacyCipher, keepaliveMs and expect.tlsRefused need transport: tls", c.ID)
+		case c.KeepaliveMs < 0:
+			return fmt.Errorf("call %q: keepaliveMs must not be negative", c.ID)
 		case c.Transport == TransportTLS && !slices.Contains(s.Requires, TLSCapability):
 			return fmt.Errorf("call %q: transport: tls needs requires: [%s]", c.ID, TLSCapability)
 		case c.Transport == TransportTLS && c.At != "" && c.At != AtEdge:
@@ -1479,7 +1508,7 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 			return fmt.Errorf("%s: needs exactly one of drainNodeOf, uncordon, rollFleet, breakConfig, "+
 				"restoreConfig, waitMember, waitFleetCurrent, expectRollStuck, blackoutNodeOf, waitNode, hangup, "+
 				"crashFreeswitchOf, expectRecovered, moveFreeswitchOf, failOverOf, removePeers, moveName, downDestination, "+
-				"waitPeerAvailable, suspendRule, killAppOf, expectAppElsewhere", label)
+				"waitPeerAvailable, suspendRule, killAppOf, expectAppElsewhere, renewCertificate", label)
 		}
 		if kind == "removePeers" && len(s.Peers) == 0 {
 			return fmt.Errorf("%s: removePeers with no peers", label)
@@ -1562,6 +1591,10 @@ func (s *Scenario) validateActions(calls map[string]bool) error { //nolint:gocyc
 		case a.CrashFreeswitchOf != "" || a.ExpectRecovered != "":
 			if !slices.Contains(s.Requires, CallRecoveryCapability) {
 				return fmt.Errorf("%s: crashFreeswitchOf and expectRecovered need requires: [%s]", label, CallRecoveryCapability)
+			}
+		case a.RenewCertificate != nil:
+			if !slices.Contains(s.Requires, TLSCapability) {
+				return fmt.Errorf("%s: renewCertificate needs requires: [%s]", label, TLSCapability)
 			}
 		case a.KillAppOf != "":
 			if !slices.Contains(s.Requires, IVRCapability) {
@@ -1650,7 +1683,7 @@ func (s *Scenario) validateDestinations(peers map[string]bool) error {
 			if d.Endpoint == PeerEndpointTarget {
 				continue
 			}
-			if d.Endpoint == PeerEndpointSRTP || d.Endpoint == PeerEndpointTLS {
+			if TLSEndpoints[d.Endpoint] != 0 {
 				if !slices.Contains(s.Requires, TLSCapability) {
 					return fmt.Errorf("peer %q: endpoint %s needs requires: [%s]", p.Name, d.Endpoint, TLSCapability)
 				}

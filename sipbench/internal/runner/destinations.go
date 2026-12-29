@@ -71,7 +71,7 @@ func (r *Runner) startEndpoints(s *scenario.Scenario) (endpoints, map[string]str
 				uris[d.Endpoint] = "sip:" + net.JoinHostPort(host, tport)
 				continue
 			}
-			if port, ok := tlsTargets[d.Endpoint]; ok {
+			if port, ok := scenario.TLSEndpoints[d.Endpoint]; ok {
 				uris[d.Endpoint] = "sip:" + net.JoinHostPort(host, strconv.Itoa(port))
 				continue
 			}

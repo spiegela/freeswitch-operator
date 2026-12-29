@@ -126,6 +126,8 @@ type Runner struct {
 	traces *callTraces
 	// cdr reads the call tracer's records, with Config.CDRDSN.
 	cdr *pgxpool.Pool
+	// ca signs the certificates of the TLS endpoints no other CA would, with Config.TLSEdge.
+	ca *runnerCA
 }
 
 // New returns a runner for cfg. It confines the process's RTP to netem.RTPPortBase..RTPPortLast, so tc can tell
@@ -263,9 +265,11 @@ func (r *Runner) Start(ctx context.Context) error {
 	if r.cfg.TLSEdge == "" {
 		return nil
 	}
-	for name, port := range tlsTargets {
-		codecs := []media.Codec{media.CodecAudioUlaw, media.CodecAudioAlaw, media.CodecTelephoneEvent8000}
-		dg, _, err := r.tlsDiago(host, port, name == scenario.PeerEndpointSRTP, codecs, r.log.With("end", "target", "endpoint", name))
+	if r.ca, err = newRunnerCA(); err != nil {
+		return err
+	}
+	for name, port := range scenario.TLSEndpoints {
+		dg, err := r.tlsTarget(name, host, port)
 		if err != nil {
 			return err
 		}
@@ -321,6 +325,7 @@ type CallResult struct {
 	// CallID is the Call-ID of the call's INVITE.
 	CallID          string            `json:"callId,omitempty"`
 	Status          int               `json:"status"`
+	TLSRefused      bool              `json:"tlsRefused,omitempty"` // the edge refused the TLS handshake
 	ResponseHeaders map[string]string `json:"responseHeaders,omitempty"`
 	// ReferStatus is the response to the REFER the caller sent, if it sent one.
 	ReferStatus int `json:"referStatus,omitempty"`
@@ -709,7 +714,7 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	}
 	var dg *diago.Diago
 	if transport == scenario.TransportTLS {
-		dg, err = r.tlsCaller(callCtx, c.SRTP, codecs, log, refuse)
+		dg, err = r.tlsCaller(callCtx, c, codecs, log)
 	} else {
 		var ua *sipgo.UserAgent
 		if ua, err = sipgo.NewUA(sipgo.WithUserAgent("sipbench")); err == nil {
@@ -803,6 +808,8 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 		case c.CancelAfterMs > 0 && errors.Is(inviteCtx.Err(), context.DeadlineExceeded):
 			// We cancelled; the 487 may not have been reported back through Invite.
 			cr.Status = int(sip.StatusRequestTerminated)
+		case c.Expect.TLSRefused && tlsRefused(err):
+			cr.TLSRefused = true
 		default:
 			cr.Error = "invite: " + err.Error()
 		}

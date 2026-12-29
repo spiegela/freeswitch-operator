@@ -1,0 +1,79 @@
+name: tls-bad-certificate
+area: tls
+description: >
+  Three TLS peers whose certificates are each wrong in one way: expired, for another name, and from a CA their Peer
+  doesn't trust. Their destinations stay down, and a call to each fails over to the next Peer, whose good certificate
+  comes from the same CA as theirs. (Every endpoint would answer a call that reached it.)
+requires: [proxy, fleet, tls]
+timeoutMs: 150000
+peers:
+  - name: bench-expired
+    sources: [192.0.2.21/32]
+    transport: TLS
+    tls: {serverName: pbx.example.test, caSecretRef: {name: sipbench-runner-ca}}
+    destinations: [{endpoint: tls-expired}]
+  - name: bench-wrong-name
+    sources: [192.0.2.22/32]
+    transport: TLS
+    tls: {serverName: pbx.example.test, caSecretRef: {name: sipbench-runner-ca}}
+    destinations: [{endpoint: tls-wrong-name}]
+  - name: bench-unknown-ca
+    sources: [192.0.2.23/32]
+    transport: TLS
+    tls: {serverName: pbx.example.test, caSecretRef: {name: sipbench-tls}}
+    destinations: [{endpoint: tls-unknown-ca}]
+  - name: bench-good
+    sources: [runner]
+    transport: TLS
+    tls: {serverName: pbx.example.test, caSecretRef: {name: sipbench-runner-ca}}
+    destinations: [{endpoint: tls-runner-ca}]
+routes:
+  - name: bench-tls-out
+    rules:
+      - name: expired
+        matches: [{number: {prefix: "+15551"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: bench-expired}, {kind: Peer, name: bench-good}]
+      - name: wrong-name
+        matches: [{number: {prefix: "+15552"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: bench-wrong-name}, {kind: Peer, name: bench-good}]
+      - name: unknown-ca
+        matches: [{number: {prefix: "+15553"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: bench-unknown-ca}, {kind: Peer, name: bench-good}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+# A new destination counts as up until two probes have failed.
+actions:
+  - waitPeerAvailable: {peer: bench-expired, message: "0/1 destinations up"}
+  - waitPeerAvailable: {peer: bench-wrong-name, message: "0/1 destinations up"}
+  - waitPeerAvailable: {peer: bench-unknown-ca, message: "0/1 destinations up"}
+  - name: probed
+    waitPeerAvailable: {peer: bench-good, message: "1/1 destinations up"}
+calls:
+  - id: expired
+    at: backend
+    to: "+15551230000"
+    from: "+15550100"
+    startAfter: probed
+    startMs: 0
+    steps: [{tone: {hz: 600, ms: 1500}}, {hangup: {}}]
+    expect: {status: 200, tonesHeard: [1800], target: {calls: 1, answered: true, tonesHeard: [600]}}
+  - id: wrong-name
+    at: backend
+    to: "+15552230000"
+    from: "+15550100"
+    startAfter: probed
+    startMs: 3000
+    steps: [{tone: {hz: 600, ms: 1500}}, {hangup: {}}]
+    expect: {status: 200, tonesHeard: [1800], target: {calls: 1, answered: true, tonesHeard: [600]}}
+  - id: unknown-ca
+    at: backend
+    to: "+15553230000"
+    from: "+15550100"
+    startAfter: probed
+    startMs: 6000
+    steps: [{tone: {hz: 600, ms: 1500}}, {hangup: {}}]
+    expect: {status: 200, tonesHeard: [1800], target: {calls: 1, answered: true, tonesHeard: [600]}}
+metrics:
+  - {query: 'sum(kamailio_media_calls_total{peer="bench-good"})', increase: 3}

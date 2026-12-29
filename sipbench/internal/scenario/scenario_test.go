@@ -9,6 +9,11 @@ func TestTLSCalls(t *testing.T) {
 	for name, c := range map[string]struct{ requires, call, want string }{
 		"tls":          {"[tls]", "transport: tls, srtp: true, expect: {status: 200}", ""},
 		"no tls cap":   {"[mock]", "transport: tls, expect: {status: 200}", "needs requires: [tls]"},
+		"legacy":       {"[tls]", "transport: tls, legacyCipher: true, keepaliveMs: 5000, expect: {status: 200}", ""},
+		"legacy, udp":  {"[tls]", "legacyCipher: true, expect: {status: 200}", "need transport: tls"},
+		"refused":      {"[tls]", "transport: tls, expect: {tlsRefused: true}", ""},
+		"refused, 200": {"[tls]", "transport: tls, expect: {tlsRefused: true, status: 200}", "not both"},
+		"no status":    {"[tls]", "transport: tls, expect: {}", "expect.tlsRefused is required"},
 		"srtp on udp":  {"[tls]", "srtp: true, expect: {status: 200}", "needs transport: tls"},
 		"tls traced":   {"[tls, sip-trace]", "transport: tls, expect: {status: 200, sip: [{in: 200 INVITE, min: 1}]}", "over TLS"},
 		"no transport": {"[tls]", "transport: sctp, expect: {status: 200}", "must be tls"},

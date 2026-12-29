@@ -231,6 +231,9 @@ type Fleet interface {
 	ApplySecret(ctx context.Context, name string, data map[string]string) error
 	// DeleteSecret deletes a Secret; one already gone is no error.
 	DeleteSecret(ctx context.Context, name string) error
+	// RenewCertificate has cert-manager renew the certificate of every KamailioCluster that dispatches to the fleet now,
+	// as cmctl renew does.
+	RenewCertificate(ctx context.Context) error
 	// PeerAvailable is the message of a Peer's Available condition on each KamailioCluster it names, by cluster ("" for
 	// none yet).
 	PeerAvailable(ctx context.Context, name string) (map[string]string, error)
@@ -574,6 +577,39 @@ func (k *kube) DeleteSecret(ctx context.Context, name string) error {
 		return nil
 	}
 	return err
+}
+
+var certificateResource = schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "certificates"}
+
+func (k *kube) RenewCertificate(ctx context.Context) error {
+	proxies, err := k.proxies(ctx)
+	if err != nil {
+		return err
+	}
+	res := k.dyn.Resource(certificateResource).Namespace(k.ns)
+	for _, p := range proxies {
+		name := p.Name + "-kamailio-tls" // as the operator names it (kamailioCertificateName)
+		u, err := res.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("the certificate of KamailioCluster %s: %w", p.Name, err)
+		}
+		conds, _, err := unstructured.NestedSlice(u.Object, "status", "conditions")
+		if err != nil {
+			return err
+		}
+		conds = slices.DeleteFunc(conds, func(c any) bool { m, _ := c.(map[string]any); return m["type"] == "Issuing" })
+		conds = append(conds, map[string]any{
+			"type": "Issuing", "status": "True", "reason": "ManuallyTriggered", "message": "Renewed by sipbench",
+			"lastTransitionTime": time.Now().UTC().Format(time.RFC3339), "observedGeneration": u.GetGeneration(),
+		})
+		if err := unstructured.SetNestedSlice(u.Object, conds, "status", "conditions"); err != nil {
+			return err
+		}
+		if _, err := res.UpdateStatus(ctx, u, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("renewing certificate %s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func (k *kube) DeletePeer(ctx context.Context, name string) error {

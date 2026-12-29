@@ -1,0 +1,18 @@
+name: tls-required
+area: tls
+description: >
+  A call over UDP from the source of a Peer on TLS gets 403 and never reaches the backend: the peer can't be moved down
+  to plain SIP.
+requires: [proxy, fleet, mock, tls]
+timeoutMs: 90000
+peers:
+  - name: bench-tls
+    sources: [runner]
+    transport: TLS
+    tls: {serverName: pbx.example.test, caSecretRef: {name: sipbench-tls}}
+calls:
+  - id: plain
+    to: agent
+    expect: {status: 403, backend: {calls: 0}}
+metrics:
+  - {query: 'sum(kamailio_rejected_requests_total{reason="transport"})', increase: 1}

@@ -1,4 +1,6 @@
-# sipbench's runner as a TLS peer: its certificate, and in ca.crt the root its Peers' caSecretRef pins.
+# sipbench's runner as a TLS peer: its certificate, and in ca.crt the root its Peers' caSecretRef pins. The
+# runner trusts that root alone, and the edge's certificate comes from the intermediate (certificates/), so every call
+# over TLS checks that the edge serves its full chain.
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -7,4 +9,4 @@ spec:
   secretName: sipbench-tls
   dnsNames: [pbx.example.test]
   usages: [server auth, client auth]
-  issuerRef: {kind: ClusterIssuer, name: bench-ca}
+  issuerRef: {kind: ClusterIssuer, name: bench-root}
