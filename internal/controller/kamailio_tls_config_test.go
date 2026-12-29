@@ -55,7 +55,7 @@ func TestRenderTLSTables(t *testing.T) {
 		"[server:default]\nmethod = TLSv1.2+\ncertificate = /t/tls.crt\nprivate_key = /t/tls.key\nverify_certificate = no\n",
 		"cipher_list = " + tlsDefaultCiphers + ":AES128-SHA\n\n[client:default]", // the listener takes every Peer's suites
 		// A Peer on the public roots, its name checked.
-		"server_id = carrier\nserver_name = carrier.peer.invalid\nmethod = TLSv1.2+\nverify_certificate = yes\nrequire_certificate = yes\nverify_server_name = yes\nca_list = " + tlsSystemRoots,
+		"server_id = carrier\nserver_name = carrier.peer.invalid\nmethod = TLSv1.2+\nverify_certificate = yes\nrequire_certificate = yes\nverify_server_name = yes\nca_path = " + tlsSystemRoots,
 		// Its own CA, the chain alone.
 		"server_id = pbx\nserver_name = pbx.peer.invalid\nmethod = TLSv1.2+\nverify_certificate = yes\nrequire_certificate = yes\nverify_server_name = no\nca_list = /t/ca-pbx.pem\ncipher_list = " + tlsDefaultCiphers + ":AES128-SHA\n",
 		// An unresolved CA: no ca_list, so nothing is trusted.

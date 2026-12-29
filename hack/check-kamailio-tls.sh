@@ -19,10 +19,11 @@
 #                and pbx-a's connection to the edge is the same connection after it
 #   bad-file     tls.reload of a broken certificate fails, and certificate 2 stays served
 #   profile      $xavp(tls=>server_id) picks the client profile: the peer's CA reaches pbx-a; CA b's doesn't, even
-#                with the same server name in the xavp, and nor does one with no CA list (a CA Secret not found)
+#                with the same server name in the xavp, and nor does one with no CA list (a CA Secret not found) or
+#                one with the image's public roots, looked up in their directory (ca_path)
 #   close        a close:: mark in the tlsprobe htable has the probe timer close the edge's connection to pbx-a
 #                (tcp_close_connection: tls.kill leaves one a TCP reader holds open), and the next request connects
-#                again
+#                again, its certificate checked with CA a looked up in a directory (ca_path)
 #   name         pbx-a with a certificate for another name from CA a: refused by the Full profile
 #                (verify_server_name), taken by the ChainOnly one
 #   alias        set_contact_alias() on an INVITE that came over TLS, relayed to UDP; a request to that Contact
@@ -95,7 +96,7 @@ private_key = /edge/edge.key
 method = TLSv1.2+
 verify_certificate = yes
 require_certificate = yes
-ca_list = /etc/ssl/certs/ca-certificates.crt
+ca_path = /etc/ssl/certs
 
 $(profile pbx-wrongca root-b yes)
 $1
@@ -462,7 +463,12 @@ echo "reload: before the file is there: $out"
 # pbx-noca: a profile with no CA list trusts nothing (a Peer whose caSecretRef didn't resolve).
 edge_tls "$(profile pbx-a-chain root-a no)
 $(profile pbx-a root-a yes)
-$(profile pbx-noca root-a yes | grep -v ca_list)" >"$work/edge/tls-2.cfg"
+$(profile pbx-noca root-a yes | grep -v ca_list)
+$(profile pbx-public root-a yes | sed "s#^ca_list.*#ca_path = /etc/ssl/certs#")
+$(profile pbx-path root-a yes | sed "s#^ca_list.*#ca_path = /edge/roots#")" >"$work/edge/tls-2.cfg"
+# pbx-public trusts the image's public roots, as a Peer without caSecretRef does; pbx-path a directory with CA a.
+mkdir -p "$work/edge/roots"
+cp "$pki/root-a.pem" "$work/edge/roots/$(openssl x509 -noout -subject_hash -in "$pki/root-a.pem").0"
 out=$(kamcmd tls.reload 2>&1) || true
 [[ $out != error:* ]] || fail "tls.reload failed: $out"
 echo "reload: tls.reload says: $out"
@@ -496,6 +502,9 @@ echo "profile: CA b, with pbx-a.example in the xavp: ${r:-<none>}"
 r=$(send 172.29.0.10 "$(request INFO tls-profile-noca 'X-Profile: pbx-noca\r\n')")
 echo "profile: no CA list: ${r:-<none>}"
 [[ $r != "SIP/2.0 480 pbx-a" ]] || fail "a profile with no CA list reached pbx-a"
+r=$(send 172.29.0.10 "$(request INFO tls-profile-public 'X-Profile: pbx-public\r\n')")
+echo "profile: the public roots: ${r:-<none>}"
+[[ $r != "SIP/2.0 480 pbx-a" ]] || fail "a profile with the public roots reached pbx-a"
 r=$(send 172.29.0.10 "$(request INFO tls-profile-a 'X-Profile: pbx-a\r\n')")
 echo "profile: the peer's CA: ${r:-<none>}"
 [[ $r == "SIP/2.0 480 pbx-a" ]] || fail "the peer's profile didn't reach pbx-a"
@@ -509,7 +518,7 @@ if [[ -z $id ]]; then
 else
   out=$(kamcmd htable.seti tlsprobe close::172.29.0.20:5061 1 2>&1) || true
   sleep 3 # the timer runs every 2 s
-  r=$(send 172.29.0.10 "$(request INFO tls-after-kill 'X-Profile: pbx-a\r\n')")
+  r=$(send 172.29.0.10 "$(request INFO tls-after-kill 'X-Profile: pbx-path\r\n')")
   again=$(kamcmd tls.list 2>&1 | tr -d ' \t' | awk -F: '/^id:/{id=$2} /^src_ip:172.29.0.20$/{ip=1} /^src_port:5061$/{if(ip)print id; ip=0}' | tail -1)
   echo "close: the mark says ${out:-ok}; then ${r:-<none>} over connection ${again:-<none>}"
   [[ $r == "SIP/2.0 480 pbx-a" && -n $again && $again != "$id" ]] || fail "after the close mark, the next request didn't connect again"

@@ -25,8 +25,11 @@ const (
 	tlsTableName = "tls"
 	// tlsDefaultCiphers are the TLS 1.2 suites the edge offers and accepts; TLS 1.3's aren't set per profile.
 	tlsDefaultCiphers = "ECDHE+AESGCM:ECDHE+CHACHA20"
-	// tlsSystemRoots are the image's public roots: what a Peer without caSecretRef trusts.
-	tlsSystemRoots = "/etc/ssl/certs/ca-certificates.crt"
+	// tlsSystemRoots are the image's public roots: what a Peer without caSecretRef trusts. A directory with a link per
+	// root, named for its hash, that OpenSSL looks one up in as it needs it. As a ca_list, every Kamailio process keeps
+	// every root in shared memory: 33 MB for each tls.cfg loaded, kept while a connection made under it is open, so a
+	// few Peer changes ran Kamailio out of it and every TLS connection failed.
+	tlsSystemRoots = "/etc/ssl/certs"
 	// tlsProfileNameSuffix makes each Peer's profile name, which [client:any] requires and no SNI ever matches: the
 	// profile is picked by server_id alone, and the name the peer is checked for comes from $xavp(tls=>server_name).
 	tlsProfileNameSuffix = ".peer.invalid"
@@ -85,7 +88,7 @@ func renderTLSTables(dir string, served *servedCertificate, peers []*sipv1alpha1
 	fmt.Fprintf(&b, "[server:default]\nmethod = TLSv1.2+\ncertificate = %s/%s\nprivate_key = %s/%s\n", dir, tlsCertKey, dir, tlsKeyKey)
 	fmt.Fprintf(&b, "verify_certificate = no\nrequire_certificate = no\ncipher_list = %s\n\n", listener)
 	fmt.Fprintf(&b, "[client:default]\nmethod = TLSv1.2+\nverify_certificate = yes\nrequire_certificate = yes\n")
-	fmt.Fprintf(&b, "verify_server_name = yes\nca_list = %s\ncipher_list = %s\n\n", tlsSystemRoots, tlsDefaultCiphers)
+	fmt.Fprintf(&b, "verify_server_name = yes\nca_path = %s\ncipher_list = %s\n\n", tlsSystemRoots, tlsDefaultCiphers)
 	content := []string{} // what the reload copy is named for, besides tls.cfg itself
 	if served != nil {
 		content = append(content, contentHash(string(served.cert)))
@@ -103,7 +106,7 @@ func renderTLSTables(dir string, served *servedCertificate, peers []*sipv1alpha1
 		fmt.Fprintf(&prof, "verify_server_name = %s\n", map[bool]string{true: "yes", false: "no"}[verify == sipv1alpha1.PeerTLSVerifyFull])
 		switch {
 		case p.Spec.TLS == nil || p.Spec.TLS.CASecretRef == nil:
-			fmt.Fprintf(&prof, "ca_list = %s\n", tlsSystemRoots)
+			fmt.Fprintf(&prof, "ca_path = %s\n", tlsSystemRoots)
 		case len(cas[p.Name]) > 0:
 			key := "ca-" + p.Name + ".pem"
 			t.files[key] = string(cas[p.Name])
