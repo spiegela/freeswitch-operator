@@ -207,6 +207,10 @@ type KamailioClusterSpec struct {
 	// +optional
 	TLS *KamailioTLSSpec `json:"tls,omitempty"`
 
+	// media is the least encryption the edge takes from its Peers.
+	// +optional
+	Media *KamailioMediaSpec `json:"media,omitempty"`
+
 	// reloadDelaySeconds is how long after a dispatcher list change the operator asks Kamailio to reload it,
 	// to give the kubelet time to update the mounted file. It then checks the list was loaded, and reloads
 	// again every 10 seconds until it is.
@@ -214,6 +218,39 @@ type KamailioClusterSpec struct {
 	// +kubebuilder:default=75
 	// +optional
 	ReloadDelaySeconds int32 `json:"reloadDelaySeconds,omitempty"`
+}
+
+// MinimumEncryption is the least media encryption a KamailioCluster takes from a Peer that doesn't say why it has less.
+// +kubebuilder:validation:Enum=None;Required
+type MinimumEncryption string
+
+const (
+	// MinimumEncryptionNone takes every Peer.
+	MinimumEncryptionNone MinimumEncryption = "None"
+	// MinimumEncryptionRequired takes Peers with encryption Required, and others only with a plainRTPReason.
+	MinimumEncryptionRequired MinimumEncryption = "Required"
+)
+
+// KamailioMediaSpec is the edge's media policy.
+type KamailioMediaSpec struct {
+	// minimumEncryption: with Required, a Peer whose spec.media.encryption isn't Required and that has no
+	// plainRTPReason isn't Accepted (EncryptionBelowMinimum): its requests are dropped unanswered, as an unknown
+	// source's are, and no call goes to it. Peers it refuses lose service at once when it is set:
+	// status.plainMediaPeers shows beforehand which have no reason. spec.trustedPeers entries aren't checked.
+	// +kubebuilder:default=None
+	// +optional
+	MinimumEncryption MinimumEncryption `json:"minimumEncryption,omitempty"`
+}
+
+// PlainMediaPeer is a Peer whose calls can carry plain RTP.
+type PlainMediaPeer struct {
+	// name of the Peer.
+	Name string `json:"name"`
+	// encryption the Peer has: None or Optional.
+	Encryption MediaEncryption `json:"encryption"`
+	// reason is its plainRTPReason.
+	// +optional
+	Reason string `json:"reason,omitempty"`
 }
 
 // KamailioTLSSpec is the edge's SIP over TLS listener and its certificate.
@@ -410,6 +447,13 @@ type KamailioClusterStatus struct {
 	// +listMapKey=freeswitchCluster
 	// +optional
 	Media []FleetMediaAddresses `json:"media,omitempty"`
+
+	// plainMediaPeers are the Peers naming this cluster whose calls can carry plain RTP (spec.media.encryption None or
+	// Optional), each with its plainRTPReason: the trunks that may carry audio unencrypted.
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	PlainMediaPeers []PlainMediaPeer `json:"plainMediaPeers,omitempty"`
 
 	// tables are the db_text tables the operator renders for Kamailio (the dispatcher list, the permissions address
 	// table), each with the hash last written and the hash every ready pod was last confirmed to hold. Only a table

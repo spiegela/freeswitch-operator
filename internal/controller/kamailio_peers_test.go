@@ -296,6 +296,53 @@ var _ = Describe("KamailioCluster peers", func() {
 		Expect(template(ns)).To(Equal(before))
 	})
 
+	It("refuses SRTP without TLS, and Peers below the cluster's minimumEncryption that don't say why", func() {
+		ns := newNamespace(ctx)
+		media := func(name, source string, m *sipv1alpha1.PeerMedia, tls bool) *sipv1alpha1.Peer {
+			p := newPeer(ns, name, source)
+			p.Spec.Media = m
+			if tls {
+				p.Spec.Transport = ptr.To(sipv1alpha1.PeerTransportTLS)
+			}
+			return p
+		}
+		for _, enc := range []sipv1alpha1.MediaEncryption{sipv1alpha1.MediaEncryptionOptional, sipv1alpha1.MediaEncryptionRequired} {
+			err := k8sClient.Create(ctx, media("bad", "192.0.2.1/32", &sipv1alpha1.PeerMedia{Encryption: enc}, false))
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%s without TLS: %v", enc, err)
+		}
+		err := k8sClient.Create(ctx, media("bad", "192.0.2.1/32", &sipv1alpha1.PeerMedia{Encryption: sipv1alpha1.MediaEncryptionRequired, PlainRTPReason: "x"}, true))
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "a reason on a Required Peer: %v", err)
+
+		Expect(k8sClient.Create(ctx, newProxy(ns, nil))).To(Succeed())
+		// plain is the oldest, and claims a source secure has too: refused, it must not keep secure out.
+		Expect(k8sClient.Create(ctx, media("plain", "192.0.2.0/24", nil, false))).To(Succeed())
+		Expect(k8sClient.Create(ctx, media("excused", "198.51.100.1/32", &sipv1alpha1.PeerMedia{PlainRTPReason: "RA-12"}, false))).To(Succeed())
+		r := &KamailioClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		reconcile1(r, ns)
+		Expect(accepted(ns, "plain").Status).To(Equal(metav1.ConditionTrue), "no floor")
+		before := template(ns)
+
+		By("setting the floor")
+		kc := proxy(ns)
+		Expect(kc.Status.PlainMediaPeers).To(Equal([]sipv1alpha1.PlainMediaPeer{
+			{Name: "excused", Encryption: sipv1alpha1.MediaEncryptionNone, Reason: "RA-12"}, {Name: "plain", Encryption: sipv1alpha1.MediaEncryptionNone}}))
+		kc.Spec.Media = &sipv1alpha1.KamailioMediaSpec{MinimumEncryption: sipv1alpha1.MinimumEncryptionRequired}
+		Expect(k8sClient.Update(ctx, kc)).To(Succeed())
+		Expect(k8sClient.Create(ctx, media("secure", "192.0.2.7/32", &sipv1alpha1.PeerMedia{Encryption: sipv1alpha1.MediaEncryptionRequired}, true))).To(Succeed())
+		reconcile1(r, ns)
+		c := accepted(ns, "plain")
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal(sipv1alpha1.PeerReasonEncryptionBelowMinimum))
+		Expect(accepted(ns, "excused").Status).To(Equal(metav1.ConditionTrue))
+		Expect(accepted(ns, "secure").Status).To(Equal(metav1.ConditionTrue))
+		data := tables(ns)
+		Expect(data[addressTableKey]).NotTo(ContainSubstring(":plain\n"))
+		Expect(data[addressTableKey]).To(ContainSubstring(":secure\n"))
+		Expect(data[peerTableKey]).To(ContainSubstring(`p\:\:secure\:\:media:0:0:required:0`))
+		Expect(data[peerTableKey]).NotTo(ContainSubstring("plain"))
+		Expect(template(ns)).To(Equal(before), "media policy is data: no roll")
+	})
+
 	It("lets Peers share a source when spec.match tells them apart, and refuses one that doesn't", func() {
 		ns := newNamespace(ctx)
 		Expect(k8sClient.Create(ctx, newProxy(ns, nil))).To(Succeed())

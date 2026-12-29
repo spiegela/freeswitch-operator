@@ -49,6 +49,8 @@ jobs:
         run: make check-kamailio-behaviour
       - name: Check outbound calls in Kamailio (default deny, caller ID, dial codes, limits, kill switch)
         run: make check-kamailio-outbound
+      - name: Check each Peer's SRTP policy in Kamailio (spec.media.encryption)
+        run: make check-kamailio-srtp
       - name: Check the alert rules and run their tests with promtool
         run: make check-alerts
       - name: Check the Grafana dashboards match their generator

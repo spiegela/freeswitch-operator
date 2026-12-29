@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -60,9 +61,15 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 		resolver = defaultResolver
 	}
 	resolved, resolveErrs, next := r.names.resolve(ctx, resolver, r.now(), names, last)
-	claims, conflicts := peerClaims(kc.Spec.TrustedPeers, attached, resolved)
-	sets := assignPeerSets(attachedRefs, kc.Name, conflicts)
-	accepted := slices.DeleteFunc(slices.Clone(attachedRefs), func(p *sipv1alpha1.Peer) bool { _, c := conflicts[p.Name]; return c })
+	plain, refused := plainMediaPeers(kc.Spec.Media, attached)
+	status.PlainMediaPeers = plain
+	// A Peer below the floor claims no sources, so it can't keep them from one that is taken.
+	taken := slices.DeleteFunc(attached, func(p sipv1alpha1.Peer) bool { return refused[p.Name] != "" })
+	claims, conflicts := peerClaims(kc.Spec.TrustedPeers, taken, resolved)
+	leftOut := maps.Clone(conflicts)
+	maps.Copy(leftOut, refused)
+	sets := assignPeerSets(attachedRefs, kc.Name, leftOut)
+	accepted := slices.DeleteFunc(slices.Clone(attachedRefs), func(p *sipv1alpha1.Peer) bool { _, c := leftOut[p.Name]; return c })
 	slices.SortFunc(accepted, func(a, b *sipv1alpha1.Peer) int { return strings.Compare(a.Name, b.Name) })
 	creds, authUnresolved, err := r.peerCredentialsOf(ctx, accepted)
 	if err != nil {
@@ -85,7 +92,7 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 	shared := tlsSharedDestinations(sets)
 	for i := range list.Items {
 		p := &list.Items[i]
-		if err := r.writePeerStatus(ctx, p, kc.Name, conflicts, setIDOf(sets, p.Name), resolved, resolveErrs, unresolved, shared); err != nil {
+		if err := r.writePeerStatus(ctx, p, kc.Name, conflicts, refused, setIDOf(sets, p.Name), resolved, resolveErrs, unresolved, shared); err != nil {
 			return nil, nil, peerBehaviour{}, 0, err
 		}
 	}
@@ -111,11 +118,11 @@ func namesParent(p *sipv1alpha1.Peer, kc string) bool {
 }
 
 // writePeerStatus brings the Peer's status up to date: its status.parents entry for the fleet (Accepted, or not for
-// the reason in conflicts, while the Peer names the fleet, and no entry once it doesn't), and, while it names the
+// the reason in conflicts or refused (below the fleet's minimumEncryption), while the Peer names the fleet, and no entry once it doesn't), and, while it names the
 // fleet, its resolved names and Resolved condition. setID is its destinations' dispatcher set, if it has one: without
 // one it has no Available condition either. unresolved says why a Peer's authSecretRef gives no credentials, and
 // shared which TLS Peers' destinations share an address (TLSConnectionShared).
-func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts map[string]string, setID *int32, resolved map[string][]netip.Addr, errs map[string]error, unresolved map[string][]string, shared map[string]string) error {
+func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts, refused map[string]string, setID *int32, resolved map[string][]netip.Addr, errs map[string]error, unresolved map[string][]string, shared map[string]string) error {
 	want := p.Status.DeepCopy()
 	i := slices.IndexFunc(want.Parents, func(s sipv1alpha1.PeerParentStatus) bool { return s.ParentRef.Name == kc })
 	switch {
@@ -134,6 +141,9 @@ func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv
 		if why, ok := conflicts[p.Name]; ok {
 			cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, sipv1alpha1.PeerReasonConflicted, why
 		}
+		if why, ok := refused[p.Name]; ok {
+			cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, sipv1alpha1.PeerReasonEncryptionBelowMinimum, why
+		}
 		meta.SetStatusCondition(&want.Parents[i].Conditions, cond)
 		want.Parents[i].SetID = setID
 		if setID == nil {
@@ -148,6 +158,7 @@ func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv
 		}
 		setResolved(want, p, resolved, errs)
 		setTLSVerification(want, p)
+		setMediaEncrypted(want, p)
 	}
 	if equalJSON(&p.Status, want) {
 		return nil
@@ -201,6 +212,41 @@ func setTLSVerification(status *sipv1alpha1.PeerStatus, p *sipv1alpha1.Peer) {
 	meta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: sipv1alpha1.PeerTLSVerification,
 		Status: metav1.ConditionFalse, Reason: sipv1alpha1.PeerReasonVerificationOff, ObservedGeneration: p.Generation,
 		Message: "spec.tls.verify is None: the certificate the peer presents isn't checked, so anyone on the path can pose as it"})
+}
+
+// setMediaEncrypted says, in the Peer's conditions, whether its calls all have SRTP, and warns of a TLS suite that
+// would give the SRTP keys away with the edge's certificate key.
+func setMediaEncrypted(status *sipv1alpha1.PeerStatus, p *sipv1alpha1.Peer) {
+	c := metav1.Condition{Type: sipv1alpha1.PeerMediaEncrypted, Status: metav1.ConditionFalse, ObservedGeneration: p.Generation}
+	enc := mediaEncryption(p)
+	switch enc {
+	case sipv1alpha1.MediaEncryptionRequired:
+		c.Status, c.Reason, c.Message = metav1.ConditionTrue, sipv1alpha1.PeerReasonSRTPRequired, "a call without SRTP is refused"
+	case sipv1alpha1.MediaEncryptionOptional:
+		c.Reason, c.Message = sipv1alpha1.PeerReasonPlainRTPPossible, "spec.media.encryption is Optional: a call has plain RTP when the peer takes or offers no SRTP keys"
+	default:
+		c.Reason, c.Message = sipv1alpha1.PeerReasonPlainRTP, "spec.media.encryption is None: audio crosses the network unencrypted"
+	}
+	if p.Spec.Media != nil && p.Spec.Media.PlainRTPReason != "" {
+		c.Message += ". Reason given: " + p.Spec.Media.PlainRTPReason
+	}
+	meta.SetStatusCondition(&status.Conditions, c)
+
+	var weak []string
+	if enc != sipv1alpha1.MediaEncryptionNone && p.Spec.TLS != nil {
+		for _, s := range p.Spec.TLS.Ciphers {
+			if !strings.Contains(s, "DHE") {
+				weak = append(weak, s)
+			}
+		}
+	}
+	if len(weak) == 0 {
+		meta.RemoveStatusCondition(&status.Conditions, sipv1alpha1.PeerTLSForwardSecrecy)
+		return
+	}
+	meta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: sipv1alpha1.PeerTLSForwardSecrecy,
+		Status: metav1.ConditionFalse, Reason: sipv1alpha1.PeerReasonNoForwardSecrecy, ObservedGeneration: p.Generation,
+		Message: "spec.tls.ciphers has " + strings.Join(weak, ", ") + ", without forward secrecy: whoever records this peer's signaling and later gets the certificate's key can read its SRTP keys, and so its audio"})
 }
 
 // setResolved writes the addresses of the Peer's DNS names, and whether each resolved, into status.

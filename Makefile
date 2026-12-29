@@ -222,6 +222,18 @@ check-kamailio-behaviour: check-kamailio-cfg ## Run Kamailio with Peers' behavio
 check-kamailio-outbound: check-kamailio-cfg ## Run Kamailio with outbound routes (caller ID, default deny, dial codes, limits, kill switch) against scripted peers (needs docker)
 	hack/check-kamailio-outbound.sh "$(abspath $(KAMAILIO_CFG_DIR))" "$(KAMAILIO_IMAGE)"
 
+.PHONY: check-kamailio-srtp
+check-kamailio-srtp: check-kamailio-cfg ## Run Kamailio's SRTP policy (spec.media.encryption) between a scripted node and Peers (needs docker)
+	hack/check-kamailio-srtp.sh "$(abspath $(KAMAILIO_CFG_DIR))" "$(KAMAILIO_IMAGE)"
+
+.PHONY: check-srtp-call
+check-srtp-call: check-kamailio-cfg ## Run whole calls with a TLS and SRTP peer through Kamailio and FreeSWITCH, audio checked both ways (needs docker; FREESWITCH_IMAGE, default freeswitch:dev)
+	hack/check-srtp-call.sh "$(abspath $(KAMAILIO_CFG_DIR))" "$(KAMAILIO_IMAGE)" "$(or $(FREESWITCH_IMAGE),freeswitch:dev)"
+
+.PHONY: check-freeswitch-srtp
+check-freeswitch-srtp: ## Run FreeSWITCH's SRTP offers, answers and recovery, our patch included, against a scripted peer (needs docker; FREESWITCH_IMAGE, default freeswitch:dev)
+	hack/check-freeswitch-srtp.sh "$(or $(FREESWITCH_IMAGE),freeswitch:dev)"
+
 .PHONY: check-freeswitch-transfers
 check-freeswitch-transfers: ## Run FreeSWITCH's transfer behaviour, our patch included, against a scripted caller, backend, target and peer (needs docker; FREESWITCH_IMAGE, default freeswitch:dev)
 	hack/spike-52/run.sh

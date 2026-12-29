@@ -1,8 +1,8 @@
 # TLS and SRTP
 
 Design for SIP over TLS (#53) and SRTP toward the peers that require it (#54). They are designed together because
-SRTP's keys travel in the SDP, which only TLS keeps private. They will be built as two PRs, TLS first
-([below](#how-the-build-splits)). This design builds on [Peers](peers.md), [routes](routes.md) and #51's
+SRTP's keys travel in the SDP, which only TLS keeps private. They are built as two PRs, TLS first
+([below](#how-the-build-splits)). [What the SRTP checks found](#what-the-srtp-checks-found) changed how SRTP is done. This design builds on [Peers](peers.md), [routes](routes.md) and #51's
 [outbound calls](outbound.md) (PR #104, in review), which changed the Peer type, Kamailio's routing and FreeSWITCH's
 backend profile. The review's [decisions](#decided-in-review), with their reasons, are recorded at the end.
 
@@ -327,12 +327,15 @@ back over it. Its Contact names where it listens, which may be a private address
 
 | Value | Calls from the peer | Calls to the peer |
 | --- | --- | --- |
-| `None` (default) | Offers pass as they are | Our offer has no `a=crypto`: plain RTP |
-| `Optional` | Offers pass as they are: SRTP if the peer offers keys, plain if not | Best-effort SDES: `RTP/AVP` with `a=crypto`. The peer answers with keys or without ([decision 5](#decided-in-review)) |
-| `Required` | An offer without `RTP/SAVP` and an `a=crypto` we support gets `488 SRTP Required` | `RTP/SAVP` with `a=crypto`. A plain answer fails the call |
+| `None` (default) | Offers pass: SRTP if the peer offers keys, plain if not | Our offer has no `a=crypto`: plain RTP |
+| `Optional` | The same | Best-effort SDES: `RTP/AVP` with `a=crypto`. The peer answers with keys or without ([decision 5](#decided-in-review)) |
+| `Required` | An offer without `RTP/SAVP` and an `a=crypto` we support, or with another audio section beside it, gets `488 SRTP Required` | `RTP/SAVP` with `a=crypto`. A plain answer fails the call |
 
 - **The suites** are `AES_CM_128_HMAC_SHA1_80`, then `AES_CM_128_HMAC_SHA1_32`, in the order FreeSWITCH offers
-  them. A per-peer list comes with the first peer that needs another one.
+  them. A per-peer list comes with the first peer that needs another one. Keys with neither suite, and no plain
+  alternative, get `488 SRTP Suite Not Supported` whatever the setting: FreeSWITCH would answer them with no audio.
+- **A PBX set to best-effort SRTP by capability negotiation** (RFC 5939, `a=tcap`/`a=acap` under `RTP/AVP`) offers no
+  `a=crypto`, so `Required` refuses it: set the PBX's trunk to SRTP only.
 - **The leg toward the backend stays as it is configured.** FreeSWITCH anchors the media, so it decrypts on the
   peer's leg and re-encrypts (or not) on the backend's.
 - **No DTLS-SRTP.** No peer uses it, and it is WebRTC's model. FreeSWITCH supports it, so it can come with the first
@@ -365,7 +368,7 @@ spec:
 - **Every Peer says whether its media is encrypted.** `MediaEncrypted` is `True` for `Required`, and `False` for
   `None` (reason `PlainRTP`) and `Optional` (reason `PlainRTPPossible`), with `plainRTPReason` in the message when it
   is set.
-- **The cluster lists them.** `status.media.plainPeers` names each Peer that can send plain RTP, with its reason, so
+- **The cluster lists them.** `status.plainMediaPeers` names each Peer that can send plain RTP, with its reason, so
   one `kubectl get kamailiocluster -o yaml` answers which trunks carry audio unencrypted.
 - **Each call is counted by what it got.** `kamailio_media_calls_total{peer, media="srtp|rtp"}`, from the SDP answer
   Kamailio relays (an `a=crypto` line in it, or none). An `Optional` Peer falling back to plain RTP shows up as a
@@ -373,10 +376,10 @@ spec:
 - **`minimumEncryption: Required` refuses plain Peers that don't say why.** A Peer below it with no `plainRTPReason`
   gets `Accepted=False` (reason `EncryptionBelowMinimum`) and isn't rendered into the tables, so its requests are
   dropped unanswered like any unknown source's ([peers](peers.md)), and the edge places no calls to it. With a reason
-  it is accepted, and listed in `plainPeers`. The reason is free text meant to point at whatever accepts the risk; the
+  it is accepted, and listed in `plainMediaPeers`. The reason is free text meant to point at whatever accepts the risk; the
   operator only checks that it isn't empty. CEL refuses `plainRTPReason` on a `Required` Peer. The floor is the
   controller's, since CEL can't see the cluster from a Peer.
-- **Setting the floor on a running cluster** refuses Peers without a reason at once. `status.media.plainPeers` shows
+- **Setting the floor on a running cluster** refuses Peers without a reason at once. `status.plainMediaPeers` shows
   beforehand which ones need a reason or a change.
 - **The default is `None`,** today's behaviour. The docs say a deployment carrying health data sets `Required`.
 
@@ -388,31 +391,37 @@ FreeSWITCH sends its offer to Kamailio before Kamailio has picked the rule and i
 across Peers with different settings. So the SDP is shaped where the Peer is known, in Kamailio, per branch
 ([decision 4](#decided-in-review)):
 
-- **FreeSWITCH offers best-effort SDES on every leg it places toward Kamailio** (`rtp_secure_media_outbound=optional`
-  in the fixed bridge to Kamailio, for backend calls and inbound-to-Peer bridges alike): `RTP/AVP` with `a=crypto`.
-  This is one fixed setting, the same for every peer.
-- **Kamailio shapes each Peer branch** (`branch_route[TO_PEER]`, with `sdpops` and `textops`). For `Required`,
-  `RTP/AVP` becomes `RTP/SAVP`. For `None`, the `a=crypto` lines are removed. For `Optional`, the offer is left
-  alone. The Peer's answer goes back to FreeSWITCH in the profile FreeSWITCH offered (`RTP/SAVP` back to `RTP/AVP`),
-  with its `a=crypto` line, which turns SRTP on.
-- **Calls from a peer:** Kamailio checks the offer against the Peer's setting (the `488` above) and adds
-  `X-Edge-Media: none|optional|required`. FreeSWITCH's fixed `trunks` extension reads it for a delayed offer (an INVITE
-  with no SDP, where FreeSWITCH makes the offer in its 200) and for FreeSWITCH's own re-INVITEs.
-- **In-dialog offers follow the same rule** (re-INVITE, UPDATE, the re-INVITE recovery sends, an offer in a 200 with
-  its answer in the ACK). The dialog's Peer is in its Record-Route (`;ep=`, as now). A new Record-Route parameter
-  marks calls FreeSWITCH placed, whose answers are rewritten back to `RTP/AVP`.
+- **FreeSWITCH offers both on every leg it places toward Kamailio**
+  (`rtp_secure_media_outbound=optional:AES_CM_128_HMAC_SHA1_80:AES_CM_128_HMAC_SHA1_32` on the bridge): two audio
+  sections on one port, `RTP/SAVP` with `a=crypto`, then `RTP/AVP` without. This is one fixed setting, the same for
+  every peer.
+- **Kamailio leaves each Peer one of them** (`branch_route[TO_PEER]`, with `sdpops` and `textops`): for `Required`, the
+  `RTP/SAVP` section; for `None`, the `RTP/AVP` one; for `Optional`, the `RTP/SAVP` one rewritten to `RTP/AVP` with its
+  keys. A `Required` Peer is skipped when FreeSWITCH's offer has no keys (a config without the setting), and the call
+  gets `488 SRTP Required` when no other Peer is left.
+- **Toward FreeSWITCH, keys always come with `RTP/SAVP`,** the only profile it takes them with. A peer's offer or answer
+  with keys under `RTP/AVP` is rewritten, and FreeSWITCH's answer to such an offer goes back as `RTP/AVP`.
+- **A plain answer from a `Required` Peer** goes to FreeSWITCH with port 0, on which it ends the call: the peer gets a
+  BYE, and the backend `488`.
+- **In-dialog offers follow the same rule** (re-INVITE, UPDATE, the re-INVITE recovery sends, an offer in a 200). The
+  dialog's Peer is in its Record-Route (`;ep=`, as now). FreeSWITCH's later offers in a call have one section, the
+  negotiated one, and stay as they are. T.38 fax has no SRTP, so a `Required` Peer's calls can't switch to it.
 - **Counted:** refusals as `rejected_requests_total{reason="srtp_required"}`, and every call per Peer as SRTP or plain
   in `kamailio_media_calls_total{peer, media}` ([media policy](#media-policy)).
+
+**A FreeSWITCH config of your own needs** that variable on every bridge toward Kamailio: calls backends place, inbound
+rules' calls to a Peer, transfers, and an IVR application's (exported before `httapi`). Without it, `None` Peers work
+as before, `Optional` ones get plain RTP, and calls to `Required` ones are refused. Calls from peers need nothing.
 
 ### Recovery
 
 FreeSWITCH saves a leg's SRTP keys with its channel variables in the tracked row, and `sofia recover` rebuilds the
-leg and re-invites the far end from them. Keeping the key is safe only with a new SSRC. With the same key, SSRC and
-a restarted sequence, packets would reuse keystream, and the peer's replay check would drop them. The build checks
-which of these FreeSWITCH does. A recovered leg re-keys if FreeSWITCH can do that: the recovery re-INVITE offers a
-new `a=crypto`, which SDES allows mid-call. Otherwise it keeps its keys, and the bench checks the SSRC is new
-([decision 6](#decided-in-review)). `node-lost-mid-call` and
-`crash-recovers-own-calls` run with an SRTP peer and check audio both ways after recovery.
+leg and re-invites the far end from them. On its own it restores the old key and the old SSRC with a new sequence, so
+packets could reuse keystream, and the peer's replay check would drop them. **So the project's FreeSWITCH build has a
+patch** (`images/freeswitch-base/patches/0003-recover-srtp-rekey.patch`): a recovered SRTP leg gets a new key, offered in
+the recovery re-INVITE (SDES allows that mid-call), and a new SSRC ([decision 6](#decided-in-review)).
+`make check-freeswitch-srtp` kills FreeSWITCH under an SRTP call, recovers it and checks both. A FreeSWITCH image
+without the patch should not recover SRTP calls.
 
 ## Failover, address pools and the call tracer
 
@@ -458,7 +467,7 @@ On top of [what a peer allow-lists](peers.md#what-a-peer-allow-lists) and
   `Certificate`'s own when it isn't `Ready`), `CertificateAnnotations` (`UnsupportedAnnotation`),
   `CertificateConflict`, `TLSLegacyCiphers`, and `status.tables` gains `tls` (the hash of the `tls.cfg` copy each pod
   loaded, [below](#what-the-checks-found)).
-- **`KamailioCluster` media status:** `status.media.plainPeers`, each Peer that can send plain RTP with its reason.
+- **`KamailioCluster` media status:** `status.plainMediaPeers` (`status.media` is the fleets' media addresses), each Peer that can send plain RTP with its reason.
 - **Peer status:** `ResolvedRefs=False` for a missing `caSecretRef`, `TLSVerification=False` for `verify: None`,
   `TLSConnectionShared=True` when another TLS Peer has a destination at the same address and port,
   `MediaEncrypted`, `TLSForwardSecrecy=False` for an SRTP Peer allowed a suite without forward secrecy, and
@@ -535,7 +544,31 @@ And two things the design had left open:
   address in a memory htable (`tlsprobe`, `close::<ip:port>`), and `route[TLS_PROBE]` closes it with `tcpops`'
   `tcp_close_connection()` on its next run.
 
+### What the SRTP checks found
+
+`make check-freeswitch-srtp` runs FreeSWITCH 1.11.4 with the edge's config against a scripted peer. It takes an
+`RTP/SAVP` offer with nothing set per call, and the backend's leg stays plain. Four things weren't as the design had
+them:
+
+1. **Its "optional" offer isn't best-effort SDES.** It is two audio sections, so Kamailio removes one, rather than
+   rewriting one line.
+2. **It refuses `a=crypto` under `RTP/AVP`** with `488`, each way. `rtp_allow_crypto_in_avp` takes such an answer, but
+   answers such an offer with a refused first section, so it isn't used: Kamailio rewrites the profile.
+3. **It takes a plain answer to an offer that had keys,** and connects as plain RTP. So Kamailio has to end that call for
+   a `Required` Peer. Port 0 does it.
+4. **Recovery reused the key and the SSRC,** hence the [patch](#recovery).
+
+`X-Edge-Media` wasn't built: FreeSWITCH refuses an INVITE with no SDP (`480`, no third-party call control), and its own
+re-INVITEs keep what the call negotiated, so nothing would read it.
+
+`make check-kamailio-srtp` runs the policy between a scripted node and Peers, and `make check-srtp-call` whole calls:
+a TLS and SRTP peer, Kamailio, FreeSWITCH and a backend, with tones heard both ways.
+
 ## sipbench
+
+**Not built yet:** the TLS and SRTP mocks and the `tls-*` and `srtp-*` scenarios below, which need a kind
+`KamailioCluster` with `spec.tls`. Until then the checks above stand in for them, except for a node lost under an SRTP
+call on a cluster.
 
 **cert-manager on kind is part of the cluster** ([decision 8](#decisions)). `hack/kind.sh` installs it with the rest
 of the cluster, before the operator, so every kind run has it. It is pinned to v1.21.3, the release the sandbox
@@ -576,7 +609,7 @@ expired certificate.
 | `srtp-call-in`, `srtp-call-out` | calls from and to the SRTP peer have SRTP audio both ways |
 | `srtp-plain-refused` | a plain offer from the SRTP peer gets `488`; the mock confirms the edge never sent it one |
 | `srtp-optional` | an `Optional` peer: a call with keys is SRTP, and one without is plain, and `kamailio_media_calls_total` counts one of each |
-| `srtp-minimum-encryption` | under `minimumEncryption: Required`, a `None` Peer with no reason is refused and its call is dropped unanswered; with a reason it is accepted, takes calls, and is listed in `plainPeers` |
+| `srtp-minimum-encryption` | under `minimumEncryption: Required`, a `None` Peer with no reason is refused and its call is dropped unanswered; with a reason it is accepted, takes calls, and is listed in `plainMediaPeers` |
 | `srtp-none` | a `None` peer gets no `a=crypto`, though FreeSWITCH offered it |
 | `srtp-failover-across-peers` | a rule's `Required` Peer is down, so the `None` Peer takes the call, with plain RTP |
 | `srtp-node-lost-mid-call` | `node-lost-mid-call` with an SRTP peer: audio both ways after recovery |
@@ -600,13 +633,11 @@ Both PRs stack on #104 until it merges, and rebase after #52 (transfers), which 
    `public-tls` listener and `route[TLS_PROBE]`, the project's Kamailio image, `TLS Required`, `set_contact_alias` and the `conn` fallback, the connection
    lifetime. `make check-kamailio-tls`, the TLS mocks and the `tls-*` scenarios. Docs: this file's TLS half moves
    into `kamailio.md` and `peers.md`.
-2. **SRTP (#54, closes it).** `Peer.spec.media.encryption` and `plainRTPReason` (with their CEL rules),
-   `KamailioCluster.spec.media.minimumEncryption`, `MediaEncrypted`, `TLSForwardSecrecy`, `status.media.plainPeers`
-   and `kamailio_media_calls_total`, Kamailio's SDP check and per-branch shaping, `X-Edge-Media`, sipbench's
-   FreeSWITCH config (`rtp_secure_media_outbound=optional` on the bridge to Kamailio, the `trunks` extension reading
-   the header), the FreeSWITCH check above, the runner's SRTP, the SRTP mock and the `srtp-*` scenarios, and the
-   recovery check. FreeSWITCH's config is sipbench's: a FreeSWITCH config of your own needs the same two lines, and
-   the docs say so.
+2. **SRTP (#54).** `Peer.spec.media.encryption` and `plainRTPReason` (with their CEL rules),
+   `KamailioCluster.spec.media.minimumEncryption`, `MediaEncrypted`, `TLSForwardSecrecy`, `status.plainMediaPeers`
+   and `kamailio_media_calls_total`, Kamailio's SDP check and per-branch shaping, sipbench's FreeSWITCH config, the
+   recovery patch, and the three checks. The mocks and the `srtp-*` scenarios come with the `tls-*` ones
+   ([sipbench](#sipbench)).
 
 The PBX peer needs both PRs. Each stands on its own: TLS without SRTP is useful to a peer that wants TLS and plain
 RTP.
@@ -632,9 +663,9 @@ The reasons stay here.
    condition names them. A modern client still negotiates a modern suite, the exposure lasts only while a Peer
    needs it, and peers have no extra port to open.
    *Rejected:* a second TLS listener on another port for the legacy suites; always accepting `AES256-SHA`.
-4. **FreeSWITCH always offers best-effort SDES toward Kamailio, and Kamailio shapes the SDP per Peer branch,** both
+4. **FreeSWITCH always offers SRTP and plain RTP toward Kamailio, and Kamailio shapes the SDP per Peer branch,** both
    ways. This keeps #51's decision that Kamailio decides and FreeSWITCH stays fixed. The cost is SDP rewriting in
-   Kamailio, which the SRTP PR's first check and the `srtp-*` scenarios cover.
+   Kamailio, which `make check-kamailio-srtp` and `make check-srtp-call` cover.
    *Rejected:* #54's header, with Kamailio answering `488` and FreeSWITCH retrying with SRTP (a round trip per call,
    and a retry per branch when a rule fails over between a `Required` and a `None` Peer); a rule's Peers sharing one
    setting that the rule tells FreeSWITCH (FreeSWITCH can't read the rule before it bridges, so this still needs the
@@ -642,8 +673,8 @@ The reasons stay here.
 5. **`Optional` offers `RTP/AVP` with `a=crypto`** (best-effort SDES). The peer answers with keys or without, in one
    round trip. It is what FreeSWITCH and most SBCs do for "optional", and it needs no retry.
    *Rejected:* `RTP/SAVP`, retried as plain RTP on a `488`.
-6. **A recovered SRTP leg re-keys if FreeSWITCH can do that on recovery:** recovery's re-INVITE offers a new
-   `a=crypto`. If it can't, the leg keeps its keys, and the SRTP PR checks that the recovered stream has a new SSRC.
+6. **A recovered SRTP leg re-keys:** recovery's re-INVITE offers a new `a=crypto`, and the stream has a new SSRC.
+   FreeSWITCH does neither by itself, so the project's build is [patched](#recovery).
    The same key with the same SSRC and a restarted sequence reuses keystream, and the peer's replay check would drop
    the audio.
 7. **Requests to a peer that only connects to us go over its latest connection after a Kamailio failover** (the `conn`

@@ -93,6 +93,7 @@ type peerCredentials struct{ username, password, realm string }
 //	p::<peer>::max      spec.maxCalls
 //	p::<peer>::tls      1 for a TLS Peer: its requests must come over TLS, and the edge connects with its profile
 //	p::<peer>::tlsname  spec.tls.serverName (unset: each destination's host)
+//	p::<peer>::media    optional or required: spec.media.encryption (unset: None)
 //	p::<peer>::ad       1 when spec.allowedDestinations is set, with p::<peer>::ad::<prefix> 1 (allowed) or 0 (except)
 //	f::<set>::dpfrom, f::<set>::dpto   the same for a fleet's numbers, by its dispatcher set
 //	f::<set>::name      the fleet's name, for the outbound gauge
@@ -139,6 +140,9 @@ func renderPeerBehaviour(peers []*sipv1alpha1.Peer, fleets []dispatchSet, creds 
 			if p.Spec.TLS != nil && p.Spec.TLS.ServerName != "" {
 				b.entries[k+"tlsname"] = p.Spec.TLS.ServerName
 			}
+		}
+		if enc := mediaEncryption(p); enc != sipv1alpha1.MediaEncryptionNone {
+			b.entries[k+"media"] = strings.ToLower(string(enc))
 		}
 		b.entries[k+"refer"] = "edge"
 		if p.Spec.Refer == sipv1alpha1.PeerReferPass {
