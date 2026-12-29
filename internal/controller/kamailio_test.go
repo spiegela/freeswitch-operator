@@ -122,7 +122,7 @@ func (n recordingNotifier) SetInactive(_ context.Context, _ int32, uri string) e
 	return nil
 }
 
-func (n recordingNotifier) Admit(_ context.Context, addrs []string) error {
+func (n recordingNotifier) Admit(_ context.Context, _ int32, addrs []string) error {
 	*n.calls = append(*n.calls, n.url+" admit "+strings.Join(addrs, ","))
 	if n.fail {
 		return errors.New("down")
@@ -273,12 +273,12 @@ func TestJSONRPCNotifierAdmitStopsAtAPodThatDoesNotAnswer(t *testing.T) {
 	defer srv.Close()
 	addrs := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}
 	n := NewJSONRPCNotifier(srv.URL, "")
-	if err := n.Admit(context.Background(), addrs); err == nil || calls != 1 {
+	if err := n.Admit(context.Background(), 1, addrs); err == nil || calls != 1 {
 		t.Fatalf("a pod that hangs up: %d calls (want 1), err %v", calls, err)
 	}
 	// Kamailio's own error answer is about that address: the rest are still tried.
 	calls, hangUp = 0, false
-	if err := n.Admit(context.Background(), addrs); err == nil || calls != len(addrs) {
+	if err := n.Admit(context.Background(), 1, addrs); err == nil || calls != len(addrs) {
 		t.Fatalf("an error answer: %d calls (want %d), err %v", calls, len(addrs), err)
 	}
 }

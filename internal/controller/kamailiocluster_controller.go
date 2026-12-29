@@ -756,13 +756,12 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	if notifier != nil {
 		// The fleets' pods recovering calls as they start re-invite them before the list names them; admitted again on
 		// each look while they start, and the entries outlive the start (kamailioAdmittedTable).
-		var starting []string
 		for _, s := range sets {
-			starting = append(starting, s.starting...)
-		}
-		if len(starting) > 0 {
-			if err := notifier.Admit(ctx, starting); err != nil {
-				log.Error(err, "could not admit the fleets' starting pods to Kamailio", "addresses", starting)
+			if len(s.starting) == 0 {
+				continue
+			}
+			if err := notifier.Admit(ctx, s.setID, s.starting); err != nil {
+				log.Error(err, "could not admit a fleet's starting pods to Kamailio", "fleet", s.cluster, "addresses", s.starting)
 			}
 		}
 	}
@@ -797,13 +796,11 @@ func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alp
 	if d := status.Tables[slices.IndexFunc(status.Tables, func(t sipv1alpha1.KamailioTable) bool { return t.Name == "dispatcher" })]; d.ReloadedHash != d.Hash {
 		// The fleets' nodes only: a Peer's destination admitted would skip the source check, untagged, and keep its
 		// X-Edge-* headers.
-		var uris []string
 		for _, s := range sets {
-			uris = append(uris, want[s.setID]...)
-		}
-		// Best effort: the reload below covers these too, only later.
-		if err := notifier.Admit(ctx, dispatcherHosts(uris)); err != nil {
-			log.Error(err, "could not admit the fleets' addresses to Kamailio ahead of the reload")
+			// Best effort: the reload below covers these too, only later.
+			if err := notifier.Admit(ctx, s.setID, dispatcherHosts(want[s.setID])); err != nil {
+				log.Error(err, "could not admit a fleet's addresses to Kamailio ahead of the reload", "fleet", s.cluster)
+			}
 		}
 	}
 	delay := time.Duration(cfg.reloadDelaySecs) * time.Second

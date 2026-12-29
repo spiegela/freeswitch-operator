@@ -435,10 +435,10 @@ func TestJSONRPCNotifier(t *testing.T) {
 		t.Fatalf("set_state params %v", params)
 	}
 
-	if err := n.Admit(ctx, []string{"10.0.0.3"}); err != nil {
+	if err := n.Admit(ctx, 2, []string{"10.0.0.3"}); err != nil {
 		t.Fatal(err)
 	}
-	if c := k.calls[len(k.calls)-1]; c["method"] != "htable.seti" || !reflect.DeepEqual(c["params"], []any{kamailioAdmittedTable, "10.0.0.3", float64(1)}) {
+	if c := k.calls[len(k.calls)-1]; c["method"] != "htable.seti" || !reflect.DeepEqual(c["params"], []any{kamailioAdmittedTable, "10.0.0.3", float64(2)}) {
 		t.Fatalf("admit: %v", c)
 	}
 

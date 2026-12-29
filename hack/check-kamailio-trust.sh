@@ -8,7 +8,7 @@
 #   reload    the same Kamailio, after a row for the client's network and permissions.addressReload: answered, with
 #             no restart
 #   admitted  Peers elsewhere, but the operator admitted the client over JSON-RPC (a FreeSWITCH node ahead of the
-#             dispatcher list): answered
+#             dispatcher list): it is taken for a node, whose call to nowhere is refused (403 No Route)
 #   shared    two Peers share the client's network, one told by X-Tenant: a and one by called numbers starting
 #             +1555: an INVITE that meets neither rule gets 403, and one that meets either goes on (to 503 here)
 #   hack/check-kamailio-trust.sh <rendered config dir> <kamailio image>
@@ -72,7 +72,9 @@ docker stop fso-kam >/dev/null
 cp "$CFG_DIR/tables/address" "$work/peers/address"
 start "$work/peers"
 rpc htable.seti '["admitted","172.30.0.20",1]' >/dev/null || echo "admitted: htable.seti failed"
-verdict admitted answered "$(ask admitted)"
+reply=$(ask admitted)
+echo "admitted: reply='$reply'"
+[[ $reply == "SIP/2.0 403 No Route" ]] || rc=1  # a node's call to nowhere: a peer's would get 503, with no node up
 docker stop fso-kam >/dev/null
 
 cp -r "$CFG_DIR/tables-shared" "$work/shared"

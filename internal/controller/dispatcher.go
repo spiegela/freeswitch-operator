@@ -200,10 +200,10 @@ type DispatcherNotifier interface {
 	// wraps errListNotLoaded: the kubelet has not yet written the new file into that pod, and a later reload will
 	// pick it up. Destinations Kamailio held inactive before the reload stay inactive, if still listed.
 	Reload(ctx context.Context, want map[int32][]string) error
-	// Admit lets requests from these addresses past Kamailio's trusted-peer check at once (htable.seti on
-	// kamailioAdmittedTable), ahead of the reload that puts them in the dispatcher list Kamailio checks: a node a
-	// pod has just moved to, with calls, would otherwise have its in-dialog requests dropped until then.
-	Admit(ctx context.Context, addrs []string) error
+	// Admit has Kamailio take these addresses as nodes of the set at once (htable.seti on kamailioAdmittedTable),
+	// ahead of the reload that puts them in the dispatcher list Kamailio checks: a node a pod has just moved to, with
+	// calls, would otherwise have its in-dialog requests dropped, or taken for the peer's, until then.
+	Admit(ctx context.Context, setID int32, addrs []string) error
 	// ReloadAddresses makes Kamailio re-read its permissions address table (permissions.addressReload), then checks
 	// it holds exactly want, as addressRow gives each source. If it doesn't, the error wraps errListNotLoaded, as for
 	// Reload.
@@ -227,7 +227,7 @@ type DispatcherNotifier interface {
 	Suspend(ctx context.Context, rules map[string]bool) error
 }
 
-// kamailioAdmittedTable is the htable of addresses the operator has admitted (Admit); entries expire on their own,
+// kamailioAdmittedTable is the htable of addresses the operator has admitted (Admit), each with its set; entries expire on their own,
 // once the dispatcher list has long covered them.
 const kamailioAdmittedTable = "admitted"
 
@@ -274,10 +274,10 @@ func (n *jsonrpcNotifier) SetInactive(ctx context.Context, setID int32, uri stri
 
 // Admit stops at the first failure that isn't Kamailio's own answer (a timeout, a refused connection): the rest
 // would fail the same way, each after the client's timeout, holding up the reconcile.
-func (n *jsonrpcNotifier) Admit(ctx context.Context, addrs []string) error {
+func (n *jsonrpcNotifier) Admit(ctx context.Context, setID int32, addrs []string) error {
 	errs := make([]error, 0, len(addrs))
 	for _, a := range addrs {
-		err := n.call(ctx, "htable.seti", []any{kamailioAdmittedTable, a, 1}, nil)
+		err := n.call(ctx, "htable.seti", []any{kamailioAdmittedTable, a, setID}, nil)
 		errs = append(errs, err)
 		if re := (*rpcError)(nil); err != nil && !errors.As(err, &re) {
 			break

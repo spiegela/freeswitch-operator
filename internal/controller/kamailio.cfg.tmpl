@@ -196,7 +196,7 @@ modparam("permissions", "peer_tag_avp", "$avp(peer)")
 
 # FreeSWITCH node addresses the operator admits over JSON-RPC (htable.seti) as soon as it writes a list naming them:
 # Kamailio sees the list itself only once the kubelet has updated the mounted file and the operator has reloaded it,
-# which takes longer than a SIP transaction lasts. Entries go after 15 minutes, by when the list has them.
+# which takes longer than a SIP transaction lasts. Each holds its set, for route[FROM_NODE]. Entries go after 15 minutes, by when the list has them.
 modparam("htable", "htable", "admitted=>size=8;autoexpire=900;")
 # The rules that tell apart Peers sharing a source, keyed by the source's tag in the address table (route[SHARED_PEER]).
 modparam("htable", "db_url", TABLES_URL)
@@ -346,7 +346,7 @@ request_route {
 	# too, so a forged Route set can't make Kamailio relay for a stranger. Our own nodes are the dispatcher list's,
 	# and those the operator has admitted ahead of it (a node a pod has just moved to, with calls). A peer's request
 	# loses any X-Edge-* header it carries: those are the edge's to set, and FreeSWITCH acts on them.
-	if (!route(FROM_NODE) && $sht(admitted=>$si) == $null) {
+	if (!route(FROM_NODE)) {
 		if (!allow_source_address("1")) {
 			prom_counter_inc("rejected_requests_total", "1", "untrusted_source");
 			xlog("L_INFO", "dropped $rm from untrusted $si:$sp\n");
@@ -1195,7 +1195,8 @@ route[SHARED_PEER] {
 	return -1;
 }
 
-# Whether a request comes from one of our FreeSWITCH nodes: a FreeSWITCH set's destination. Not any set's: a Peer's
+# Whether a request comes from one of our FreeSWITCH nodes: a FreeSWITCH set's destination, or one the operator has
+# admitted ahead of the list (the re-INVITEs of a node recovering its calls come then). Not any set's: a Peer's
 # destinations are sets too, and a request from a peer is the peer's, whatever its address.
 route[FROM_NODE] {
 {{- range .Sets}}
@@ -1204,6 +1205,10 @@ route[FROM_NODE] {
 		return 1;
 	}
 {{- end}}
+	if ($sht(admitted=>$si) != $null) {
+		$var(nodeset) = $sht(admitted=>$si);
+		return 1;
+	}
 	return -1;
 }
 

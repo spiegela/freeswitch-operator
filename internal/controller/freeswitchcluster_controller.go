@@ -563,7 +563,7 @@ func (r *FreeswitchClusterReconciler) syncDispatcher(ctx context.Context, fsc *s
 	}
 	if notifier != nil && len(starting) > 0 {
 		// Admitted again on each look while the pods start; the entries outlive the start (kamailioAdmittedTable).
-		if err := notifier.Admit(ctx, starting); err != nil {
+		if err := notifier.Admit(ctx, cfg.dispatcherSetID, starting); err != nil {
 			log.Error(err, "could not admit starting pods' addresses to Kamailio", "addresses", starting)
 		}
 	}
@@ -590,7 +590,7 @@ func (r *FreeswitchClusterReconciler) reloadDispatcher(ctx context.Context, flee
 	}
 	if notifier != nil {
 		// Best effort: the reload below covers these too, only later.
-		if err := notifier.Admit(ctx, dispatcherHosts(parseDispatcherURIs(content, cfg.dispatcherSetID))); err != nil {
+		if err := notifier.Admit(ctx, cfg.dispatcherSetID, dispatcherHosts(parseDispatcherURIs(content, cfg.dispatcherSetID))); err != nil {
 			log.Error(err, "could not admit the fleet's addresses to Kamailio ahead of the reload")
 		}
 	}
