@@ -949,3 +949,77 @@ cases:
       node-lost-mid-call's bounds.
     status: covered
     scenarios: [srtp-node-lost-mid-call]
+
+  - id: sb-tls-bye-over-their-connection
+    ref: tls-bye-over-their-connection
+    title: The edge's BYE goes over the connection a TLS peer opened
+    area: call-release
+    component: proxy
+    expect: >
+      The BYE of a call a TLS peer placed reaches it over the connection it opened, though the peer sent no ;alias
+      and nothing listens at its Contact.
+    status: covered
+    scenarios: [tls-bye-over-their-connection]
+
+  - id: sb-tls-bad-certificate
+    ref: tls-bad-certificate
+    title: A peer with a bad certificate is refused
+    area: security
+    component: proxy
+    expect: >
+      A destination whose certificate is expired, for another name, or from a CA the Peer doesn't trust stays
+      down, and its calls fail over to the next Peer.
+    status: covered
+    scenarios: [tls-bad-certificate]
+
+  - id: sb-tls-rotation
+    ref: tls-rotation
+    title: The edge's certificate rotates with no dropped calls
+    area: resilience
+    component: operator
+    expect: >
+      New connections get the renewed certificate with no Kamailio restart, and calls on connections opened before
+      it carry on and end cleanly from either side.
+    status: covered
+    scenarios: [tls-rotation]
+
+  - id: sb-tls-legacy-cipher
+    ref: tls-legacy-cipher
+    title: AES256-SHA only while a Peer allows it
+    area: security
+    component: operator
+    expect: >
+      A peer that negotiates only AES256-SHA connects both ways while its Peer lists the suite, and is refused
+      once no Peer does.
+    status: covered
+    scenarios: [tls-legacy-cipher]
+
+  - id: sb-tls-and-udp
+    ref: tls-and-udp
+    title: TLS and UDP peers on one fleet
+    area: call-setup
+    component: proxy
+    expect: >
+      A TLS peer and a UDP peer each call in and are called, on their own transport.
+    status: covered
+    scenarios: [tls-and-udp]
+
+  - id: sb-tls-required
+    ref: tls-required
+    title: A TLS peer can't be moved down to plain SIP
+    area: security
+    component: proxy
+    expect: >
+      A request over UDP from the source of a Peer on TLS gets 403 and never reaches the backend.
+    status: covered
+    scenarios: [tls-required]
+
+  - id: sb-tls-proxy-node-lost
+    ref: tls-proxy-node-lost
+    title: A TLS call outlives the active Kamailio's node
+    area: resilience
+    component: operator
+    expect: >
+      The peer connects again to the standby, and the BYE of the call that was up reaches it over that connection.
+    status: covered
+    scenarios: [tls-proxy-node-lost]

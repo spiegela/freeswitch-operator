@@ -346,6 +346,9 @@ func (t *timeline) do(ctx context.Context, a *scenario.Action) (string, error) {
 	case a.WaitFailover != nil:
 		return t.waitFailover(ctx, a.WaitFailover)
 
+	case a.RenewCertificate != nil:
+		return t.r.renewCertificate(ctx, a.RenewCertificate)
+
 	case a.KillAppOf != "":
 		return t.killApp(ctx, a.KillAppOf)
 

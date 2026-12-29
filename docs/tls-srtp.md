@@ -571,19 +571,24 @@ a TLS and SRTP peer, Kamailio, FreeSWITCH and a backend, with tones heard both w
 
 ## sipbench
 
-**Built so far:** the kind edge has `spec.tls`, and the runner is a TLS peer, with SRTP or without. Six scenarios use
-them: `srtp-call-in`, `srtp-call-out`, `srtp-plain-refused`, `srtp-optional`, `srtp-none` and `srtp-node-lost-mid-call`.
-**Not yet:** `srtp-minimum-encryption`, `srtp-failover-across-peers`, the `tls-*` scenarios, and the peers with bad
-certificates, legacy ciphers or no listener of their own.
+**Built:** the kind edge has `spec.tls`, and the runner is a TLS peer, with SRTP or without. Every scenario in the
+table below has a file, but for these:
+
+- `srtp-minimum-encryption` and `srtp-failover-across-peers`: not yet.
+- `tls-call-in`, `tls-call-out` and `tls-full-chain`: other scenarios check them. `tls-and-udp` calls both ways, the TLS
+  endpoints refuse an edge that sends no SNI, and the runner trusts only the bench root while the edge's certificate
+  comes from an intermediate, so no TLS call connects without the full chain. Record-Route isn't checked.
+- `tls-secret-by-hand` and `tls-issuer-annotations`: the operator's tests cover them
+  (`kamailio_tls_envtest_test.go`, `kamailio_tls_test.go`), not a scenario.
 
 **cert-manager on kind is part of the cluster** ([decision 8](#decisions)). `hack/kind.sh` installs it with the rest
 of the cluster, before the operator, so every kind run has it. It is pinned to v1.21.3, the release the sandbox
 cluster's baseline runs. The operator's e2e suite (`test/utils`, v1.21.1 today) moves to the same release. The
-cluster setup adds a self-signed `ClusterIssuer` that makes a bench root, and a CA `ClusterIssuer` from that root. The
-kind `KamailioCluster`'s `cert-manager.io/cluster-issuer` annotation names the CA issuer, so the edge's certificate
-goes from issue to Secret to reload on every run. The mocks' good certificates come from the
-same issuer. The bad ones (expired, wrong name, unknown CA) are made by the runner, since cert-manager won't issue an
-expired certificate.
+cluster setup adds a self-signed `ClusterIssuer` that makes a bench root, and a CA `ClusterIssuer` for it and one
+for an intermediate. The kind `KamailioCluster`'s `cert-manager.io/cluster-issuer` annotation names the
+intermediate's, so the edge's certificate goes from issue to Secret to reload on every run. The mocks' good
+certificates come from the root. The bad ones (expired, wrong name, unknown CA) are made by the runner, since
+cert-manager won't issue an expired certificate.
 
 **Peer mocks** (#47's TLS mocks land here):
 
@@ -603,7 +608,7 @@ expired certificate.
 | `tls-call-in` | a call from the TLS peer connects with audio; Record-Route carries `serverName` |
 | `tls-call-out` | a backend's call reaches the TLS peer (#51's path); the edge sends SNI and verifies the certificate |
 | `tls-bad-certificate` | each bad certificate: the destination goes down, a call fails over to the next Peer, and `Available` says so |
-| `tls-bye-over-their-connection` | with no `;alias`, our BYE (and a re-INVITE) reaches the peer over the connection it opened |
+| `tls-bye-over-their-connection` | with no `;alias`, our BYE reaches the peer over the connection it opened |
 | `tls-and-udp` | a UDP peer and a TLS peer on one fleet, calls both ways on each |
 | `tls-legacy-cipher` | the `AES256-SHA` peer connects both ways when its Peer allows the suite, and fails when it doesn't |
 | `tls-full-chain` | the client that won't fetch intermediates connects |

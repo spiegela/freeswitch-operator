@@ -1,0 +1,62 @@
+name: tls-and-udp
+area: tls
+description: >
+  A TLS peer and a UDP peer on one fleet, at one address and told apart by the number they call. Each calls in and is
+  called, on its own transport.
+requires: [proxy, fleet, mock, tls]
+timeoutMs: 120000
+peers:
+  - name: bench-tls
+    sources: [runner]
+    match: {calledNumbers: ["+15550101"]}
+    transport: TLS
+    tls: {serverName: pbx.example.test, caSecretRef: {name: sipbench-tls}}
+    destinations: [{endpoint: tls}]
+  - name: bench-udp
+    sources: [runner]
+    match: {calledNumbers: ["+15550102"]}
+    destinations: [{endpoint: target}]
+routes:
+  - name: bench-both-out
+    rules:
+      - name: tls
+        matches: [{number: {prefix: "+15551"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: bench-tls}]
+      - name: udp
+        matches: [{number: {prefix: "+15552"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: bench-udp}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+actions:
+  - waitPeerAvailable: {peer: bench-tls, message: "1/1 destinations up"}
+  - name: up
+    waitPeerAvailable: {peer: bench-udp, message: "1/1 destinations up"}
+calls:
+  - id: tls-in
+    to: "+15550101"
+    transport: tls
+    steps: &talk [{tone: {hz: 600, ms: 1500}}, {hangup: {}}]
+    expect: {status: 200, tonesHeard: [1000], backend: {answered: true, tonesHeard: [600], headers: {X-Edge-Peer: bench-tls}}}
+  - id: udp-in
+    to: "+15550102"
+    steps: *talk
+    expect: {status: 200, tonesHeard: [1000], backend: {answered: true, tonesHeard: [600], headers: {X-Edge-Peer: bench-udp}}}
+  - id: tls-out
+    at: backend
+    to: "+15551230000"
+    from: "+15550100"
+    startAfter: up
+    steps: *talk
+    expect: {status: 200, tonesHeard: [1800], target: {answered: true, tonesHeard: [600]}}
+  - id: udp-out
+    at: backend
+    to: "+15552230000"
+    from: "+15550100"
+    startAfter: up
+    steps: *talk
+    expect: {status: 200, tonesHeard: [1800], target: {answered: true, tonesHeard: [600]}}
+metrics:
+  # One call each way, each counted for its own Peer.
+  - {query: 'sum(kamailio_media_calls_total{peer="bench-tls"})', increase: 2}
+  - {query: 'sum(kamailio_media_calls_total{peer="bench-udp"})', increase: 2}

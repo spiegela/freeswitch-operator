@@ -1,0 +1,47 @@
+name: tls-legacy-cipher
+area: tls
+description: >
+  A peer that negotiates only AES256-SHA connects both ways while its Peer allows the suite. Once the Peer is gone,
+  the edge refuses its handshake.
+requires: [proxy, fleet, mock, tls]
+timeoutMs: 180000
+peers:
+  - name: bench-legacy
+    sources: [runner]
+    transport: TLS
+    tls: {serverName: pbx.example.test, caSecretRef: {name: sipbench-tls}, ciphers: [AES256-SHA]}
+    destinations: [{endpoint: tls-legacy}]
+routes:
+  - name: bench-legacy-out
+    rules:
+      - name: out
+        matches: [{number: {prefix: "+1555"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: bench-legacy}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+actions:
+  - name: up
+    waitPeerAvailable: {peer: bench-legacy, message: "1/1 destinations up"}
+  - name: gone
+    afterEnded: out
+    removePeers: {}
+calls:
+  - id: in
+    to: agent
+    transport: tls
+    legacyCipher: true
+    steps: [{tone: {hz: 600, ms: 1500}}, {hangup: {}}]
+    expect: {status: 200, tonesHeard: [1000], backend: {answered: true, tonesHeard: [600]}}
+  - id: out
+    at: backend
+    to: "+15551230000"
+    from: "+15550100"
+    startAfter: up
+    steps: [{tone: {hz: 600, ms: 1500}}, {hangup: {}}]
+    expect: {status: 200, tonesHeard: [1800], target: {answered: true, tonesHeard: [600]}}
+  - id: refused
+    to: agent
+    transport: tls
+    legacyCipher: true
+    startAfter: gone
+    expect: {tlsRefused: true}

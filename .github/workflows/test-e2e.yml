@@ -51,9 +51,9 @@ jobs:
       contents: read
     name: Edge on kind, sipbench through Kamailio
     runs-on: ubuntu-latest
-    # Setup takes about 12 minutes, the short set about 16 and the long scenarios, on main, about 18 more. A change to
+    # Setup takes about 12 minutes, the short set about 23 and the long scenarios, on main, about 25 more. A change to
     # FreeSWITCH's base adds its build.
-    timeout-minutes: 60
+    timeout-minutes: 80
     steps:
       - name: Clone the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -8,14 +8,33 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
-  name: bench-ca
+  name: bench-root
   namespace: cert-manager
 spec:
   isCA: true
   commonName: sipbench root
-  secretName: bench-ca
+  secretName: bench-root
   privateKey: {algorithm: ECDSA, size: 256}
   issuerRef: {kind: ClusterIssuer, name: bench-selfsigned}
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: bench-root
+spec:
+  ca: {secretName: bench-root}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: bench-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: sipbench intermediate
+  secretName: bench-ca
+  privateKey: {algorithm: ECDSA, size: 256}
+  issuerRef: {kind: ClusterIssuer, name: bench-root}
 ---
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer

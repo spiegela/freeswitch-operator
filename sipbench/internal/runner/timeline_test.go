@@ -324,6 +324,7 @@ func (f *fakeFleet) PeerAvailable(context.Context, string) (map[string]string, e
 }
 
 func (f *fakeFleet) ApplySecret(context.Context, string, map[string]string) error { return nil }
+func (f *fakeFleet) RenewCertificate(context.Context) error                       { return nil }
 
 func (f *fakeFleet) DeleteSecret(context.Context, string) error { return nil }
 

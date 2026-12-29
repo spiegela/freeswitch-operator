@@ -81,6 +81,11 @@ func (r *Runner) createPeers(ctx context.Context, names []scenario.Name, peers [
 	}
 	set.eps, r.endpoints = eps, eps
 	present := make([]string, 0, len(peers))
+	if slices.ContainsFunc(peers, trustsRunnerCA) {
+		if err := f.ApplySecret(ctx, scenario.RunnerCASecret, map[string]string{"ca.crt": string(r.ca.pem)}); err != nil {
+			return set, fmt.Errorf("creating the runner's CA Secret: %w", err)
+		}
+	}
 	for _, p := range peers {
 		present = append(present, p.Name)
 		sources := make([]string, 0, len(p.Sources))
@@ -209,6 +214,12 @@ func applyPeerAuth(ctx context.Context, f fleet.Fleet, p scenario.Peer) (map[str
 	return spec, nil
 }
 
+// trustsRunnerCA reports whether the Peer's tls.caSecretRef is the runner's CA.
+func trustsRunnerCA(p scenario.Peer) bool {
+	ref, _ := p.TLS["caSecretRef"].(map[string]any)
+	return ref["name"] == scenario.RunnerCASecret
+}
+
 // peerAuthSecret names the Secret with a Peer's credentials.
 func peerAuthSecret(peer string) string { return peer + "-auth" }
 
@@ -289,6 +300,11 @@ func (ps *peerSet) remove(ctx context.Context) (string, error) {
 			if err := f.DeleteSecret(ctx, peerAuthSecret(p.Name)); err != nil {
 				return "", fmt.Errorf("deleting Peer %s's credentials: %w", p.Name, err)
 			}
+		}
+	}
+	if slices.ContainsFunc(ps.peers, trustsRunnerCA) {
+		if err := f.DeleteSecret(ctx, scenario.RunnerCASecret); err != nil {
+			return "", fmt.Errorf("deleting the runner's CA Secret: %w", err)
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(ps.names)) {

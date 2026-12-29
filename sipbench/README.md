@@ -192,6 +192,8 @@ calls:
     startMs: 0                   # delay, so calls can overlap
     transport: tls               # over TLS, from the runner's own certificate (needs tls); unset: UDP
     srtp: true                   # offer SRTP and nothing else (RTP/SAVP with keys); needs transport: tls
+    legacyCipher: true           # offer TLS 1.2 with AES256-SHA and nothing else; needs transport: tls
+    keepaliveMs: 5000            # OPTIONS this often on the call's connection, reconnecting when one goes unanswered
     codecs: [pcmu, pcma]         # offered, in order; telephone-event is always offered
     headers: {X-Conversation-Id: 2b9e4c71}
     cancelAfterMs: 0             # >0: CANCEL if not answered by then
@@ -201,7 +203,7 @@ calls:
     maxDurationMs: 30000
     startAfter: ""               # an action's name: start once that action is done (startMs counts from then)
     expect:
-      status: 200
+      status: 200                # or tlsRefused: true: the edge refuses the TLS handshake
       responseHeaders: {}        # X- headers and Reason on the final response; "" means present with any value
       tonesHeard: [1000, 1800]
       tonesNotHeard: []
@@ -261,7 +263,9 @@ needs `NET_ADMIN`; compose and the kind Job provide both), `sip-trace` when the 
 own address, not a Service VIP, so a call can keep all its SIP on one socket (see Impairments below),
 `tls`, added by `-tls-edge` (`SIPBENCH_TLS_EDGE`), when the runner can call the edge over TLS and has a certificate of
 its own in `-tls-dir` (a Peer's destination can then be `srtp` or `tls`, the transfer target over TLS with and without
-SRTP), and
+SRTP; `tls-legacy`, which negotiates only `AES256-SHA`; or `tls-runner-ca`, `tls-expired`, `tls-wrong-name` or
+`tls-unknown-ca`, whose certificates come from the runner's own CA, the Secret `sipbench-runner-ca` while a Peer names
+it), and
 `address-pool` when the FreeswitchCluster under test draws its external address from a SIPAddressPool,
 `chat-unauthenticated` when the edge is one FreeSWITCH whose profiles take SIP MESSAGE without authentication
 (`AUTH_MESSAGES=false`; compose), `barge-in-relay` when an exporter runs beside each FreeSWITCH node to relay its barge-in detections to the
