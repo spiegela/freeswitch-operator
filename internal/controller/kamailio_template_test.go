@@ -239,7 +239,7 @@ func TestKamailioConfigPeers(t *testing.T) {
 		`modparam("db_text", "db_mode", 1)`, // or a reload reads db_text's cached copy
 		`modparam("permissions", "load_backends", 1)`,
 		`#!define TABLES_URL "text:///cfg/tables"`,
-		`if (!route(FROM_NODE) && $sht(admitted=>$si) == $null) {`,
+		`$var(nodeset) = $sht(admitted=>$si);`, // a node recovering its calls is ours before the list has it
 		`if (!allow_source_address("1")) {`,
 		`prom_counter_inc("rejected_requests_total", "1", "untrusted_source");`,
 		`remove_hf_re("^X-Edge-");`,

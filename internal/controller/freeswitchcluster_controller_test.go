@@ -133,7 +133,7 @@ func (f *fakeNotifier) SetInactive(_ context.Context, setID int32, uri string) e
 	return nil
 }
 
-func (f *fakeNotifier) Admit(_ context.Context, addrs []string) error {
+func (f *fakeNotifier) Admit(_ context.Context, _ int32, addrs []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, a := range addrs {
