@@ -60,6 +60,9 @@ type Call struct {
 	// Source is where the INVITE came from (host:port): the edge node that sent the call here.
 	Source string `json:"source,omitempty"`
 
+	// Offer is the INVITE's audio sections (AudioProfiles).
+	Offer string `json:"offer,omitempty"`
+
 	Codec      string    `json:"codec,omitempty"`
 	TonesHeard []float64 `json:"tonesHeard"`
 	// AudioGapsMs is, for each tone heard, the longest it went missing once it had started, up to the call's end
@@ -257,6 +260,7 @@ func Handle( //nolint:gocyclo // one dispatch over every script step; splitting 
 		Headers:    headers,
 		Source:     req.Source(),
 		Challenged: opts.Challenged,
+		Offer:      AudioProfiles(req.Body()),
 		StartedAt:  time.Now(),
 		TonesHeard: []float64{},
 	})

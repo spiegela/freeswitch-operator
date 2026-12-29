@@ -266,9 +266,10 @@ spec:
   goes out of rotation like a dead one: the call fails over to the next destination or Peer, and `Available` and
   `kamailio_peer_destination_up` show it. This is the "peer with a bad certificate is refused" case.
 - **`caSecretRef`** replaces the public roots for that Peer. A private CA trusts only itself, so a peer that uses
-  one is pinned to it. Without it, the Peer trusts the public roots in the image. CA certificates aren't secret, so
-  the operator copies `ca.crt` into the fleet's ConfigMap beside the tables. It re-reads the Secret every minute,
-  as it does a Peer's `authSecretRef`.
+  one is pinned to it. Without it, the Peer trusts the public roots in the image, looked up in their directory
+  (`ca_path`): loaded from the bundle, they take 33 MB of Kamailio's shared memory at a reload. CA certificates
+  aren't secret, so the operator copies `ca.crt` into the fleet's ConfigMap beside the tables. It re-reads the
+  Secret every minute, as it does a Peer's `authSecretRef`.
 - **Certificates peers present when they connect to us are not checked** in #53 ([decision 2](#decided-in-review)).
   Those peers are recognised by source address, as now, and by digest once #79 lands.
 
@@ -423,6 +424,10 @@ the recovery re-INVITE (SDES allows that mid-call), and a new SSRC ([decision 6]
 `make check-freeswitch-srtp` kills FreeSWITCH under an SRTP call, recovers it and checks both. A FreeSWITCH image
 without the patch should not recover SRTP calls.
 
+The recovery's re-INVITE reaches Kamailio before the dispatcher list names the replacement's node. The operator admits
+the node to its set first, so `route[FROM_NODE]` knows it, and the re-INVITE goes over the peer's connection with the
+Peer's SRTP shaping like any other request from a node.
+
 ## Failover, address pools and the call tracer
 
 - **A Kamailio failover or roll** closes every TLS connection the old pod held. Peers that connect to us reconnect to
@@ -566,9 +571,10 @@ a TLS and SRTP peer, Kamailio, FreeSWITCH and a backend, with tones heard both w
 
 ## sipbench
 
-**Not built yet:** the TLS and SRTP mocks and the `tls-*` and `srtp-*` scenarios below, which need a kind
-`KamailioCluster` with `spec.tls`. Until then the checks above stand in for them, except for a node lost under an SRTP
-call on a cluster.
+**Built so far:** the kind edge has `spec.tls`, and the runner is a TLS peer, with SRTP or without. Six scenarios use
+them: `srtp-call-in`, `srtp-call-out`, `srtp-plain-refused`, `srtp-optional`, `srtp-none` and `srtp-node-lost-mid-call`.
+**Not yet:** `srtp-minimum-encryption`, `srtp-failover-across-peers`, the `tls-*` scenarios, and the peers with bad
+certificates, legacy ciphers or no listener of their own.
 
 **cert-manager on kind is part of the cluster** ([decision 8](#decisions)). `hack/kind.sh` installs it with the rest
 of the cluster, before the operator, so every kind run has it. It is pinned to v1.21.3, the release the sandbox
@@ -636,7 +642,7 @@ Both PRs stack on #104 until it merges, and rebase after #52 (transfers), which 
 2. **SRTP (#54).** `Peer.spec.media.encryption` and `plainRTPReason` (with their CEL rules),
    `KamailioCluster.spec.media.minimumEncryption`, `MediaEncrypted`, `TLSForwardSecrecy`, `status.plainMediaPeers`
    and `kamailio_media_calls_total`, Kamailio's SDP check and per-branch shaping, sipbench's FreeSWITCH config, the
-   recovery patch, and the three checks. The mocks and the `srtp-*` scenarios come with the `tls-*` ones
+   recovery patch, and the three checks. The `srtp-*` scenarios follow
    ([sipbench](#sipbench)).
 
 The PBX peer needs both PRs. Each stands on its own: TLS without SRTP is useful to a peer that wants TLS and plain

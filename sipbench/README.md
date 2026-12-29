@@ -190,6 +190,8 @@ calls:
   - id: a
     to: transfer                 # the user dialled; the mock picks its route by it
     startMs: 0                   # delay, so calls can overlap
+    transport: tls               # over TLS, from the runner's own certificate (needs tls); unset: UDP
+    srtp: true                   # offer SRTP and nothing else (RTP/SAVP with keys); needs transport: tls
     codecs: [pcmu, pcma]         # offered, in order; telephone-event is always offered
     headers: {X-Conversation-Id: 2b9e4c71}
     cancelAfterMs: 0             # >0: CANCEL if not answered by then
@@ -210,6 +212,7 @@ calls:
       digits: null               # e.g. "4321"
       endedBy: local             # local: the runner hung up; remote: the edge did
       codec: PCMU
+      answer: RTP/SAVP+keys      # the answer's audio sections: each one's profile, +keys with SRTP keys (or RTP/AVP)
       mediaAddress: fleet        # the answer's SDP c= (audio's, else the session's): an IP, or fleet (see below)
       backend:                   # what the mock recorded (needs the mock)
         calls: 1                 # legs that reached it; 0 means none must have
@@ -223,6 +226,7 @@ calls:
           - {contentType: application/x-barge-in+json, fields: {party: agent}, max: 0}
       target:                    # what the transfer target recorded
         answered: true
+        offer: RTP/AVP           # the audio sections it was offered, as answer above; also on backend
         tonesHeard: [600]
         headers: {X-Conversation-Id: 2b9e4c71}
       livekit:                   # what the stand-in LiveKit agent saw of the call (needs livekit)
@@ -254,7 +258,10 @@ the backend is mockbackend, `ivr` when the edge can reach `mockivr`, the stand-i
 edge and runner both support, `proxy` when the edge address is Kamailio rather than a FreeSWITCH node, `fleet`, added by `-fleet namespace/name` (`SIPBENCH_FLEET`), when the runner
 can act on the FreeswitchCluster under test, `netem` when the runner may impair its own traffic with tc (it
 needs `NET_ADMIN`; compose and the kind Job provide both), `sip-trace` when the edge address is a SIP node's
-own address, not a Service VIP, so a call can keep all its SIP on one socket (see Impairments below), and
+own address, not a Service VIP, so a call can keep all its SIP on one socket (see Impairments below),
+`tls`, added by `-tls-edge` (`SIPBENCH_TLS_EDGE`), when the runner can call the edge over TLS and has a certificate of
+its own in `-tls-dir` (a Peer's destination can then be `srtp` or `tls`, the transfer target over TLS with and without
+SRTP), and
 `address-pool` when the FreeswitchCluster under test draws its external address from a SIPAddressPool,
 `chat-unauthenticated` when the edge is one FreeSWITCH whose profiles take SIP MESSAGE without authentication
 (`AUTH_MESSAGES=false`; compose), `barge-in-relay` when an exporter runs beside each FreeSWITCH node to relay its barge-in detections to the

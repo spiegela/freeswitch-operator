@@ -1,0 +1,41 @@
+name: srtp-call-out
+area: media
+description: >
+  A backend's call to a peer that requires SRTP: it goes out over TLS once the edge's probe has checked the peer's
+  certificate, offers SRTP and nothing else, and both ends hear each other.
+requires: [proxy, fleet, tls]
+timeoutMs: 120000
+peers:
+  - name: bench-srtp
+    sources: [runner]
+    transport: TLS
+    tls: {serverName: pbx.example.test, caSecretRef: {name: sipbench-tls}}
+    media: {encryption: Required}
+    destinations: [{endpoint: srtp}]
+routes:
+  - name: bench-srtp-out
+    rules:
+      - name: out
+        matches: [{number: {prefix: "+1555"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: bench-srtp}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+actions:
+  - name: up
+    waitPeerAvailable: {peer: bench-srtp, message: "1/1 destinations up"}
+calls:
+  - id: a
+    at: backend
+    to: "+15551230000"
+    from: "+15550100"
+    startAfter: up
+    steps: [{tone: {hz: 600, ms: 2000}}, {hangup: {}}]
+    expect:
+      status: 200
+      answer: RTP/AVP
+      tonesHeard: [1800]
+      endedBy: local
+      target: {answered: true, tonesHeard: [600], offer: "RTP/SAVP+keys", endedBy: remote}
+metrics:
+  - query: sum(kamailio_media_calls_total{peer="bench-srtp",media="srtp"})
+    increase: 1

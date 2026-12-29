@@ -71,6 +71,10 @@ func (r *Runner) startEndpoints(s *scenario.Scenario) (endpoints, map[string]str
 				uris[d.Endpoint] = "sip:" + net.JoinHostPort(host, tport)
 				continue
 			}
+			if port, ok := tlsTargets[d.Endpoint]; ok {
+				uris[d.Endpoint] = "sip:" + net.JoinHostPort(host, strconv.Itoa(port))
+				continue
+			}
 			port := scenario.PeerEndpointPort + int(d.Endpoint[0]-'a')
 			conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: port})
 			if err != nil {

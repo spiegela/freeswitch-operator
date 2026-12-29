@@ -80,6 +80,8 @@ spec:
             - name: PGPASSWORD
               valueFrom: {secretKeyRef: {name: postgres, key: password, optional: true}}
             - {name: SIPBENCH_LKAGENT, value: ""}         # the stand-in LiveKit agent's API; hack/kind.sh bench sets it when deploy/kind/livekit is up
+            - {name: SIPBENCH_TLS_EDGE, value: ""}        # the edge's SIP over TLS, by the name on its certificate (host:port); hack/kind.sh bench sets it. Empty skips the tls scenarios
+            - {name: SIPBENCH_TLS_DIR, value: /tls}       # the runner's certificate as a TLS peer, and the CA of the edge's
             - {name: SIPBENCH_RUN, value: ""}             # a regexp picking scenarios by name; hack/kind.sh bench sets it
             - {name: SIPBENCH_JSON, value: ""}            # "-" prints the JSON report after the summary; hack/kind.sh bench sets it
           securityContext:
@@ -87,3 +89,10 @@ spec:
               add: [NET_ADMIN]
           ports:
             - {name: target-udp, containerPort: 5090, protocol: UDP}
+            - {name: target-srtp, containerPort: 5061, protocol: TCP}
+            - {name: target-tls, containerPort: 5062, protocol: TCP}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - name: tls
+          secret: {secretName: sipbench-tls, optional: true}  # deploy/kind/certificate.yaml

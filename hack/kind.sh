@@ -110,6 +110,7 @@ images() {
 freeswitch-operator:dev, freeswitch-exporter:dev, call-tracer:dev	docker build -q -t freeswitch-operator:dev "$ROOT" && docker build -q --target exporter -t freeswitch-exporter:dev "$ROOT" && docker build -q --target call-tracer -t call-tracer:dev "$ROOT"
 sipbench:dev	docker build -q -t sipbench:dev "$ROOT/sipbench"
 freeswitch:dev	$(freeswitch_build)
+kamailio:dev	docker build -q -t kamailio:dev "$ROOT/images/kamailio"
 EOT
 }
 
@@ -126,14 +127,16 @@ freeswitch_build() {
 }
 
 # Load each image only onto the nodes that run it, side by side: FreeSWITCH (by far the largest) onto the sip-edge
-# nodes; the operator (the manager and the address agent), the exporter and sipbench (the bench, the mock backend,
+# nodes; Kamailio onto the sip-proxy ones; the operator (the manager and the address agent), the exporter and sipbench (the bench, the mock backend,
 # and blackouts run on edge nodes) onto every node; the call tracer, beside the bench's runner, onto the control plane.
 load_images() {
-  local edge
+  local edge proxy
   edge=$("${KUBECTL[@]}" get nodes -l node-role.example.com/sip-edge=true -o jsonpath='{.items[*].metadata.name}')
+  proxy=$("${KUBECTL[@]}" get nodes -l node-role.example.com/sip-proxy=true -o jsonpath='{.items[*].metadata.name}')
   say "loading images into kind"
   together <<EOT
 freeswitch:dev	"$KIND" load docker-image --name "$CLUSTER" --nodes "${edge// /,}" freeswitch:dev
+kamailio:dev	"$KIND" load docker-image --name "$CLUSTER" --nodes "${proxy// /,}" kamailio:dev
 freeswitch-operator:dev	"$KIND" load docker-image --name "$CLUSTER" freeswitch-operator:dev
 freeswitch-exporter:dev	"$KIND" load docker-image --name "$CLUSTER" freeswitch-exporter:dev
 sipbench:dev	"$KIND" load docker-image --name "$CLUSTER" sipbench:dev
@@ -246,6 +249,12 @@ cert_manager() {
   for d in cert-manager cert-manager-cainjector cert-manager-webhook; do
     "${KUBECTL[@]}" -n cert-manager rollout status "deployment/$d" --timeout=180s
   done
+  # Its webhook, like MetalLB's, may take a few seconds after its rollout to answer.
+  for d in 1 2 3 4 5 6; do
+    if "$KUSTOMIZE" build "$ROOT/deploy/kind/certificates" | "${KUBECTL[@]}" apply --server-side --force-conflicts -f -; then return; fi
+    sleep 5
+  done
+  return 1
 }
 
 # The first two octets of kind's Docker network, which kind makes an IPv4 /16. The pools' addresses are at its top,
@@ -498,6 +507,8 @@ bench() {
   # its transfers) with the new one.
   "${KUBECTL[@]}" -n "$NS" delete job -l app.kubernetes.io/part-of=sipbench --ignore-not-found \
     --cascade=foreground --wait=true >/dev/null
+  # The runner reaches the edge over TLS by the name on its certificate (hostAliases below).
+  envs+=("SIPBENCH_TLS_EDGE=sbc.example.test:5061")
   # An optional regexp picks scenarios by name; passed as SIPBENCH_RUN so kubectl does the quoting. With a report
   # wanted, SIPBENCH_JSON=- has the runner print it after its summary. (set env prints nothing when it changes
   # nothing, hence the plain cat without either.)
@@ -514,6 +525,7 @@ bench() {
   # The runner on the control-plane node, which no scenario takes dark.
   job=$("${KUBECTL[@]}" set env --local -o yaml -f "$ROOT/sipbench/k8s/runner-job.yaml" "${envs[@]}" \
     | "${KUBECTL[@]}" patch --local -f - -o yaml --type merge -p '{"spec":{"template":{"spec":{
+        "hostAliases":[{"ip":"'"$(proxy_address)"'","hostnames":["sbc.example.test"]}],
         "nodeSelector":{"node-role.kubernetes.io/control-plane":""},
         "tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}' \
     | "${KUBECTL[@]}" -n "$NS" create -f - -o name)

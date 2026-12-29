@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+func TestTLSCalls(t *testing.T) {
+	for name, c := range map[string]struct{ requires, call, want string }{
+		"tls":          {"[tls]", "transport: tls, srtp: true, expect: {status: 200}", ""},
+		"no tls cap":   {"[mock]", "transport: tls, expect: {status: 200}", "needs requires: [tls]"},
+		"srtp on udp":  {"[tls]", "srtp: true, expect: {status: 200}", "needs transport: tls"},
+		"tls traced":   {"[tls, sip-trace]", "transport: tls, expect: {status: 200, sip: [{in: 200 INVITE, min: 1}]}", "over TLS"},
+		"no transport": {"[tls]", "transport: sctp, expect: {status: 200}", "must be tls"},
+	} {
+		_, err := Parse([]byte("name: s\nrequires: " + c.requires + "\ncalls:\n  - {id: a, to: agent, " + c.call + "}\n"))
+		if (c.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want %q", name, err, c.want)
+		}
+	}
+}
+
 func TestShippedScenariosLoad(t *testing.T) {
 	ss, err := LoadDir("../../scenarios")
 	if err != nil {

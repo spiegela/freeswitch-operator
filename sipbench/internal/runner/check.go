@@ -49,6 +49,9 @@ func check(c scenario.Call, cr CallResult, haveMock bool) []string {
 	if e.Codec != "" && !strings.EqualFold(cr.Codec, e.Codec) {
 		out = append(out, fmt.Sprintf("caller codec %s, want %s", cr.Codec, e.Codec))
 	}
+	if e.Answer != "" && cr.Answer != e.Answer {
+		out = append(out, fmt.Sprintf("the edge answered with audio %q, want %q", cr.Answer, e.Answer))
+	}
 	out = append(out, measures(e, cr)...)
 	out = append(out, sipChecks(e.SIP, cr.SIP)...)
 	if e.Backend != nil && haveMock {
@@ -140,9 +143,7 @@ func end(name string, calls []uas.Call, e scenario.EndExpect) []string {
 	if e.Digits != nil && c.Digits != *e.Digits {
 		out = append(out, fmt.Sprintf("%s digits %q, want %q", name, c.Digits, *e.Digits))
 	}
-	if e.Codec != "" && !strings.EqualFold(c.Codec, e.Codec) {
-		out = append(out, fmt.Sprintf("%s codec %s, want %s", name, c.Codec, e.Codec))
-	}
+	out = append(out, endAudio(name, c, e)...)
 	if e.Answered != nil && c.Answered != *e.Answered {
 		out = append(out, fmt.Sprintf("%s answered=%v, want %v", name, c.Answered, *e.Answered))
 	}
@@ -166,6 +167,18 @@ func end(name string, calls []uas.Call, e scenario.EndExpect) []string {
 	out = append(out, infos(name, c.Infos, e.Infos)...)
 	for _, err := range c.Errors {
 		out = append(out, fmt.Sprintf("%s error: %s", name, err))
+	}
+	return out
+}
+
+// endAudio checks the audio an end was offered, and the codec it got.
+func endAudio(name string, c uas.Call, e scenario.EndExpect) []string {
+	var out []string
+	if e.Codec != "" && !strings.EqualFold(c.Codec, e.Codec) {
+		out = append(out, fmt.Sprintf("%s codec %s, want %s", name, c.Codec, e.Codec))
+	}
+	if e.Offer != "" && c.Offer != e.Offer {
+		out = append(out, fmt.Sprintf("%s was offered audio %q, want %q", name, c.Offer, e.Offer))
 	}
 	return out
 }

@@ -4,10 +4,13 @@ apiVersion: sip.instruments.com/v1alpha1
 kind: KamailioCluster
 metadata:
   name: proxy
+  annotations:
+    cert-manager.io/cluster-issuer: bench-ca # certificates/
 spec:
   replicas: 2
-  # Kamailio 6.0.8, multi-arch. Matches KAMAILIO_IMAGE in the Makefile, which make check-kamailio-cfg uses.
-  image: ghcr.io/kamailio/kamailio-ci:6.0-alpine@sha256:b3f60a1d3f3dd0602cb750859c2ac1458ae4159d0678ab31b22f6c598f8eca9f
+  # images/kamailio (Kamailio 6.0.8 that checks the name on a TLS peer's certificate), built and loaded into kind by
+  # hack/kind.sh.
+  image: kamailio:dev
   imagePullPolicy: IfNotPresent
   nodeSelector:
     node-role.example.com/sip-proxy: "true"
@@ -22,6 +25,9 @@ spec:
     # fail within a few seconds, then 2 s more.
     failAfterSeconds: 2
     rpcProbe: {periodSeconds: 1, timeoutSeconds: 1, failureThreshold: 2}
+  # SIP over TLS on 5061, for the tls and srtp scenarios. hack/kind.sh bench has the runner resolve the name.
+  tls:
+    serverName: sbc.example.test
   dispatch:
     - freeswitchCluster: edge
   # A HEPv3 copy of every SIP message to the edge's call tracer (call-tracer.yaml), capture ID 1.

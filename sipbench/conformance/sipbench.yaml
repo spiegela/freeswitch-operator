@@ -884,3 +884,68 @@ cases:
       its transfer.
     status: covered
     scenarios: [ivr-app-replica-killed]
+
+  - id: sb-srtp-call-in
+    ref: srtp-call-in
+    title: A call from a peer that requires SRTP has SRTP audio both ways
+    area: media
+    component: edge
+    expect: >
+      Over TLS, an RTP/SAVP offer is answered with RTP/SAVP and keys, and audio passes both ways; the backend's leg is
+      plain RTP.
+    status: covered
+    scenarios: [srtp-call-in]
+
+  - id: sb-srtp-call-out
+    ref: srtp-call-out
+    title: A backend's call to a peer that requires SRTP offers SRTP alone
+    area: media
+    component: edge
+    expect: >
+      The edge connects over TLS, checking the peer's certificate, and offers RTP/SAVP with keys and no plain section;
+      audio passes both ways.
+    status: covered
+    scenarios: [srtp-call-out]
+
+  - id: sb-srtp-plain-refused
+    ref: srtp-plain-refused
+    title: A peer that requires SRTP never gets a call on plain RTP
+    area: security
+    component: edge
+    expect: >
+      A plain offer from the peer gets 488 and doesn't reach the backend. A call to it offers SRTP alone, and its refusal
+      reaches the backend with no second, plain offer.
+    status: covered
+    scenarios: [srtp-plain-refused]
+
+  - id: sb-srtp-optional
+    ref: srtp-optional
+    title: A peer that may use SRTP gets it when it offers or answers with keys
+    area: media
+    component: edge
+    expect: >
+      A call from it with keys is SRTP and one without is plain. A call to it offers RTP/AVP with keys, and an answer
+      without them connects as plain RTP.
+    status: covered
+    scenarios: [srtp-optional]
+
+  - id: sb-srtp-none
+    ref: srtp-none
+    title: A peer without SRTP is offered no keys
+    area: media
+    component: edge
+    expect: >
+      The offer has one RTP/AVP section and no a=crypto.
+    status: covered
+    scenarios: [srtp-none]
+
+  - id: sb-srtp-node-lost-mid-call
+    ref: srtp-node-lost-mid-call
+    title: An SRTP call outlives its edge node
+    area: resilience
+    component: operator
+    expect: >
+      The call is recovered on the spare node with new SRTP keys, and has audio both ways again within
+      node-lost-mid-call's bounds.
+    status: covered
+    scenarios: [srtp-node-lost-mid-call]

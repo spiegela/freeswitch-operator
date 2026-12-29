@@ -102,6 +102,10 @@ type Peer struct {
 	// MaxCalls and AllowedDestinations are the Peer's spec.maxCalls and spec.allowedDestinations (calls out).
 	MaxCalls            *int           `yaml:"maxCalls,omitempty"`
 	AllowedDestinations map[string]any `yaml:"allowedDestinations,omitempty"`
+	// Transport, TLS and Media are the Peer's spec.transport, spec.tls and spec.media, as the API takes them.
+	Transport string         `yaml:"transport,omitempty"`
+	TLS       map[string]any `yaml:"tls,omitempty"`
+	Media     map[string]any `yaml:"media,omitempty"`
 }
 
 // PeerAuth is a Peer's digest credentials. Realm, when set, is the only realm they answer.
@@ -115,8 +119,8 @@ type PeerAuth struct {
 // OPTIONS with 200, and an INVITE with 200 and an SDP offer of silence, and records the calls that reach it.
 type PeerDestination struct {
 	// Endpoint names it: a lower-case letter, a to z, on port PeerEndpointPort plus its place in the alphabet;
-	// PeerEndpointMock, the mock backend, which then plays the peer (its routes' require and challenge); or
-	// PeerEndpointTarget, the runner's transfer target.
+	// PeerEndpointMock, the mock backend, which then plays the peer (its routes' require and challenge);
+	// PeerEndpointTarget, the runner's transfer target; or PeerEndpointSRTP or PeerEndpointTLS, that target over TLS.
 	Endpoint string `yaml:"endpoint"`
 	// HealthCheck is the destination's healthCheck: false, and Kamailio must never probe it.
 	HealthCheck *bool `yaml:"healthCheck,omitempty"`
@@ -131,6 +135,22 @@ const PeerEndpointMock = "mock"
 // PeerEndpointTarget as a destination's endpoint is the runner's transfer target (its expect.target), for a
 // transfer placed through Kamailio.
 const PeerEndpointTarget = "target"
+
+// PeerEndpointSRTP and PeerEndpointTLS as a destination's endpoint are the runner's transfer target (its
+// expect.target) as a TLS peer, at SRTPPort and TLSPort. The first answers with SRTP, when it is offered keys; the
+// second has plain RTP alone. The scenario must require TLSCapability.
+const (
+	PeerEndpointSRTP = "srtp"
+	PeerEndpointTLS  = "tls"
+	SRTPPort         = 5061
+	TLSPort          = 5062
+)
+
+// TransportTLS is a call's transport to the edge's SIP over TLS.
+const TransportTLS = "tls"
+
+// TLSCapability is a runner with the edge's SIP over TLS to call, and a certificate of its own.
+const TLSCapability = "tls"
 
 // PeerAvailable is a Peer's Available condition message to wait for.
 type PeerAvailable struct {
@@ -244,6 +264,10 @@ type Call struct {
 	To string `yaml:"to"`
 	// At is where the call is placed: edge (default), mock (AtMock) or backend (AtBackend).
 	At string `yaml:"at,omitempty"`
+	// Transport is how the call reaches the edge: tls, or UDP when unset. For tls the scenario must require TLSCapability.
+	Transport string `yaml:"transport,omitempty"`
+	// SRTP has the caller offer RTP/SAVP with keys, and nothing else. Only with transport: tls.
+	SRTP bool `yaml:"srtp,omitempty"`
 	// Auth answers a 401 or 407 with digest credentials.
 	Auth *Auth `yaml:"auth,omitempty"`
 	// From is the calling user, or user@host to name the From host too (default: the host called). Default
@@ -388,6 +412,9 @@ type Expect struct {
 	EndedBy string `yaml:"endedBy,omitempty"`
 	// Codec negotiated with the edge: PCMU or PCMA.
 	Codec string `yaml:"codec,omitempty"`
+	// Answer is the audio sections of the edge's answer: each one's RTP profile, with "+keys" when it has SRTP keys
+	// ("RTP/SAVP+keys", "RTP/AVP").
+	Answer string `yaml:"answer,omitempty"`
 	// MediaAddress is the address the edge's answer (the 200's SDP) must give for media: c= in the audio section,
 	// else the session's. An IP address, or MediaAddressFleet.
 	MediaAddress string `yaml:"mediaAddress,omitempty"`
@@ -461,7 +488,9 @@ type EndExpect struct {
 	MaxAudioGapMs int     `yaml:"maxAudioGapMs,omitempty"`
 	Digits        *string `yaml:"digits,omitempty"`
 	Codec         string  `yaml:"codec,omitempty"`
-	Answered      *bool   `yaml:"answered,omitempty"`
+	// Offer is the audio sections this end must have been offered, as Expect.Answer.
+	Offer    string `yaml:"offer,omitempty"`
+	Answered *bool  `yaml:"answered,omitempty"`
 	// Challenged is how many digest challenges this end sent the call before it got through (a peer mock's).
 	Challenged *int   `yaml:"challenged,omitempty"`
 	EndedBy    string `yaml:"endedBy,omitempty"`
@@ -1214,6 +1243,18 @@ func validateMeasures(c Call) error {
 // validateCallCaps checks the scenario requires the capabilities its calls' expectations need.
 func (s *Scenario) validateCallCaps() error {
 	for _, c := range s.Calls {
+		switch {
+		case c.Transport != "" && c.Transport != TransportTLS:
+			return fmt.Errorf("call %q: transport must be tls, or unset for UDP", c.ID)
+		case c.SRTP && c.Transport != TransportTLS:
+			return fmt.Errorf("call %q: srtp needs transport: tls", c.ID)
+		case c.Transport == TransportTLS && !slices.Contains(s.Requires, TLSCapability):
+			return fmt.Errorf("call %q: transport: tls needs requires: [%s]", c.ID, TLSCapability)
+		case c.Transport == TransportTLS && c.At != "" && c.At != AtEdge:
+			return fmt.Errorf("call %q: transport: tls is for calls at the edge", c.ID)
+		case c.Transport == TransportTLS && s.NeedsTrace():
+			return fmt.Errorf("call %q: the runner can't impair or trace a call over TLS", c.ID)
+		}
 		if c.Expect.LiveKit != nil && !slices.Contains(s.Requires, LiveKitCapability) {
 			return fmt.Errorf("call %q: expect.livekit needs requires: [%s]", c.ID, LiveKitCapability)
 		}
@@ -1607,6 +1648,12 @@ func (s *Scenario) validateDestinations(peers map[string]bool) error {
 				continue
 			}
 			if d.Endpoint == PeerEndpointTarget {
+				continue
+			}
+			if d.Endpoint == PeerEndpointSRTP || d.Endpoint == PeerEndpointTLS {
+				if !slices.Contains(s.Requires, TLSCapability) {
+					return fmt.Errorf("peer %q: endpoint %s needs requires: [%s]", p.Name, d.Endpoint, TLSCapability)
+				}
 				continue
 			}
 			if len(d.Endpoint) != 1 || d.Endpoint[0] < 'a' || d.Endpoint[0] > 'z' || endpoints[d.Endpoint] {
