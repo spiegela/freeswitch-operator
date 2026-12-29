@@ -1,0 +1,71 @@
+# Call tracking through a managed PostgreSQL failover, in compose (docs/call-tracking.md): the bench's edge with its
+# core db in a primary PostgreSQL that streams synchronously to a hot standby, as RDS Multi-AZ does, both reached
+# through one name, pgwriter, the way an RDS endpoint is. hack/pg-failover.sh fails the primary over under live
+# calls: it stops or black-holes the primary, promotes the standby and moves pgwriter to it, as RDS moves its
+# endpoint's CNAME. Run it rather than this file:
+#
+#   hack/pg-failover.sh stop|blackhole
+#
+# Moving pgwriter is reconnecting pg1 without it and pg2 with it. Each keeps a fixed address, so pg2 never takes the
+# one pg1 left (Docker would hand it out again), which would answer FreeSWITCH's old connections with resets.
+# FreeSWITCH keeps its address too when the script restarts it, so `sofia recover` can bind each leg's RTP there
+# again; the others take theirs from .128 up. PGFO_NET picks another /24 if 10.231.41 is taken.
+services:
+  freeswitch:
+    environment:
+      # docs/call-tracking.md's DSN. The one it had before, without tcp_user_timeout and target_session_attrs, is
+      # what the failover broke: set CORE_DB_DSN to try another.
+      CORE_DB_DSN: ${CORE_DB_DSN:-pgsql://host=pgwriter dbname=freeswitch user=freeswitch connect_timeout=5 tcp_user_timeout=9000 target_session_attrs=read-write}
+      PGPASSWORD: freeswitch-pgfo
+      TRACK_CALLS: "true"
+    networks:
+      default: {ipv4_address: "${PGFO_NET:-10.231.41}.5"}
+    depends_on:
+      pg2:
+        condition: service_healthy
+
+  pg1:
+    image: &postgres postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment: &pgenv
+      POSTGRES_DB: freeswitch
+      POSTGRES_USER: freeswitch
+      POSTGRES_PASSWORD: freeswitch-pgfo
+      PGPASSWORD: freeswitch-pgfo
+    command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=4"]
+    volumes:
+      - ../deploy/postgres/freeswitch-core-db.sql:/docker-entrypoint-initdb.d/10-freeswitch-core-db.sql:ro
+      - ./hack/pg-failover/primary-init.sh:/docker-entrypoint-initdb.d/20-primary.sh:ro
+    networks:
+      default: {aliases: [pgwriter], ipv4_address: "${PGFO_NET:-10.231.41}.10"}
+    healthcheck: &pghealth
+      test: ["CMD", "pg_isready", "-U", "freeswitch", "-d", "freeswitch"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  # The standby: a base backup of pg1, then a hot standby streaming from it. synchronous_standby_names is cleared
+  # here (the base backup copies pg1's '*'): once promoted it has no standby, and would otherwise wait forever on
+  # every commit.
+  pg2:
+    image: *postgres
+    environment: *pgenv
+    user: postgres
+    command:
+      - sh
+      - -c
+      - |
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          until pg_basebackup -h pg1 -U freeswitch -D "$$PGDATA" -R -X stream; do sleep 1; rm -rf "$${PGDATA:?}"/*; done
+          chmod 700 "$$PGDATA"
+        fi
+        exec postgres -c hot_standby=on -c synchronous_standby_names=
+    networks:
+      default: {ipv4_address: "${PGFO_NET:-10.231.41}.11"}
+    healthcheck: *pghealth
+    depends_on:
+      pg1:
+        condition: service_healthy
+
+networks:
+  default:
+    ipam: {config: [{subnet: "${PGFO_NET:-10.231.41}.0/24", ip_range: "${PGFO_NET:-10.231.41}.128/25"}]}

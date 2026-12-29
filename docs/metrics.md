@@ -78,7 +78,9 @@ runs their unit tests with promtool.
   5 minutes.
 - **Warning:**
   - silent drops of single requests (malformed traffic or an attack), repeated silent node timeouts;
-  - a SIP profile down, sessions near the limit, a start of FreeSWITCH that skipped recovering its calls;
+  - a SIP profile down, sessions near the limit, a start of FreeSWITCH that skipped recovering its calls, a core db
+    behind the calls FreeSWITCH holds (`freeswitch_channels` against `freeswitch_sessions_active`: call tracking's
+    writes stuck or lost, [call tracking](call-tracking.md#through-a-managed-postgresql-failover));
   - a fleet short of members with nothing draining, a roll stalled with nothing draining, a drain past 80% of its
     limit;
   - a dispatcher reload pending for 5 minutes, a dispatch set conflict;

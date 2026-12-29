@@ -1,0 +1,46 @@
+name: pg-failover-hold-calls
+area: fleet
+long: true
+description: >
+  The calls hack/pg-failover.sh fails the core db over under (not one of scenarios/: the script times the failover
+  against these start times). a, b, c and x are up before the failover (about 15 s in); x hangs up during it, d and y
+  start during it, e during or after it, f after it, and y hangs up after it. At about 75 s the script crashes
+  FreeSWITCH and recovers on start from the recovery table on the new writer: a to f must come back, after a gap of
+  the restart's length. x and y end before that, so their audio checks the database failover alone.
+requires: [mock]
+timeoutMs: 180000
+backend:
+  routes:
+    hold:
+      steps:
+        - answer: {}
+        - tone: {hz: 1000, ms: 150000}
+calls:
+  - id: a
+    to: hold
+    steps: [{tone: {hz: 600, ms: 125000}}, {hangup: {}}]
+    maxDurationMs: 150000
+    expect: &recovered
+      status: 200
+      tonesHeard: [1000]
+      # The crash and restart's gap. A call whose row was lost is never recovered: silent from the crash to its end,
+      # about 50 s.
+      maxAudioGapMs: 30000
+      endedBy: local
+      backend: {answered: true, tonesHeard: [600], maxAudioGapMs: 30000, endedBy: remote}
+  - {id: b, to: hold, startMs: 300, steps: [{tone: {hz: 600, ms: 124700}}, {hangup: {}}], maxDurationMs: 150000, expect: *recovered}
+  - {id: c, to: hold, startMs: 600, steps: [{tone: {hz: 600, ms: 124400}}, {hangup: {}}], maxDurationMs: 150000, expect: *recovered}
+  - id: x
+    to: hold
+    startMs: 900
+    steps: [{tone: {hz: 600, ms: 25000}}, {hangup: {}}]
+    expect: &steady
+      status: 200
+      tonesHeard: [1000]
+      maxAudioGapMs: 1000
+      endedBy: local
+      backend: {answered: true, tonesHeard: [600], maxAudioGapMs: 1000, endedBy: remote}
+  - {id: d, to: hold, startMs: 22000, steps: [{tone: {hz: 600, ms: 103000}}, {hangup: {}}], maxDurationMs: 150000, expect: *recovered}
+  - {id: y, to: hold, startMs: 22500, steps: [{tone: {hz: 600, ms: 37500}}, {hangup: {}}], maxDurationMs: 150000, expect: *steady}
+  - {id: e, to: hold, startMs: 32000, steps: [{tone: {hz: 600, ms: 93000}}, {hangup: {}}], maxDurationMs: 150000, expect: *recovered}
+  - {id: f, to: hold, startMs: 50000, steps: [{tone: {hz: 600, ms: 75000}}, {hangup: {}}], maxDurationMs: 150000, expect: *recovered}

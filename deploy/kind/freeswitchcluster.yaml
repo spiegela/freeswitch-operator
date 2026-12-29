@@ -20,8 +20,12 @@ spec:
     - {name: TRANSFER_HOST, value: "sipbench.telephony.svc.cluster.local:5090"}
     - {name: ESL_LISTEN_IP, value: "127.0.0.1"}
     # The core db and call tracking in the shared PostgreSQL (deploy/kind/postgres), so another node can recover a
-    # lost node's calls. libpq reads the password from PGPASSWORD.
-    - {name: CORE_DB_DSN, value: "pgsql://host=postgres.telephony.svc.cluster.local dbname=freeswitch user=freeswitch connect_timeout=5"}
+    # lost node's calls. libpq reads the password from PGPASSWORD. tcp_user_timeout and target_session_attrs carry
+    # FreeSWITCH through a managed database's failover (docs/call-tracking.md); harmless here.
+    - name: CORE_DB_DSN
+      value: >-
+        pgsql://host=postgres.telephony.svc.cluster.local dbname=freeswitch user=freeswitch
+        connect_timeout=5 tcp_user_timeout=9000 target_session_attrs=read-write
     - name: PGPASSWORD
       valueFrom: {secretKeyRef: {name: postgres, key: password}}
     - {name: TRACK_CALLS, value: "true"}

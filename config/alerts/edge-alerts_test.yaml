@@ -188,6 +188,55 @@ tests:
                 isn't named for the pod's address. The calls tracked under its address were lost, and their rows stay in
                 the recovery table. The container's log has a "freeswitch-operator: recovery:" line saying why.
 
+  # The core db behind: edge-0's writes stuck from minute 2 (four calls set up since have no rows), edge-1's core db
+  # not answering reads from minute 2, edge-2 off by a call or two now and then as writes land.
+  - interval: 1m
+    input_series:
+      - series: 'freeswitch_up{job="freeswitch",namespace="telephony",fleet="edge",pod="edge-0"}'
+        values: '1x20'
+      - series: 'freeswitch_sessions_active{job="freeswitch",namespace="telephony",fleet="edge",pod="edge-0"}'
+        values: '8 8 12x18'
+      - series: 'freeswitch_channels{job="freeswitch",namespace="telephony",fleet="edge",pod="edge-0"}'
+        values: '8x20'
+      - series: 'freeswitch_up{job="freeswitch",namespace="telephony",fleet="edge",pod="edge-1"}'
+        values: '1x20'
+      - series: 'freeswitch_sessions_active{job="freeswitch",namespace="telephony",fleet="edge",pod="edge-1"}'
+        values: '6x20'
+      - series: 'freeswitch_channels{job="freeswitch",namespace="telephony",fleet="edge",pod="edge-1"}'
+        values: '6 6 stale'
+      - series: 'freeswitch_up{job="freeswitch",namespace="telephony",fleet="edge",pod="edge-2"}'
+        values: '1x20'
+      - series: 'freeswitch_sessions_active{job="freeswitch",namespace="telephony",fleet="edge",pod="edge-2"}'
+        values: '40 41 40 42 40 40 41 40 40 43 40 40 41 40 40 40 42 40 40 41 40'
+      - series: 'freeswitch_channels{job="freeswitch",namespace="telephony",fleet="edge",pod="edge-2"}'
+        values: '40x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: FreeswitchCoreDbBehind
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: FreeswitchCoreDbBehind
+        exp_alerts:
+          - exp_labels: {severity: warning, job: freeswitch, namespace: telephony, fleet: edge, pod: edge-1}
+            exp_annotations:
+              summary: "FreeSWITCH on edge-1 is not keeping its core db up to date"
+              description: &coredb >
+                Its core db has disagreed with the sessions it holds (show channels count), or not answered, for 5 to 10
+                minutes. With call tracking, calls set up meanwhile can't be recovered, and calls ended meanwhile keep
+                their rows. Check the container's log for mod_pgsql errors, and the database. Writes held behind a hung
+                connection are made once FreeSWITCH reconnects; a restart loses them.
+      - eval_time: 12m
+        alertname: FreeswitchCoreDbBehind
+        exp_alerts:
+          - exp_labels: {severity: warning, job: freeswitch, namespace: telephony, fleet: edge, pod: edge-0}
+            exp_annotations:
+              summary: "FreeSWITCH on edge-0 is not keeping its core db up to date"
+              description: *coredb
+          - exp_labels: {severity: warning, job: freeswitch, namespace: telephony, fleet: edge, pod: edge-1}
+            exp_annotations:
+              summary: "FreeSWITCH on edge-1 is not keeping its core db up to date"
+              description: *coredb
+
   # A pool with a node waiting, an address in Error, no spare and a stale provider read; a fleet waiting on its agent.
   - interval: 1m
     input_series:

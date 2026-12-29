@@ -107,6 +107,26 @@ groups:
             isn't named for the pod's address. The calls tracked under its address were lost, and their rows stay in
             the recovery table. The container's log has a "freeswitch-operator: recovery:" line saying why.
 
+      - alert: FreeswitchCoreDbBehind
+        # freeswitch_channels is read from the core db (show channels count), freeswitch_sessions_active from
+        # FreeSWITCH's memory. A write on its way parts them for a moment; apart at every scrape for 10 minutes, the
+        # core db's writes are stuck, and with call tracking so is the recovery table: FreeSWITCH writes them in one
+        # queue, through one connection, which a database failover whose old writer vanished holds for about 15
+        # minutes unless the DSN sets tcp_user_timeout (docs/call-tracking.md). No freeswitch_channels at all while
+        # FreeSWITCH answers is the core db not answering reads either.
+        expr: >
+          min_over_time((abs(freeswitch_channels - freeswitch_sessions_active))[5m:1m]) > 0
+          or (freeswitch_up == 1 unless on(namespace, pod) freeswitch_channels)
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "FreeSWITCH on {{ $labels.pod }} is not keeping its core db up to date"
+          description: >
+            Its core db has disagreed with the sessions it holds (show channels count), or not answered, for 5 to 10
+            minutes. With call tracking, calls set up meanwhile can't be recovered, and calls ended meanwhile keep
+            their rows. Check the container's log for mod_pgsql errors, and the database. Writes held behind a hung
+            connection are made once FreeSWITCH reconnects; a restart loses them.
+
   - name: freeswitch-operator
     rules:
       - alert: EdgeFleetUnavailable

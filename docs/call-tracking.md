@@ -133,14 +133,18 @@ spec:
   image: ghcr.io/spiegela/freeswitch@sha256:…  # images/freeswitch
   env:
     - name: CORE_DB_DSN                         # libpq keywords after pgsql://
-      value: "pgsql://host=postgres.telephony.svc.cluster.local dbname=freeswitch user=freeswitch connect_timeout=5"
+      value: >-
+        pgsql://host=postgres.telephony.svc.cluster.local dbname=freeswitch user=freeswitch
+        connect_timeout=5 tcp_user_timeout=9000 target_session_attrs=read-write
     - name: PGPASSWORD                          # libpq reads it; keep it out of the DSN
       valueFrom: {secretKeyRef: {name: postgres, key: password}}
     - name: TRACK_CALLS
       value: "true"
 ```
 
-For Aurora, use the writer endpoint as `host` and add `sslmode=require`.
+For RDS or Aurora, use the writer (cluster) endpoint as `host` and add `sslmode=require`. Keep `connect_timeout`,
+`tcp_user_timeout` and `target_session_attrs`: they carry FreeSWITCH through the database's failover
+([below](#through-a-managed-postgresql-failover)).
 
 **Turn on recovery on start** with `spec.recovery`, naming the image the drain's fence check comes from (the
 operator's freeswitch-exporter image, pinned by digest; see the last item below):
@@ -197,8 +201,8 @@ Things to know:
 - **Bring the database up first.** With a DSN set, FreeSWITCH won't start until the database answers. A node that
   can't reach it never becomes ready, so a roll stops there.
 - **Once running, a database restart is harmless.** FreeSWITCH logs the lost connection, keeps its calls and
-  reconnects by itself. This was checked on kind by restarting PostgreSQL under a live edge. An Aurora failover
-  should look the same to FreeSWITCH, but hasn't been checked.
+  reconnects by itself. This was checked on kind by restarting PostgreSQL under a live edge. A managed database's
+  failover is too, with the DSN above: [through a managed PostgreSQL failover](#through-a-managed-postgresql-failover).
 - **The edge runs on the host network.** The operator sets `ClusterFirstWithHostNet`, so Service names resolve. But
   the database sees connections coming from the nodes' own addresses, not pod addresses. A NetworkPolicy or
   security group in front of it must allow the edge nodes' addresses.
@@ -225,6 +229,96 @@ kubectl -n telephony exec postgres-0 -- psql -U freeswitch -d freeswitch -c "sel
 
 PostgreSQL's log should show no refused statements beyond the `create index` ones FreeSWITCH repeats at every start
 (`relation ... already exists`, harmless: they run on their own, not in a batch).
+
+## Through a managed PostgreSQL failover
+
+**Calls ride through the database's failover, and so does their tracking, with three settings in the DSN.** A
+managed PostgreSQL with a standby (RDS Multi-AZ, Aurora) fails over by promoting the standby and moving its endpoint's
+name to it. FreeSWITCH's connections to the old writer break: closed, when the old writer shuts down, or left hanging,
+when its host is simply gone and nothing answers or resets them.
+
+```text
+pgsql://host=<writer endpoint> dbname=freeswitch user=freeswitch sslmode=require connect_timeout=5 tcp_user_timeout=9000 target_session_attrs=read-write
+```
+
+- **`tcp_user_timeout=9000`** has the kernel drop a connection whose data has gone unacknowledged for 9 s. Without
+  it, a connection to a writer that vanished hangs FreeSWITCH's core db writes for about 15 minutes. Keep it under
+  10 s, mod_pgsql's own wait for a result: past that wait it still waits for the connection, so a longer value only
+  holds the writes longer.
+- **`target_session_attrs=read-write`** has libpq refuse a server that isn't the writer: the endpoint answered by the
+  standby before it is promoted, or by an old writer back as a reader. FreeSWITCH connected to one loses the writes
+  it refuses.
+- **`connect_timeout=5`** bounds each attempt to connect to an address nothing answers (by default libpq waits as
+  long as the kernel retries).
+
+Keepalives (`keepalives_idle` and the rest) don't help here: they probe only an idle connection, and the connection
+that hangs is the one with a write waiting on it.
+
+**What was checked:** [`sipbench/hack/pg-failover.sh`](../sipbench/hack/pg-failover.sh) runs the compose bench with
+a primary that streams synchronously to a hot standby, as RDS Multi-AZ does, both reached through one name
+([`compose.pg-failover.yaml`](../sipbench/compose.pg-failover.yaml)). With four calls up, it fails the primary,
+either stopped or black-holed (everything it sends dropped), and 10 s later promotes the standby and moves the name to
+it. Calls are set up and hung up throughout. Then it compares the `recovery` table on the new writer with the calls
+up, crashes FreeSWITCH, and recovers on start from the new writer. FreeSWITCH 1.11.4 (libpq 15):
+
+| Old writer | DSN | Live calls | Tracking writes | All of FreeSWITCH on the new writer | Recovery after |
+| --- | --- | --- | --- | --- | --- |
+| stopped | `connect_timeout=5` | no gap | held, none lost | 1 s after the name moved | 12 legs of 12 |
+| stopped | the one above | no gap | held, none lost | 1 s | 12 of 12 |
+| black-holed | `connect_timeout=5` | no gap | held 15.5 minutes | 928 s | not tried: 6 legs missing, 2 rows of ended calls |
+| black-holed | `connect_timeout=5` and keepalives | no gap | held | not within 60 s | not tried: the same |
+| black-holed | `connect_timeout=5 tcp_user_timeout=9000` | no gap | held, none lost | 7 s | 12 of 12 |
+| black-holed | the one above, with or without keepalives | no gap | held, none lost | 1 to 7 s | 12 of 12 |
+| stopped, the name on the standby 10 s before it's promoted | `connect_timeout=5` | no gap | about 90 refused and lost | at the promotion | 12 of 12 |
+| the same | the one above | no gap | held, none lost | at the promotion | 12 of 12 |
+
+What that says:
+
+- **Live calls never notice.** Media doesn't touch the database: the two calls up through the failover alone had no
+  audio gap over 75 ms either way. New calls set up in 26 to 30 ms throughout, the same as before: FreeSWITCH queues
+  its core db writes, and nothing on a call's path waits for them. (The recovered calls' gap, 2.1 to 2.4 s, is the
+  crash and restart.)
+- **A broken connection loses no writes.** FreeSWITCH writes the core db from one queue, a batch per transaction,
+  through one connection. A batch whose `BEGIN` fails takes nothing off the queue, so writes wait for the connection
+  and then go in order: the inserts of calls set up meanwhile, and the deletes of calls that ended. That is unlike a
+  statement the database refuses, which loses its batch ([above](#prepare-the-database)).
+- **mod_pgsql reconnects by itself and follows the name.** Each reconnect looks the host up again, so FreeSWITCH
+  reaches the new writer without a restart, retrying every second until it can.
+- **A writer that vanished holds the queue until the kernel gives up on the connection.** Without
+  `tcp_user_timeout`, that is Linux's retransmission limit, 15.5 minutes (`tcp_retries2=15`). Meanwhile the
+  `recovery` table on the new writer is behind: 70 s in, it lacked the six legs of the three calls set up since the
+  failover and still had the two of a call that had ended. A node lost then wouldn't recover the first, and would
+  re-invite the far ends of the second. Restarting FreeSWITCH meanwhile would lose every write still queued.
+- **A read-only server refuses, and its batches are lost.** With the name on the standby before its promotion,
+  FreeSWITCH connected to it and about 90 statements were refused in 10 s, each losing its batch: `channels` and
+  `calls` rows. The `recovery` rows happened to come through in both runs, but nothing keeps them from a refused
+  batch. With `target_session_attrs=read-write` FreeSWITCH doesn't connect until the promotion, and loses nothing.
+
+**Every node turns unready while the endpoint's name points at a writer that vanished.** FreeSWITCH looks every
+command's name up in the core db (its `aliases` table) before running it, and that lookup waits for a connection that
+can't be made. `fs_cli -x status` took 5.1 s (`connect_timeout`) meanwhile, and 10 to 30 s when it met a pooled
+connection that hung (mod_pgsql's 10 s, then its attempt to cancel the query). The operator's readiness check gives
+`fs_cli` 1.2 s, so it failed from 1 to 3 s after the failure until the name moved: for about 10 s with the name moved
+10 s later, 28 s with it moved 30 s later, whatever the DSN (libpq takes no `connect_timeout` under 2 s). Every node shares
+the database, so every node drops out of Kamailio's dispatcher at once, and new calls find no node until the endpoint
+moves. Calls already up are untouched. A writer that stops doesn't do this: connections to it fail at once. Not
+fixed yet. Liveness (`spec.liveness`, 10 failures 30 s apart by default) is far from failing over a window this long.
+
+`FreeswitchCoreDbBehind` ([metrics](metrics.md)) fires when the core db disagrees with the calls FreeSWITCH holds
+(`freeswitch_channels`, read from the core db, against `freeswitch_sessions_active`) for 10 minutes, or doesn't answer
+reads for 5: the hung queue above, or batches lost to refusals.
+
+Still to check on a real RDS Multi-AZ (and Aurora):
+
+- **What the old writer's address does while the endpoint moves**, refuse or say nothing, and for how long (RDS
+  quotes 60 to 120 s for a Multi-AZ instance, 35 s for a Multi-AZ cluster, about 30 s for Aurora). Saying nothing
+  for that long is that long with no node ready.
+- **How long FreeSWITCH keeps resolving the endpoint to the old writer.** The edge resolves through CoreDNS
+  (`ClusterFirstWithHostNet`), which caches an answer up to its TTL (5 s on RDS).
+- **That the promoted standby has every write the old writer committed** (synchronous on Multi-AZ, shared storage on
+  Aurora), which the compose check takes for granted by replicating synchronously.
+- **Aurora's old writer coming back as a reader under the same endpoint**, which `target_session_attrs=read-write`
+  should refuse.
 
 ## Failover: what tracking is for, and what's left
 
