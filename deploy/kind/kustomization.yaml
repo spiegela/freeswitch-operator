@@ -12,6 +12,7 @@ resources:
   - call-tracer.yaml
   - freeswitchcluster.yaml
   - kamailiocluster.yaml
+  - certificate.yaml
 # The mock backend on the control-plane node, which no scenario takes dark (postgres/ pins the database there too).
 patches:
   - target: {kind: Deployment, name: mockbackend}

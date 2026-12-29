@@ -87,6 +87,10 @@ type Config struct {
 	TargetListen string
 	// CallerBindHost is the address calls are placed from. Default 0.0.0.0 (diago advertises the host's IP).
 	CallerBindHost string
+	// TLSEdge is the edge's SIP over TLS, host:port, by the name its certificate holds. TLSDir holds tls.crt, tls.key
+	// and ca.crt: the runner's certificate as a TLS peer, and the CA the edge's comes from. With them, add
+	// scenario.TLSCapability to Caps.
+	TLSEdge, TLSDir string
 	// Caps are the capabilities this run provides; scenarios requiring others are skipped.
 	Caps map[string]bool
 	// Fleet is the FreeSWITCH fleet scenario actions act on; with it, add "fleet" to Caps.
@@ -253,21 +257,40 @@ func (r *Runner) Start(ctx context.Context) error {
 		diago.WithLogger(r.log.With("end", "target")),
 		diago.WithServerRequestMiddleware(uas.InfoMiddleware(r.tstore, r.log.With("end", "target"))),
 	)
-	return dg.ServeBackground(ctx, func(d *diago.DialogServerSession) {
-		steps, detect := DefaultTarget.Steps, slices.Clone(StandardTones)
-		if h := d.InviteRequest.GetHeader(uas.BenchCallHeader); h != nil {
-			if v, ok := r.targets.Load(uas.RunOf(h.Value())); ok {
-				t := v.(*scenario.Target)
-				detect = append(detect, t.DetectHz...)
-				if rs, ok := t.Routes[d.InviteRequest.Recipient.User]; ok {
-					steps = rs
-				} else if len(t.Steps) > 0 {
-					steps = t.Steps
-				}
+	if err := dg.ServeBackground(ctx, r.serveTarget); err != nil {
+		return err
+	}
+	if r.cfg.TLSEdge == "" {
+		return nil
+	}
+	for name, port := range tlsTargets {
+		codecs := []media.Codec{media.CodecAudioUlaw, media.CodecAudioAlaw, media.CodecTelephoneEvent8000}
+		dg, _, err := r.tlsDiago(host, port, name == scenario.PeerEndpointSRTP, codecs, r.log.With("end", "target", "endpoint", name))
+		if err != nil {
+			return err
+		}
+		if err := dg.ServeBackground(ctx, r.serveTarget); err != nil {
+			return fmt.Errorf("the %s target: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// serveTarget answers a call to the transfer target with its scenario's script.
+func (r *Runner) serveTarget(d *diago.DialogServerSession) {
+	steps, detect := DefaultTarget.Steps, slices.Clone(StandardTones)
+	if h := d.InviteRequest.GetHeader(uas.BenchCallHeader); h != nil {
+		if v, ok := r.targets.Load(uas.RunOf(h.Value())); ok {
+			t := v.(*scenario.Target)
+			detect = append(detect, t.DetectHz...)
+			if rs, ok := t.Routes[d.InviteRequest.Recipient.User]; ok {
+				steps = rs
+			} else if len(t.Steps) > 0 {
+				steps = t.Steps
 			}
 		}
-		uas.Handle(d, "target", steps, r.tstore, uas.Options{DetectHz: detect, Hold: 30 * time.Second, Log: r.log.With("end", "target")})
-	})
+	}
+	uas.Handle(d, "target", steps, r.tstore, uas.Options{DetectHz: detect, Hold: 30 * time.Second, Log: r.log.With("end", "target")})
 }
 
 // Result is the outcome of one scenario.
@@ -322,6 +345,8 @@ type CallResult struct {
 	RTP *RTPStats `json:"rtp,omitempty"`
 	// MediaAddress is where the edge's answer said to send media (its SDP's connection address), checked or not.
 	MediaAddress string `json:"mediaAddress,omitempty"`
+	// Answer is the audio sections of the edge's answer (uas.AudioProfiles).
+	Answer string `json:"answer,omitempty"`
 	// SignalingSource is the address the edge's answer came from.
 	SignalingSource string `json:"signalingSource,omitempty"`
 	// MediaSource is the address the last RTP packet the caller received came from.
@@ -656,6 +681,10 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 		}
 		dest = net.JoinHostPort(m.Address, strconv.Itoa(scenario.BackendPort))
 	}
+	transport := transportUDP
+	if c.Transport == scenario.TransportTLS {
+		transport, dest = scenario.TransportTLS, r.cfg.TLSEdge
+	}
 	host, portS, err := net.SplitHostPort(dest)
 	if err != nil {
 		cr.Error = "address: " + err.Error()
@@ -663,12 +692,7 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	}
 	port, _ := strconv.Atoi(portS)
 
-	ua, err := sipgo.NewUA(sipgo.WithUserAgent("sipbench"))
-	if err != nil {
-		cr.Error = err.Error()
-		return cr
-	}
-	// callerDiago closes the socket and the UA when callCtx ends.
+	// callerDiago and tlsCaller close the socket and the UA when callCtx ends.
 	callCtx, cancelCall := context.WithCancel(ctx)
 	defer cancelCall()
 	refuse := func(d *diago.DialogServerSession) {
@@ -683,7 +707,15 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 			trace.Mirror(r.hep)
 		}
 	}
-	dg, err := r.callerDiago(callCtx, ua, codecs, log, netem.NewSIPRules(s.Impaired), trace)
+	var dg *diago.Diago
+	if transport == scenario.TransportTLS {
+		dg, err = r.tlsCaller(callCtx, c.SRTP, codecs, log, refuse)
+	} else {
+		var ua *sipgo.UserAgent
+		if ua, err = sipgo.NewUA(sipgo.WithUserAgent("sipbench")); err == nil {
+			dg, err = r.callerDiago(callCtx, ua, codecs, log, netem.NewSIPRules(s.Impaired), trace)
+		}
+	}
 	if err != nil {
 		cr.Error = "listen: " + err.Error()
 		return cr
@@ -694,7 +726,7 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	if c.Domain != "" {
 		recipient.Host, recipient.Port = c.Domain, 0
 	}
-	d, err := dg.NewDialog(recipient, diago.NewDialogOptions{Transport: transportUDP})
+	d, err := dg.NewDialog(recipient, diago.NewDialogOptions{Transport: transport})
 	if err != nil {
 		cr.Error = "new dialog: " + err.Error()
 		return cr
@@ -784,6 +816,7 @@ func (r *Runner) call( //nolint:gocyclo // one call's linear lifecycle; splittin
 	if res := d.InviteResponse; res != nil {
 		cr.ResponseHeaders = responseHeaders(res)
 		cr.MediaAddress = sdpConnectionAddress(res.Body())
+		cr.Answer = uas.AudioProfiles(res.Body())
 		cr.SignalingSource = hostOf(res.Source())
 		st.contact = res.Contact()
 		toTag, _ := res.To().Params.Get("tag")

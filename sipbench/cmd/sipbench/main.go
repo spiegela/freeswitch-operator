@@ -145,6 +145,10 @@ func run(args []string) (int, error) {
 	eslPass := fs.String("esl-password", env("SIPBENCH_ESL_PASSWORD", "ClueCon"), "event socket password")
 	target := fs.String("target", env("SIPBENCH_TARGET", "0.0.0.0:5090"),
 		"where to answer transfers (host:port); empty disables")
+	tlsEdge := fs.String("tls-edge", env("SIPBENCH_TLS_EDGE", ""),
+		"the edge's SIP over TLS (host:port), by the name on its certificate; empty skips the scenarios that need it")
+	tlsDir := fs.String("tls-dir", env("SIPBENCH_TLS_DIR", ""),
+		"with -tls-edge: where the runner's tls.crt and tls.key, and the edge's ca.crt, are")
 	caps := fs.String("caps", env("SIPBENCH_CAPS", "mock,esl,codec:pcmu,codec:pcma,sip-trace"),
 		"capabilities this run provides, comma separated")
 	fleetRef := fs.String("fleet", env("SIPBENCH_FLEET", ""),
@@ -220,6 +224,9 @@ func run(args []string) (int, error) {
 	if *lkAgent != "" {
 		offer(capSet, &capList, scenario.LiveKitCapability)
 	}
+	if *tlsEdge != "" {
+		offer(capSet, &capList, scenario.TLSCapability)
+	}
 	if *callTracer != "" {
 		offer(capSet, &capList, scenario.CallTraceCapability)
 		if *cdrDSN != "" {
@@ -236,7 +243,8 @@ func run(args []string) (int, error) {
 
 	r := runner.New(runner.Config{
 		Edge: *edge, MockURL: *mockURL, MockSIP: *mockSIP, LKAgentURL: *lkAgent, CallTracer: *callTracer, CDRDSN: *cdrDSN,
-		ESL: *eslAddr, ESLPassword: *eslPass, TargetListen: *target, Caps: capSet, Fleet: fl, BlackoutImage: *blackoutImage,
+		ESL: *eslAddr, ESLPassword: *eslPass, TargetListen: *target, TLSEdge: *tlsEdge, TLSDir: *tlsDir,
+		Caps: capSet, Fleet: fl, BlackoutImage: *blackoutImage,
 		PrometheusURL: strings.TrimRight(*prom, "/"), Log: log,
 	})
 	if err := r.Start(ctx); err != nil {

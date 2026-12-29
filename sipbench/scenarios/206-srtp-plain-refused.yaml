@@ -1,0 +1,46 @@
+name: srtp-plain-refused
+area: media
+description: >
+  A peer whose Peer requires SRTP, but which has none itself. Its plain offer gets 488 and never reaches the backend. A
+  call to it is offered SRTP alone, once: it refuses with 488, and isn't offered plain RTP instead. (A peer that
+  answers in plain RTP all the same is make check-kamailio-srtp's.)
+requires: [proxy, fleet, mock, tls]
+timeoutMs: 120000
+peers:
+  - name: bench-srtp
+    sources: [runner]
+    transport: TLS
+    tls: {serverName: pbx.example.test, caSecretRef: {name: sipbench-tls}}
+    media: {encryption: Required}
+    destinations: [{endpoint: tls}]
+routes:
+  - name: bench-srtp-out
+    rules:
+      - name: out
+        matches: [{number: {prefix: "+1555"}, fromBackend: {}}]
+        filters: [{type: SetCallerID, setCallerID: {numbers: ["+15550100"], default: "+15550100"}}]
+        backendRefs: [{kind: Peer, name: bench-srtp}]
+    expect: {Accepted: "True", ResolvedRefs: "True"}
+actions:
+  - name: up
+    waitPeerAvailable: {peer: bench-srtp, message: "1/1 destinations up"}
+target:
+  steps: [{reject: {code: 488}}]
+calls:
+  - id: in
+    to: agent
+    transport: tls
+    expect:
+      status: 488
+      backend: {calls: 0}
+  - id: out
+    at: backend
+    to: "+15551230000"
+    from: "+15550100"
+    startAfter: up
+    expect:
+      status: 488
+      target: {calls: 1, offer: RTP/SAVP+keys}
+metrics:
+  - query: sum(kamailio_rejected_requests_total{reason="srtp_required"})
+    increase: 1

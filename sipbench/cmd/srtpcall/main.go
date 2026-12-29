@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/emiago/diago"
@@ -63,7 +62,7 @@ func listen(ctx context.Context, name string, tr diago.Transport) (*end, error) 
 		diago.WithMediaConfig(diago.MediaConfig{Codecs: []media.Codec{media.CodecAudioUlaw, media.CodecTelephoneEvent8000}}),
 		diago.WithLogger(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))))}
 	return e, e.dg.ServeBackground(ctx, func(d *diago.DialogServerSession) {
-		h := heard{offer: audio(string(d.InviteRequest.Body()))}
+		h := heard{offer: uas.AudioProfiles(d.InviteRequest.Body())}
 		h.tones, h.err = answer(d)
 		select {
 		case <-d.Context().Done():
@@ -95,21 +94,6 @@ func speak(ctx context.Context, m *diago.DialogMedia, hz, other float64) ([]floa
 	return eng.Heard(10), err
 }
 
-// audio is the profile of each audio section in an SDP, with +keys when it has them.
-func audio(sdp string) string {
-	var out []string
-	for l := range strings.Lines(sdp) {
-		f := strings.Fields(l)
-		switch {
-		case strings.HasPrefix(l, "m=audio") && len(f) > 2:
-			out = append(out, f[2])
-		case strings.HasPrefix(l, "a=crypto:") && len(out) > 0 && !strings.HasSuffix(out[len(out)-1], "+keys"):
-			out[len(out)-1] += "+keys"
-		}
-	}
-	return strings.Join(out, " ")
-}
-
 // call places a call from one end to another through the edge. offered is what the called end must have been offered,
 // answered what the caller must have been answered.
 func call(ctx context.Context, name string, from, to *end, uri sip.Uri, transport, offered, answered string) error {
@@ -121,7 +105,7 @@ func call(ctx context.Context, name string, from, to *end, uri sip.Uri, transpor
 	d, m, err := from.dg.Invite(ctx, uri, diago.InviteOptions{Transport: transport, Headers: []sip.Header{caller},
 		OnResponse: func(res *sip.Response) error {
 			if res.StatusCode == sip.StatusOK {
-				got = audio(string(res.Body()))
+				got = uas.AudioProfiles(res.Body())
 			}
 			return nil
 		}})

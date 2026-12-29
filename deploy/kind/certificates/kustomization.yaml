@@ -1,0 +1,6 @@
+# The bench's certificate authority: a self-signed root, and the ClusterIssuer that signs with it. The edge's
+# certificate (kamailiocluster.yaml's annotation) and the runner's as a TLS peer (../certificate.yaml) come from it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - issuers.yaml

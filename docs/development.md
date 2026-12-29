@@ -18,7 +18,9 @@ sipbench has its own instructions in [`sipbench/README.md`](../sipbench/README.m
 
 - A kind cluster with two proxy nodes and three tainted edge nodes.
 - The operator, built from this tree.
-- A two-node `KamailioCluster` on the proxy nodes.
+- A two-node `KamailioCluster` on the proxy nodes, on [`images/kamailio`](../images/kamailio/Dockerfile), with SIP
+  over TLS as `sbc.example.test`. cert-manager makes its certificate, and the bench runner's as a TLS peer, from a
+  bench root ([`deploy/kind/certificates`](../deploy/kind/certificates/issuers.yaml)).
 - A two-node `FreeswitchCluster` (the third edge node is its spare, with failover `Automatic`) running sipbench's FreeSWITCH configuration on
   [`images/freeswitch`](../images/freeswitch/Dockerfile), with the metrics exporter beside it. Its media addresses
   come from a MetalLB `SIPAddressPool` (`edge-media`: MetalLB in L2 mode and the address agent, four addresses at
