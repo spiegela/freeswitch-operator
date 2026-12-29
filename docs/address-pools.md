@@ -212,6 +212,43 @@ Kustomization on `./config/default` takes `spec.components`). Give the manager's
 [`iam-policy.json`](../config/components/aws-address-pool/iam-policy.json) (its last two statements are for `Secondary`
 only), by IRSA annotation or Pod Identity association.
 
+**Tested on AWS (#43, 2026-12-01).** On the CI sandbox: Talos 1.14.6, Kubernetes 1.37.1, flannel VXLAN (no VPC CNI),
+us-east-2, operator and FreeSWITCH 1.11.4 at 8eeb5e0. One FreeSWITCH member drew its address from a `Secondary` pool of
+its own (one Elastic IP); Kamailio kept another pool on the control-plane node; a temporary worker went beside it
+(`failover: Automatic`, `failAfterSeconds: 2`, SIP probe every second, a 10 s node lease on the worker). In every move
+CloudTrail shows the operator's role calling `DisassociateAddress`, `UnassignPrivateIpAddresses`,
+`AssignPrivateIpAddresses`, then `AssociateAddress` (`allowReassociation: false`), about 3 s in all, none refused.
+
+| Run | Result |
+|---|---|
+| Calls with the member on the worker (`pool-media-address`, two-way, echo, DTMF, PCMA) | 5/5 |
+| `failover-by-hand-keeps-call`, worker to control plane | pass: the Elastic IP and the same secondary address moved, the call kept its audio |
+| `moved-call-in-dialog` | pass: 4 calls (8 legs) recovered on the other node |
+| `node-blip-mid-call`, the worker dark for 35 s (3 runs) | every call recovered with audio both ways, back 21.5, 17.4 and 21.7 s after the node went dark; the scenario wants 20 s (tuned on kind), so 1 of 3 passed. Of a run's 22 s: 5 s to notice, 3 s to move the address, about 10 s for FreeSWITCH to start and recover |
+| The worker's instance terminated | Talos shuts down cleanly; the member was Active on the other node 22 s later, its address with it |
+| A replaced node: a new instance in the same subnet | the same Elastic IP and the same secondary address came back on it; calls and a failover from it passed (4/4) |
+| Across subnets (us-east-2b to 2a) | as above: the member gets a new secondary address on each side; the call recovers but its media doesn't (the caller heard nothing for 55 s until hang-up), and the backend leg never got the BYE |
+
+`node-lost-mid-call` wasn't run: it needs a second active member to take the calls, and two nodes leave room for one;
+`node-blip-mid-call` covers the same path. The role as tested had `iam-policy.json`'s statements with the first two
+limited to the region (`aws:RequestedRegion`) and `AssignPrivateIpAddresses`/`UnassignPrivateIpAddresses` to the
+account's network interfaces in that region.
+
+What the runs found:
+
+- **Pin the kubelet's node IP.** With an open `nodeIP.validSubnets`, Talos takes the lowest address on the interface.
+  A secondary address below the node's own (10.42.3.202 beside 10.42.4.255) became the node IP, so every host-network
+  pod there reported it; the operator probed FreeSWITCH at it and the member went `Suspect`. Pin it (a
+  `KubeNodeConfig` with `nodeIP.validSubnets: [<node address>/32]`). Pods that started meanwhile keep the wrong
+  `podIP` until restarted.
+- **Flannel and the source/destination check.** A host-network FreeSWITCH bound to its node address, calling a pod on
+  another node, gets the pod's replies routed out of the node's interface with the pod's source address, and AWS drops
+  them. The test put its mock backend on the host network instead.
+- **Kamailio's dispatcher lags a move by about a minute** (60 to 90 s here): it reloads before the kubelet has
+  updated the mounted file, and answers `503` meanwhile.
+- **Deleting a pool leaves the cloud side bound**: the agent takes the addresses off the interfaces, but the Elastic IP
+  stays associated and the secondary address assigned. Unbind them by hand.
+
 **MetalLB.** MetalLB only announces addresses that belong to a `LoadBalancer` Service, and a Service can't carry
 FreeSWITCH's 16k-port RTP range. So for each binding the pool keeps a Service of its own in the operator's namespace
 (`sip-<pool>-<address>`) that asks MetalLB for the address (`metallb.io/loadBalancerIPs`, and
