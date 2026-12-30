@@ -136,7 +136,8 @@ func explain(kc *sipv1alpha1.KamailioCluster, tables map[string]string, number, 
 }
 
 // suspendedAnswer is what a suspended rule's calls get, either way.
-const suspendedAnswer = "  refused: 403 Route Suspended (the rule's kill switch; the pods' own may differ for an hour)\n"
+const suspendedAnswer = "  refused: 403 Route Suspended " +
+	"(the rule's kill switch; the pods' own may differ for an hour)\n"
 
 func explainRule(b *strings.Builder, table map[string]string, dialplan string, fleet map[string]string,
 	id, number string) {
