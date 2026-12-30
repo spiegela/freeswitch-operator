@@ -64,11 +64,12 @@ calls:
       referStatus: 202
       referNotify: 200
       endedBy: remote
-      backend: {calls: 1, answered: true, tonesHeard: [1800], endedBy: remote}
+      # To the end of the call: nodes that lose each other's audio do so only after the first few packets.
+      backend: {calls: 1, answered: true, tonesHeard: [1800], maxAudioGapMs: 1000, endedBy: remote}
   - id: consult-other-node
     at: backend
     member: 2
     to: "+15555550102"
     from: "+15550100"
     startMs: 12500
-    expect: {status: 200, endedBy: remote, target: {answered: true, tonesHeard: [1000], endedBy: local}}
+    expect: {status: 200, endedBy: remote, target: {answered: true, tonesHeard: [1000], maxAudioGapMs: 1000, endedBy: local}}

@@ -286,8 +286,7 @@ and the far end answers the re-INVITE at the old node's port. Nothing answers th
 after 32 s and FreeSWITCH hangs the call up (`RECOVERY_ON_TIMER_EXPIRE`). FreeSWITCH (1.10 to 1.11.4) has no switch
 for this. Reach the backend without port translation if its calls are to survive a move. On kind, conntrack
 changed FreeSWITCH's port the same way whenever the backend pod had just sent a request to that node, through kind's
-masquerading. `hack/kind.sh deploy` turns off masquerading for pod traffic to the nodes, as an EKS VPC CNI pool has
-it.
+masquerading. `hack/kind.sh deploy` turns off masquerading for traffic to the nodes, as an EKS VPC CNI pool has it.
 
 Not built yet:
 
