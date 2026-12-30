@@ -8,7 +8,7 @@ import (
 )
 
 // Tables as the operator renders them (see TestRenderRoutes): a prefix to west with a rewrite and a header, a
-// fromPeer prefix to east, and a refusal.
+// fromPeer prefix to east, a refusal, and a suspended rule.
 const routeTable = "id(int,auto) key_name(string) key_type(int) value_type(int) key_value(string) expires(int)\n" +
 	"1:in\\:\\:*\\:\\:p\\:\\:+1555010:0:0:older/support:0\n" +
 	"2:in\\:\\:bench\\:\\:p\\:\\:+1555:0:0:newer/peer:0\n" +
@@ -18,7 +18,10 @@ const routeTable = "id(int,auto) key_name(string) key_type(int) value_type(int) 
 	"6:r\\:\\:older/support\\:\\:h\\:\\:0:0:0:X-Edge-Assistant\\: support:0\n" +
 	"7:r\\:\\:newer/peer\\:\\:ds:0:0:1=4:0\n" +
 	"8:r\\:\\:older/barred\\:\\:reject:0:0:403:0\n" +
-	"9:r\\:\\:older/barred\\:\\:reason:0:0:Rejected:0\n"
+	"9:r\\:\\:older/barred\\:\\:reason:0:0:Rejected:0\n" +
+	"10:in\\:\\:*\\:\\:p\\:\\:+1800:0:0:older/stopped:0\n" +
+	"11:r\\:\\:older/stopped\\:\\:ds:0:0:1=4:0\n" +
+	"12:r\\:\\:older/stopped\\:\\:suspended:0:0:1:0\n"
 
 const dialplanTable = "id(int,auto) dpid(int) pr(int) match_op(int) match_exp(string) match_len(int) " +
 	"subst_exp(string) repl_exp(string) attrs(string)\n" +
@@ -42,6 +45,7 @@ func TestExplain(t *testing.T) {
 		{"+15559999", "bench", []string{"newer/peer (number prefix +1555 from bench)", "failover order: east"}},
 		{"+15559999", "", []string{"no route matches; spec.dispatch: west, east"}},
 		{"+19005550000", "", []string{"refused: 403 Rejected"}},
+		{"+18005550000", "", []string{"refused: 403 Route Suspended"}},
 	} {
 		out, err := explain(kc, tables, tc.number, tc.peer)
 		if err != nil {

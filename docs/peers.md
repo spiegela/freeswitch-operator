@@ -23,7 +23,7 @@ spec:
   `X-Edge-Peer: carrier-a` to each new call it sends to FreeSWITCH. FreeSWITCH's dialplan reads it.
 - **Only claimed sources get an answer,** once a fleet has a Peer: a request from any other address is dropped
   unanswered, as `spec.trustedPeers` dropped one ([what Kamailio refuses](kamailio.md#what-it-refuses)). A fleet
-  with no Peers takes every source, untagged.
+  with no Peers takes every source, untagged; one whose every Peer is refused takes none.
 - **It's data.** The sources are rows of the `permissions` address table, which the operator writes and Kamailio
   reloads over JSON-RPC ([the table loop](kamailio.md#membership-and-peers-are-live)). Adding, changing or removing a
   Peer, the first included, never restarts or rolls the fleet; sipbench's `peer-by-source` and `peer-unknown-source`

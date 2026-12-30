@@ -37,9 +37,12 @@ func TestDBTextTable(t *testing.T) {
 }
 
 func TestAddressTable(t *testing.T) {
-	content, want := addressTable(nil)
+	if content, want := addressTable(nil); strings.Count(content, "\n") != 1 || len(want) != 0 {
+		t.Errorf("with no claims no source is taken: want %v\n%s", want, content)
+	}
+	content, want := addressTable(everySource)
 	if !strings.Contains(content, "1:1:0.0.0.0:1:0:\n") || !strings.Contains(content, "4:1:8000\\:\\::1:0:\n") {
-		t.Errorf("with no claims every source is taken, untagged:\n%s", content)
+		t.Errorf("open to all, every source is taken, untagged:\n%s", content)
 	}
 	if len(want) != 4 {
 		t.Errorf("want %v", want)
@@ -341,6 +344,14 @@ var _ = Describe("KamailioCluster peers", func() {
 		Expect(data[peerTableKey]).To(ContainSubstring(`p\:\:secure\:\:media:0:0:required:0`))
 		Expect(data[peerTableKey]).NotTo(ContainSubstring("plain"))
 		Expect(template(ns)).To(Equal(before), "media policy is data: no roll")
+
+		By("every Peer refused: no source is taken, not every one")
+		for _, name := range []string{"excused", "secure"} {
+			Expect(k8sClient.Delete(ctx, newPeer(ns, name))).To(Succeed())
+		}
+		reconcile1(r, ns)
+		Expect(accepted(ns, "plain").Status).To(Equal(metav1.ConditionFalse))
+		Expect(strings.Split(strings.TrimSpace(tables(ns)[addressTableKey]), "\n")).To(HaveLen(1), "the header row alone")
 	})
 
 	It("lets Peers share a source when spec.match tells them apart, and refuses one that doesn't", func() {

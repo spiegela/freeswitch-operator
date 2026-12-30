@@ -59,12 +59,12 @@ type sourceClaim struct {
 	match   *sipv1alpha1.PeerMatch
 }
 
-// everySource admits every source with no tag: what a fleet with no Peers and no spec.trustedPeers does. The
+// everySource admits every source with no tag: the claims of a fleet with no Peers and no spec.trustedPeers. The
 // permissions module stores a /0 as an exact host, so each family is two halves.
-var everySource = []netip.Prefix{
+var everySource = []sourceClaim{{sources: []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/1"), netip.MustParsePrefix("128.0.0.0/1"),
 	netip.MustParsePrefix("::/1"), netip.MustParsePrefix("8000::/1"),
-}
+}}}
 
 // parseSources reads CIDRs (the API validates them) as masked prefixes, and DNS names as the host prefixes of the
 // addresses resolved gives them, with duplicates left out. A name not in resolved adds nothing.
@@ -192,12 +192,9 @@ func sameRule(a, b *sipv1alpha1.PeerMatch) bool {
 func sharedTag(p netip.Prefix) string { return "~" + p.String() }
 
 // addressTable renders the permissions address table from the claims, and the rows Kamailio should then hold, as
-// addressRows gives them. With no claims every source is taken, untagged, as before any peer was configured. A
-// source Peers share is one row, tagged sharedTag.
+// addressRows gives them. With no claims no source is taken: a fleet open to all claims everySource. A source Peers
+// share is one row, tagged sharedTag.
 func addressTable(claims []sourceClaim) (content string, want []string) {
-	if len(claims) == 0 {
-		claims = []sourceClaim{{sources: everySource}}
-	}
 	var rows [][]string
 	seen := map[string]bool{}
 	for _, c := range claims {

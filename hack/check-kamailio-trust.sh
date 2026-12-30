@@ -4,6 +4,8 @@
 # a Docker network that sends it an OPTIONS keepalive. Any answer (503: there is no FreeSWITCH node) means the source
 # was taken; silence and one log line, that it was dropped.
 #   open      no peers: the table holds every address, untagged, and the client is answered
+#   refused   every Peer refused (minimumEncryption): the table is empty, live and after a restart, and the client is
+#             dropped
 #   peers     Peers on documentation ranges only: the client is dropped
 #   reload    the same Kamailio, after a row for the client's network and permissions.addressReload: answered, with
 #             no restart
@@ -55,6 +57,16 @@ verdict() { # case want(answered|dropped) reply
 cp -r "$CFG_DIR/tables-open" "$work/open"
 start "$work/open"
 verdict open answered "$(ask open)"
+sleep 1
+cp "$CFG_DIR/tables-refused/address" "$work/address.new"
+mv "$work/address.new" "$work/open/address"
+rpc permissions.addressReload >/dev/null || rc=1
+verdict refused-live dropped "$(ask refused-live)"
+docker stop fso-kam >/dev/null
+
+cp -r "$CFG_DIR/tables-refused" "$work/refused"
+start "$work/refused"
+verdict refused dropped "$(ask refused)"
 docker stop fso-kam >/dev/null
 
 cp -r "$CFG_DIR/tables" "$work/peers"

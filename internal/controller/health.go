@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -346,14 +345,10 @@ func failoverInProgress(last *sipv1alpha1.FailoverRecord) bool {
 	return last != nil && last.CompletedAt == nil
 }
 
-// failOverRequested reports whether a person asked for the pod's failover: the annotation set to true.
+// failOverRequested reports whether a person asked for the pod's failover: the annotation set to exactly "true", the
+// only value drainScript keeps the pod's calls for.
 func failOverRequested(p *corev1.Pod) bool {
-	v, ok := p.Annotations[sipv1alpha1.FailOverAnnotation]
-	if !ok {
-		return false
-	}
-	asked, err := strconv.ParseBool(v)
-	return err == nil && asked
+	return p.Annotations[sipv1alpha1.FailOverAnnotation] == "true"
 }
 
 // beingFailedOver reports whether p is the pod of the failover under way, already shutting down: one failed over

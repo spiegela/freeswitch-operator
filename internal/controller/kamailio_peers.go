@@ -66,6 +66,10 @@ func (r *KamailioClusterReconciler) syncPeers(ctx context.Context, kc *sipv1alph
 	// A Peer below the floor claims no sources, so it can't keep them from one that is taken.
 	taken := slices.DeleteFunc(attached, func(p sipv1alpha1.Peer) bool { return refused[p.Name] != "" })
 	claims, conflicts := peerClaims(kc.Spec.TrustedPeers, taken, resolved)
+	// Open only while nobody is configured: a fleet whose every Peer is refused takes no one.
+	if len(attached) == 0 && len(kc.Spec.TrustedPeers) == 0 {
+		claims = everySource
+	}
 	leftOut := maps.Clone(conflicts)
 	maps.Copy(leftOut, refused)
 	sets := assignPeerSets(attachedRefs, kc.Name, leftOut)

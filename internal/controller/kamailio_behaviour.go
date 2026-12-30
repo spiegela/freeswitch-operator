@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -228,10 +230,14 @@ func (b peerBehaviour) credTable() (content string, want []string) {
 	return content, want
 }
 
+// secretDigestKey is this process's own, so a logged digest can't be checked against guessed passwords.
+var secretDigestKey = rand.Text()
+
 // secretDigest stands in for a credential value wherever the operator compares or logs it.
 func secretDigest(v string) string {
-	sum := sha256.Sum256([]byte(v))
-	return "sha256:" + hex.EncodeToString(sum[:8])
+	mac := hmac.New(sha256.New, []byte(secretDigestKey))
+	mac.Write([]byte(v))
+	return "hmac:" + hex.EncodeToString(mac.Sum(nil)[:8])
 }
 
 // peerCAsOf reads the CA bundle each accepted TLS Peer's caSecretRef names: its ca.crt, which must hold at least one

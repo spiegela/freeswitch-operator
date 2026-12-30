@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
 	"slices"
 	"strconv"
@@ -99,6 +101,9 @@ func TestRenderPeerBehaviour(t *testing.T) {
 	content, want := b.credTable()
 	if !strings.Contains(content, `teamup\:\:pass:0:0:s3cret:0`) {
 		t.Errorf("cred table lacks teamup's password:\n%s", content)
+	}
+	if sum := sha256.Sum256([]byte("s3cret")); strings.Contains(secretDigest("s3cret"), hex.EncodeToString(sum[:8])) {
+		t.Error("a password's digest is a plain hash, which can be checked against guesses")
 	}
 	if strings.Contains(strings.Join(want, " "), "s3cret") || !slices.Contains(want, "teamup::pass="+secretDigest("s3cret")) {
 		t.Errorf("what the operator checks the cred table against shows a password, or lacks its digest: %v", want)
