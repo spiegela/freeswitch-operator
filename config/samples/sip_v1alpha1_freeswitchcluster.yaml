@@ -37,6 +37,7 @@ spec:
       - {name: edge-freeswitch-autoload, path: autoload_configs}
       - {name: edge-freeswitch-dialplan, path: dialplan}
       - {name: edge-freeswitch-profiles, path: sip_profiles}
+      - {name: edge-freeswitch-bin, path: bin}                   # the scripts sipbench's vars.xml and ACLs run
   drain:
     maxDrainSeconds: 7200
   # The event socket's password, required: a Secret in this namespace (from your secret store), letters and digits.
@@ -49,6 +50,13 @@ spec:
     transport: udp
     # A KamailioCluster (sip_v1alpha1_kamailiocluster.yaml) reads this list and drives its own pods. Only a
     # Kamailio you run yourself needs jsonrpcURL here.
+  # Who may place calls out through the fleet (docs/outbound.md): Services here, CIDRs or DNS names. Unset, nobody.
+  # backends:
+  #   serviceRefs: [{name: agents}]
+  # What a transfer leg carries, and how long it rings (docs/transfers.md).
+  # transfers:
+  #   headers: [X-Conversation-Id]
+  #   ringSeconds: 30
   # A Prometheus exporter beside FreeSWITCH in each pod (docs/metrics.md). The exporter
   # image is published from this repository (ghcr.io/spiegela/freeswitch-exporter); pin it by digest. Changing it
   # rolls the fleet.

@@ -312,7 +312,7 @@ spec:
               failover:
                 description: |-
                   failover configures how the operator watches each Kamailio pod's health and what it does about one that has
-                  failed. Unset, it reports health only.
+                  failed. Unset, it is mode Detect with every default.
                 properties:
                   failAfterSeconds:
                     default: 5
@@ -384,8 +384,9 @@ spec:
                     type: integer
                 type: object
               image:
-                description: image is the Kamailio image (6.0 or later), with kamailio,
-                  /bin/sh, wget and nc. Pin it by digest.
+                description: |-
+                  image is the Kamailio image (6.0 or later), with kamailio, /bin/sh, wget, nc, pgrep and awk. With tls, its tls
+                  module must have verify_server_name, as the one images/kamailio builds does. Pin it by digest.
                 minLength: 1
                 type: string
               imagePullPolicy:
@@ -541,8 +542,9 @@ spec:
                 properties:
                   port:
                     default: 5060
-                    description: port is the SIP port of the profile Kamailio dispatches
-                      to. With host networking it is opened on the node.
+                    description: |-
+                      port is the SIP port: on FreeSWITCH, of the profile Kamailio dispatches to; on Kamailio, the one it listens on.
+                      With host networking it is opened on the node.
                     format: int32
                     maximum: 65535
                     minimum: 1
@@ -774,7 +776,8 @@ spec:
                   doesn't fence node after node.
                 properties:
                   completedAt:
-                    description: completedAt is when the replacement pod became ready,
+                    description: |-
+                      completedAt is when the replacement pod became ready (for a KamailioCluster, a standby that took over counts),
                       or when the fleet was scaled down past the pod.
                     format: date-time
                     type: string
@@ -809,7 +812,7 @@ spec:
                   signalsSince:
                     description: |-
                       signalsSince is, for an automatic failover, when the earliest of the counted signals behind it began: for
-                      NodeLost the node's last lease renewal, for SIPUnreachable the first probe that failed.
+                      NodeLost the node's last lease renewal, for SIPUnreachable and RPCUnreachable the first probe that failed.
                     format: date-time
                     type: string
                   startedAt:
@@ -858,8 +861,9 @@ spec:
                     verdict on its health.
                   properties:
                     address:
-                      description: 'address Kamailio dispatches to: the node''s private
-                        address, since the pod uses the host network.'
+                      description: |-
+                        address of the pod: the node's private address, since the pod uses the host network. Kamailio dispatches to a
+                        FreeSWITCH member there.
                       type: string
                     externalAddress:
                       description: externalAddress the pod advertises to peers.
@@ -894,8 +898,9 @@ spec:
                                 format: date-time
                                 type: string
                               type:
-                                description: 'type of signal: NodeLost, NotReady or
-                                  SIPUnreachable.'
+                                description: 'type of signal: NodeLost, NotReady,
+                                  or SIPUnreachable (RPCUnreachable for a Kamailio
+                                  pod).'
                                 type: string
                             required:
                             - counted
@@ -1009,8 +1014,8 @@ spec:
               tables:
                 description: |-
                   tables are the db_text tables the operator renders for Kamailio (the dispatcher list, the permissions address
-                  table), each with the hash last written and the hash every ready pod was last confirmed to hold. Only a table
-                  whose two hashes differ is reloaded.
+                  table, the Peers' and routes' tables) and, with tls, tls.cfg, each with the hash last written and the hash every
+                  ready pod was last confirmed to hold. Only a table whose two hashes differ is reloaded.
                 items:
                   description: KamailioTable is one db_text table the operator renders
                     and has Kamailio reload.
@@ -1019,7 +1024,8 @@ spec:
                       description: hash of the content last written.
                       type: string
                     name:
-                      description: 'name of the table: dispatcher or permissions.'
+                      description: 'name of the table: dispatcher, permissions, peer,
+                        peermatch, cred, dialplan or route, or tls (tls.cfg).'
                       type: string
                     reloadedHash:
                       description: reloadedHash is the hash every ready pod was last

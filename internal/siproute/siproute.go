@@ -1,7 +1,8 @@
 // Package siproute is how Kamailio picks a SIPRoute rule for a call, from the route htable the operator renders: the
-// keys the table holds, the walk route[SIPROUTE] in kamailio.cfg.tmpl makes over them, and the rewrite a rule's
-// dialplan entry makes. The controller renders with the key functions; `kubectl sip route` answers "which route
-// would this call take" with Lookup and Rewrite over the tables the operator wrote.
+// keys the table holds, the walks route[SIPROUTE] and, for calls out, route[OUT_RULE] in kamailio.cfg.tmpl make over
+// them, and the rewrite a rule's dialplan entry makes. The controller renders with the key functions; `kubectl sip
+// route` answers "which route would this call take" with Lookup, DialCode, LookupOut and Rewrite over the tables the
+// operator wrote.
 package siproute
 
 import (
@@ -44,7 +45,8 @@ func OutScope(set, code string) string {
 func CodeKey(set, code string) string { return "oc::" + set + "::" + code }
 
 // RuleKey is the key of one of a rule's settings: ds (the ds_select_routes rule string), reject and reason, dp (its
-// dialplan ID), h::<n> (a header line).
+// dialplan ID), h::<n> (a header line), and an outbound rule's p::<n>, cid::<number>, cidd, cidv, cidx and suspended
+// (the controller's kamailio_routes.go).
 func RuleKey(id, field string) string { return "r::" + id + "::" + field }
 
 // Lookup returns the rule the table gives a call to user from peer ("" for a source with no tag), and the key that

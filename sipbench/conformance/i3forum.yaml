@@ -66,8 +66,10 @@ cases:
       The edge sends 100 at once, relays the backend's 180/183 (with its early media when the backend sends
       SDP), answers with 200 and SDP, carries two-way RTP after ACK, and BYE/200 ends both legs.
     status: partial
-    scenarios: [basic-two-way]
-    gap: Answer, two-way audio and BYE are checked; 100 Trying, the 18x relay and audible ringback / early media are not.
+    scenarios: [basic-two-way, raw-100-trying]
+    gap: >
+      100 Trying, answer, two-way audio and BYE are checked; the 18x relay and audible ringback / early media
+      are not.
 
   - id: i3f-5.2-refresh
     ref: "5.2"
@@ -136,9 +138,11 @@ cases:
     expect: >
       Each test call leaves a call record (setup, answer and end times, duration, release cause) that matches
       what the far end saw, so both sides' records reconcile; fallback calls show as answered.
-    status: planned
-    milestone: M5
-    gap: The plan judges pass/fail from exchanged call records; the edge's call records are not checked by any scenario.
+    status: partial
+    scenarios: [cdr-records, cdr-refused-by-kamailio, cdr-failover]
+    gap: >
+      Outcome, hang-up side, status and legs are checked; times and durations are not compared with the far end's, and
+      no scenario checks a fallback call's record.
 
   # --- 7.1 Initial IP testing ---------------------------------------------------------------------------------
 
@@ -227,7 +231,9 @@ cases:
       they are spread across nodes.
     status: planned
     milestone: M2b
-    gap: Each scenario places one call (admission-limit three); nothing repeats calls or reports which node took each.
+    gap: >
+      netem-sig-loss-random places 50 calls, but to one number, and checks neither audio nor their spread; the mock
+      records which node sent each call.
 
   - id: i3f-7.2.1-long
     ref: "7.2.1"
@@ -239,7 +245,7 @@ cases:
       on the edge or Kamailio ends it, and both ends record the same duration.
     status: planned
     milestone: M2b
-    gap: Scenarios run seconds long; a long call also has to span any drain or roll that happens meanwhile.
+    gap: Scenarios run a few minutes at most; a long call also has to span any drain or roll that happens meanwhile.
 
   - id: i3f-7.2.2
     ref: "7.2.2"
@@ -294,8 +300,8 @@ cases:
     milestone: M2b
     gap: >
       With no node active Kamailio answers 503 at once, and when every node answers 503 the carrier now gets that
-      503 too (it got 500 before); neither carries a Reason yet. No scenario empties the dispatch set; per-peer
-      number provisioning arrives with M5.
+      503 too (it got 500 before); neither carries a Reason yet. No scenario empties the dispatch set. A
+      route can refuse a number (route-reject, 403), but no scenario refuses one for being unprovisioned.
 
   - id: i3f-7.2.7
     ref: "7.2.7"
@@ -351,7 +357,7 @@ cases:
       backend intact. Until then a G.729-only offer is refused with 488, not bridged.
     status: planned
     milestone: M5
-    gap: The edge offers PCMU/PCMA only (G.722 later); G.729 support is undecided.
+    gap: The edge offers PCMU, PCMA and G.722 only; G.729 support is undecided.
 
   - id: i3f-7.2.11
     ref: "7.2.11"
@@ -361,7 +367,7 @@ cases:
     expect: If a peer needs G.729, telephone-events from the carrier reach the backend with the same digits.
     status: planned
     milestone: M5
-    gap: The edge offers PCMU/PCMA only; G.729 support is undecided.
+    gap: The edge offers PCMU, PCMA and G.722 only; G.729 support is undecided.
 
   - id: i3f-7.2.12
     ref: "7.2.12"
@@ -371,7 +377,7 @@ cases:
     expect: If a peer needs G.729, telephone-events from the backend reach the carrier with the same digits.
     status: planned
     milestone: M5
-    gap: The edge offers PCMU/PCMA only; G.729 support is undecided.
+    gap: The edge offers PCMU, PCMA and G.722 only; G.729 support is undecided.
 
   - id: i3f-7.2.13
     ref: "7.2.13"
@@ -424,9 +430,9 @@ cases:
     expect: >
       Where a peer agrees to it, the edge pings that peer with OPTIONS and stops sending it calls (transfers,
       outbound) while it doesn't answer, resuming when it does.
-    status: planned
-    milestone: M5
-    gap: Kamailio probes FreeSWITCH nodes today, not carrier peers; needs a peer mock that can stop answering.
+    status: partial
+    scenarios: [peer-destinations]
+    gap: Taking a silent destination out is checked; putting it back once it answers again is not.
 
   # 7.2 note: optional SS7/ISUP tests the parties may agree
 
@@ -556,9 +562,11 @@ cases:
     expect: >
       A continuous signal through the edge shows no dropouts, clipping or interruptions beyond the agreed limit
       over the call.
-    status: planned
-    milestone: M3
-    gap: Tones count as heard after 200 ms; gaps in an otherwise heard tone are not detected.
+    status: partial
+    scenarios: [netem-media-baseline]
+    gap: >
+      A tone's longest gap (100 ms) and its share of frames (98%) are bounded over a call of some seconds; there is no
+      agreed limit to hold them to, and clipping is not detected.
 
   - id: i3f-7.3.5
     ref: "7.3.5"
@@ -570,7 +578,7 @@ cases:
       audio is compared to the original (PESQ).
     status: planned
     milestone: M3
-    gap: The runner has no speech playback or PESQ scoring.
+    gap: The runner has synthetic speech only (the speech step), no reference recordings and no PESQ scoring.
 
   - id: i3f-7.3.6
     ref: "7.3.6"
@@ -582,7 +590,9 @@ cases:
       backend's ringing delay) stays within the agreed target, under load too.
     status: planned
     milestone: M3
-    gap: The runner doesn't timestamp provisional responses.
+    gap: >
+      With sip-trace the runner timestamps provisional responses (firstMs of a sip check), but no scenario
+      bounds the first 18x.
 
   # --- 7.4 Fax quality ---------------------------------------------------------------------------------------
 

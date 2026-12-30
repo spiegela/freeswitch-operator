@@ -39,3 +39,9 @@ spec:
   # Who carries out a REFER in its calls: Edge (FreeSWITCH places the transfer, the default) or Pass (passed on to
   # the peer). FreeSWITCH reads it as X-Edge-Refer.
   # refer: Edge
+  # SIP over TLS and SRTP with it (docs/tls-srtp.md); encryption is None (the default), Optional or Required.
+  # transport: TLS
+  # media: {encryption: Required}
+  # Calls backends place to it (docs/outbound.md): how many at once, and which numbers.
+  # maxCalls: 100
+  # allowedDestinations: {prefixes: ["+1"], except: ["+1900"]}

@@ -10,7 +10,8 @@ source:
 
 # Every case needs sipbench to send the torture message byte for byte, over UDP and over TCP, and to watch three
 # things: Kamailio's answer (or silence), that Kamailio is still up afterwards, and what reached the FreeSWITCH node
-# or the mock backend. sipgo builds and normalises its own messages, so none of this runs yet.
+# or the mock backend. sipgo builds and normalises its own messages, so the scenarios send these
+# with raw:.
 cases:
   # Valid messages (3.1.1)
   - id: rfc4475-3.1.1.1

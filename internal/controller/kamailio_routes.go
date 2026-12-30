@@ -26,7 +26,7 @@ import (
 const (
 	// routeTableKey is the htable route[SIPROUTE] reads: each match's key to its rule, and each rule's settings.
 	routeTableKey = "route"
-	// dialplanTableKey is the dialplan module's table: one rule per RewriteNumber.
+	// dialplanTableKey is the dialplan module's table: the Peers' number formats, and one rule per RewriteNumber.
 	dialplanTableKey = "dialplan"
 	// firstRouteDPID is the lowest dialplan ID a route's rewrite takes; Peers' number formats take those below.
 	firstRouteDPID = 1000

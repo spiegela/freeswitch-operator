@@ -22,7 +22,7 @@ spec:
         - type: SetHeader              # X-Edge-* only, for FreeSWITCH to act on
           setHeader: {name: X-Edge-Assistant, value: support}
       backendRefs:                     # in failover order; each in the KamailioCluster's spec.dispatch
-        - name: freeswitch
+        - name: edge
     - name: barred
       matches:
         - number: {prefix: "+1900"}

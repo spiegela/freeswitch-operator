@@ -27,6 +27,7 @@ spec:
   externalAddress:
     source: NodeExternalIP          # NodeExternalIP | AddressPool | None
     # addressPoolRef: {name: edge-media}   # with AddressPool: a SIPAddressPool (address-pools.md)
+    required: true                  # the default: a pod isn't ready without its external address
   config:
     mountPath: /usr/local/freeswitch/conf   # point FreeSWITCH here with -conf
     configMapRefs:                  # each ConfigMap's keys become files in its directory; an edit rolls the fleet
@@ -43,7 +44,18 @@ spec:
   dispatcher:
     setID: 1                        # Kamailio dispatcher set for this fleet
     configMapName: edge-dispatcher  # the operator writes dispatcher.list here
+    transport: udp                  # udp | tcp, Kamailio to FreeSWITCH
     jsonrpcURL: ""                  # optional, for a Kamailio you run yourself (below)
+    # numbers: {format: National, countryCode: "1"}   # how the fleet writes numbers, when not E.164
+    # maxOutboundCalls: 100         # calls its backends may have out at once (outbound.md)
+  # backends:                       # who may place calls through the fleet (outbound.md); unset, nobody
+  #   serviceRefs: [{name: agents}]
+  #   sources: ["10.20.0.0/16"]     # CIDRs or DNS names
+  # transfers:                      # what a transfer leg carries, and how long it rings (transfers.md)
+  #   headers: [X-Conversation-Id]
+  #   ringSeconds: 30
+  #   notifySeconds: 10
+  #   hosts: []                     # further Refer-To hosts the edge takes as its own
   metrics:                          # optional: a Prometheus exporter beside FreeSWITCH in each pod (metrics.md)
     exporterImage: ghcr.io/spiegela/freeswitch-exporter@sha256:…
     port: 9282
@@ -55,6 +67,7 @@ spec:
     sipProbe: {periodSeconds: 2, timeoutSeconds: 2, failureThreshold: 3}
 status:
   readyReplicas: 2
+  updatedReplicas: 2
   members:                          # one entry per pod
     - pod: edge-0
       node: ip-10-0-1-23
@@ -67,7 +80,8 @@ status:
                                     # completedAt, replacementNode
   currentRevision: edge-7c9d…
   updateRevision: edge-7c9d…
-  conditions: []
+  backendSources: []                # the addresses spec.backends resolves to
+  conditions: []                    # Ready, Available, Progressing, Degraded, MembersHealthy
 ```
 
 [`config/samples`](../config/samples/) has a complete example, and [`deploy/kind/freeswitchcluster.yaml`](../deploy/kind/freeswitchcluster.yaml)
@@ -108,12 +122,13 @@ from, so the configuration can refuse everything else.
 - **The ACL guards new calls.** FreeSWITCH applies `apply-inbound-acl` to INVITE and REGISTER, not to every
   method. A request outside a dialog finds no call to act on, and a MESSAGE is dropped with chat off. A request
   inside a call from somewhere else would need that call's Call-ID and tags.
-- **The backend profile (5080) admits only the fleet's backends** (#51): `spec.backends` lists them (Services'
-  ready endpoints with their nodes' addresses, and CIDRs or DNS names), and the operator writes the addresses on
-  each pod (`sip.instruments.com/backend-sources`, `FS_BACKEND_SOURCES_FILE`, in `status.backendSources` too) for
-  the `backend` ACL, reloaded the same way. Unset admits only loopback. It writes beside it where the backends'
-  calls go out, the signaling address of the KamailioCluster that dispatches to the fleet, or its active pod's own
-  address behind an AWS `Secondary` pool (`sip.instruments.com/kamailio-address`). See
+- **The backend profile (5080) admits only the fleet's backends** (#51): `spec.backends` lists them (Services' ready
+  endpoints with their nodes' addresses, and CIDRs or DNS names), and the operator writes the addresses on each pod
+  (`sip.instruments.com/backend-sources`, `FS_BACKEND_SOURCES_FILE`, in `status.backendSources` too) for the `backend`
+  ACL, reloaded the same way. Unset admits only loopback. The profile also admits the fleet's own nodes, for
+  [attended transfers](transfers.md#attended-transfers-and-replaces) between them. The operator writes beside the list
+  where the backends' calls go out, the signaling address of the KamailioCluster that dispatches to the fleet, or its
+  active pod's own address behind an AWS `Secondary` pool (`sip.instruments.com/kamailio-address`). See
   [the 5080 ACL](outbound.md#the-5080-acl).
 - **No NetworkPolicy.** FreeSWITCH runs on the host network, and most CNIs don't apply NetworkPolicy to host-network
   pods (Cilium's host firewall can, with a cluster-wide policy of its own). The ACL doesn't depend on the CNI.
@@ -145,6 +160,8 @@ The operator renders a StatefulSet with:
   - **Recovery on start is opt-in** (`spec.recovery`): a `postStart` hook that waits for FreeSWITCH's SIP profiles
     and runs `sofia recover`, so the pod turns ready only once the calls tracked under its address are back
     ([call tracking](call-tracking.md#configure-the-freeswitchcluster)).
+- A `wait-for-address` init container when the fleet requires an external address, so FreeSWITCH doesn't start
+  before it has one ([address pools](address-pools.md)).
 - A downward-API volume of the pod's annotations, through which the operator hands the pod its external address
   ([address pools](address-pools.md)).
 
@@ -292,10 +309,10 @@ address too, and the operator deletes that pod so it starts elsewhere ([Kamailio
 
 **A failed member's calls survive only with recovery on start**, call tracking in a shared PostgreSQL, and a spare
 that comes up with the failed member's address; they are silent from the node's loss until the replacement has
-recovered them (70 s on kind). Without those they are lost: FreeSWITCH ends them at its media
-timeout, and nothing tells the backend. New calls go elsewhere meanwhile, within Kamailio's 5 s failover at first.
-[Call tracking](call-tracking.md#failover-what-tracking-is-for-and-whats-left) has the details, and when media
-survives a move.
+recovered them ([10 to 17 s on kind](#how-fast-a-lost-node-is-failed-over)). Without those they are lost: FreeSWITCH
+ends them at its media timeout, and nothing tells the backend. New calls go elsewhere meanwhile, within Kamailio's 5 s
+failover at first. [Call tracking](call-tracking.md#failover-what-tracking-is-for-and-whats-left) has the details, and
+when media survives a move.
 
 ### How fast a lost node is failed over
 
@@ -353,10 +370,11 @@ FreeSWITCH's own fits.
   revision of the pod template mounts its own copies. An edit makes a new template, which is rolled through one
   drained node at a time, while pods not yet replaced keep the files they started with. Copies that no template or
   pod uses any more are deleted.
-- **A bad reference stops everything.** A missing or empty ConfigMap, or two claiming the same path, marks the
-  fleet `Degraded`, leaves the running pods alone and pauses any roll in progress. An empty one is nearly always an
-  accident, and rolling it out could remove a whole directory, such as every SIP profile. To ship an empty
-  directory on purpose, drop the reference.
+- **A bad reference stops everything.** A missing or empty ConfigMap, or two claiming the same path, marks the fleet
+  `Degraded`, leaves the running pods alone and pauses any roll in progress. An empty one is nearly always an
+  accident, and rolling it out could remove a whole directory, such as every SIP profile. To ship an empty directory
+  on purpose, drop the reference. A StatefulSet the API server refuses marks the fleet `Degraded` too, with the reason
+  `StatefulSetRejected`.
 
 sipbench's edge configuration ([`sipbench/freeswitch/conf`](../sipbench/freeswitch/conf/)) is the working example,
 with [`sipbench/freeswitch/kustomization.yaml`](../sipbench/freeswitch/kustomization.yaml) turning it into

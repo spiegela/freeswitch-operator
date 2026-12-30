@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional check of spec.capture (make check-kamailio-capture): Kamailio in the pinned image, with the capture
+# Functional check of spec.capture (make check-kamailio-capture): Kamailio in the edge's image, with the capture
 # config make check-kamailio-cfg renders pointed at a UDP listener on a Docker network. A client sends Kamailio an
 # OPTIONS keepalive; the listener must get HEPv3 copies of the request and of Kamailio's answer, with the
 # configured capture ID.

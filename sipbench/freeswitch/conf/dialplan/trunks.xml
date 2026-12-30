@@ -1,11 +1,11 @@
 <include>
   <!--
-    Calls arriving from far ends. Every call is bridged to the backend with its X- headers (FreeSWITCH copies
-    custom headers to the bridged leg by default). If the backend rejects the call, doesn't answer within
-    ring_timeout, or can't be reached, the caller gets the fallback: the call is answered with a response
-    header X-Fallback-Reason (FreeSWITCH's originate disposition, e.g. USER_BUSY, NO_ANSWER, CALL_REJECTED),
-    hears a tone of fallback_tone_hz for fallback_tone_ms, and is hung up. A real edge replaces the tone with
-    a configured fallback number or announcement.
+    Calls arriving from far ends. A call no route gives to an IVR application or a Peer (below) is bridged to the
+    backend with its X- headers (FreeSWITCH copies custom headers to the bridged leg by default). If the backend
+    rejects the call, doesn't answer within ring_timeout, or can't be reached, the caller gets the fallback: the
+    call is answered with a response header X-Fallback-Reason (FreeSWITCH's originate disposition, e.g. USER_BUSY,
+    NO_ANSWER, CALL_REJECTED), hears a tone of fallback_tone_hz for fallback_tone_ms, and is hung up. A real
+    edge replaces the tone with a configured fallback number or announcement.
   -->
   <context name="trunks">
     <!-- An INVITE with Replaces that names no call here (docs/transfers.md): one it does name, FreeSWITCH answers

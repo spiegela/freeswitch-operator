@@ -352,7 +352,8 @@ def kamailio(out):
            desc="The edge's kamailio_rejected_requests_total. untrusted_source: dropped unanswered, no Peer claims "
                 "the source (scanners, mostly). unmatched_peer: 403, from a source Peers share, matching none of their rules. "
                 "sanity: the sanity module's own 4xx. uri_scheme: 416. "
-                "display_name: a From or To a node would discard."),
+                "display_name: a From or To a node would discard. A backend's calls out are refused as no_route, "
+                "caller_id, destination, fleet_limit, peer_limit or no_destination. docs/metrics.md has every reason."),
         ts("Nodes that stayed silent", [
             (f'sum by (cause) (rate({k("kamailio_silent_drops_total")}[$__rate_interval]))', "408 to the caller: {{cause}}"),
             (f'sum by (pod) (rate({k("kamailio_node_silent_timeouts_total")}[$__rate_interval]))', "a node timed out ({{pod}})"),

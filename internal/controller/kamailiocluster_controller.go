@@ -659,10 +659,10 @@ type kamailioTable struct {
 	reload  func(context.Context, DispatcherNotifier) error
 }
 
-// syncTables writes the fleet's tables (the combined dispatcher list, the permissions address table and db_text's
-// version table) to its ConfigMap when one changes, takes destinations that left the dispatcher list out of every
-// Kamailio pod at once, and, once the kubelet has had time to update the mounted files, has the pods reload each
-// table that changed, checking that each did. It returns how long to wait before a reload is due or retried, or zero.
+// syncTables writes the fleet's tables to its ConfigMap, and the credentials and served certificate to its Secret,
+// when one changes, takes destinations that left the dispatcher list out of every Kamailio pod at once, and, once the
+// kubelet has had time to update the mounted files, has the pods reload each table that changed, checking that each
+// did. It returns how long to wait before a reload is due or retried, or zero.
 func (r *KamailioClusterReconciler) syncTables(ctx context.Context, kc *sipv1alpha1.KamailioCluster, fleet fleetRef, cfg kamailioSettings, token string, sets []dispatchSet, claims []sourceClaim, peerSets []peerSet, routes routeTables, behaviour peerBehaviour, served *servedCertificate, pods []corev1.Pod, status *sipv1alpha1.KamailioClusterStatus) (time.Duration, error) {
 	log := logf.FromContext(ctx)
 	dispatcher, want := combineDispatcherLists(sets)

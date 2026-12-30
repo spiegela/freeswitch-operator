@@ -4,7 +4,7 @@
 
   Two SIP profiles:
     trunks  (port 5060) - far ends: carriers and PBXs; the profile Kamailio dispatches to.
-    backend (port 5080) - what sits behind the edge: the mock backend today, LiveKit SIP later.
+    backend (port 5080) - what sits behind the edge: the mock backend, or LiveKit SIP for "lk" numbers.
 
   Everything that differs between a laptop, the bench and a cluster comes from vars.xml.
 -->

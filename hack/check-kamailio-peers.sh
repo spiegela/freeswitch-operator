@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional check of a Peer's destinations in Kamailio (make check-kamailio-peers): Kamailio in the pinned image,
+# Functional check of a Peer's destinations in Kamailio (make check-kamailio-peers): Kamailio in the edge's image,
 # with the two-sets config make check-kamailio-cfg renders and the tables it writes for the Peer carrier-a
 # (tables-destinations: set 100, four destinations, a and b probed, c and d not). The client at .20 is a FreeSWITCH
 # node (set 1). Each destination that exists is a small Kamailio that answers OPTIONS 200, and an INVITE 480 with

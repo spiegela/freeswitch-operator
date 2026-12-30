@@ -5,6 +5,7 @@
 //	sipbench validate [scenario files or directories...]
 //	sipbench report-card [flags]
 //	sipbench blackout -address <node IP> -for <duration>
+//	sipbench send -to <host:port>
 package main
 
 import (

@@ -201,8 +201,9 @@ func syncPodAnnotation(ctx context.Context, c client.Client, pods []corev1.Pod, 
 	return nil
 }
 
-// syncOutboundAnnotations writes on each pod where its backends' calls go (the Kamailio address) and who may place
-// them (the backend sources), and the sources in status. It returns when to look again.
+// syncOutboundAnnotations writes on each pod where its backends' calls go (the Kamailio address), what its transfers
+// need (transfersInfo) and who may place calls (the backend sources), and the sources in status. It returns when to
+// look again.
 func (r *FreeswitchClusterReconciler) syncOutboundAnnotations(ctx context.Context, fsc *sipv1alpha1.FreeswitchCluster, pods []corev1.Pod, status *sipv1alpha1.FreeswitchClusterStatus) (time.Duration, error) {
 	addr, signaling, err := kamailioAddress(ctx, r.Client, fsc.Namespace, fsc.Name)
 	if err != nil {

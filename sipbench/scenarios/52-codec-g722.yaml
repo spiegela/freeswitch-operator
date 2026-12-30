@@ -1,8 +1,8 @@
 name: codec-g722
 area: codecs
 description: >
-  A far end offering only G.722 gets G.722. Skipped unless the run declares codec:g722: the bench's
-  FreeSWITCH image has no G.722 module and the runner has no G.722 codec yet.
+  A far end offering only G.722 gets G.722. Skipped unless the run declares codec:g722: the edge has
+  the codec (mod_spandsp), but the runner has none yet.
 requires: [mock, codec:g722]
 calls:
   - id: a

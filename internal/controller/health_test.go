@@ -379,7 +379,7 @@ func TestDecideFailover(t *testing.T) {
 		t.Errorf("manual: %+v", d)
 	}
 	// ...but only set to true.
-	for _, v := range []string{"false", "0", "no", ""} {
+	for _, v := range []string{"false", "0", "no", "", "1", "True", "t"} {
 		asked.Annotations[sipv1alpha1.FailOverAnnotation] = v
 		if d = decideFailover([]verdict{{pod: &asked, health: sipv1alpha1.MemberHealth{State: sipv1alpha1.HealthHealthy}}}, detect, nil); d.target != nil {
 			t.Errorf("fail-over=%q: failed over", v)

@@ -1,6 +1,6 @@
 # The bench: FreeSWITCH configured as the edge, the mock backend behind it, and the runner as the far end.
 #
-#   docker compose up -d --build                                  # edge + mock backend
+#   docker compose up -d --build                                  # edge, mock backend and mock IVR application
 #   docker compose run --rm --use-aliases sipbench run scenarios  # run every scenario
 #   docker compose down
 #

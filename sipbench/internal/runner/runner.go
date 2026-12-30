@@ -46,7 +46,7 @@ const (
 	statusSkip = "skip"
 )
 
-// transportUDP is the SIP transport the bench uses.
+// transportUDP is the SIP transport the bench uses unless a call or raw message names another.
 const transportUDP = "udp"
 
 // Standard bench tones. Each end plays a frequency only it uses, so hearing it proves the path from that end.

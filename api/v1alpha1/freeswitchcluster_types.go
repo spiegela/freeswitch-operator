@@ -157,8 +157,8 @@ const (
 type HealthSignalType string
 
 const (
-	// SignalNodeLost means the control plane has lost the member's node: its Ready condition is Unknown (the kubelet
-	// stopped reporting) or False, or the Node is gone.
+	// SignalNodeLost means the member's node is lost: its kubelet has stopped renewing the node's lease, its Ready
+	// condition is Unknown (the kubelet stopped reporting) or False, or the Node is gone.
 	SignalNodeLost HealthSignalType = "NodeLost"
 	// SignalNotReady means a pod that has been ready is unready on a node the control plane still hears from: the
 	// kubelet's own checks of FreeSWITCH fail, or the container is restarting.
@@ -186,7 +186,7 @@ const (
 // problem rather than the members', and doesn't count. Failing over a member fences its node (the
 // sip.instruments.com/fenced taint), so no fleet pod lands there again and address pools take their addresses off
 // it, then deletes the pod at once: the StatefulSet starts it again on another node, normally the spare. Calls up on
-// the failed member are lost.
+// the failed member are lost, unless spec.recovery has the replacement recover them.
 type FailoverSpec struct {
 	// mode is Detect (report health; fail over only pods a person annotates sip.instruments.com/fail-over) or
 	// Automatic (also fail over a member found Failed, one at a time, and only one that has been ready).
@@ -247,9 +247,10 @@ type SIPProbeSpec struct {
 	FailureThreshold int32 `json:"failureThreshold,omitempty"`
 }
 
-// SIPSpec configures the SIP side of each FreeSWITCH node.
+// SIPSpec configures the SIP side of each FreeSWITCH or Kamailio node.
 type SIPSpec struct {
-	// port is the SIP port of the profile Kamailio dispatches to. With host networking it is opened on the node.
+	// port is the SIP port: on FreeSWITCH, of the profile Kamailio dispatches to; on Kamailio, the one it listens on.
+	// With host networking it is opened on the node.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	// +kubebuilder:default=5060
@@ -444,8 +445,8 @@ type EventSocketSpec struct {
 
 // DispatcherSpec describes the Kamailio dispatcher set that sends calls to this fleet.
 type DispatcherSpec struct {
-	// setID is the dispatcher set for this fleet. Sets 1-99 are for fleets; the operator assigns sets it creates
-	// (peers, inside profiles) from 100 up, so the two never collide.
+	// setID is the dispatcher set for this fleet. Sets 1-99 are for fleets; the operator assigns the sets it creates
+	// (Peers' destinations) from 100 up, so the two never collide.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=99
 	// +kubebuilder:default=1
@@ -668,7 +669,8 @@ type Member struct {
 	// node the pod runs on.
 	// +optional
 	Node string `json:"node,omitempty"`
-	// address Kamailio dispatches to: the node's private address, since the pod uses the host network.
+	// address of the pod: the node's private address, since the pod uses the host network. Kamailio dispatches to a
+	// FreeSWITCH member there.
 	// +optional
 	Address string `json:"address,omitempty"`
 	// externalAddress the pod advertises to peers.
@@ -706,7 +708,7 @@ type MemberHealth struct {
 
 // HealthSignal is one failing view of a member.
 type HealthSignal struct {
-	// type of signal: NodeLost, NotReady or SIPUnreachable.
+	// type of signal: NodeLost, NotReady, or SIPUnreachable (RPCUnreachable for a Kamailio pod).
 	Type HealthSignalType `json:"type"`
 	// since is when the problem the signal reports began.
 	Since metav1.Time `json:"since"`
@@ -733,7 +735,7 @@ type FailoverRecord struct {
 	// +optional
 	Reason string `json:"reason,omitempty"`
 	// signalsSince is, for an automatic failover, when the earliest of the counted signals behind it began: for
-	// NodeLost the node's last lease renewal, for SIPUnreachable the first probe that failed.
+	// NodeLost the node's last lease renewal, for SIPUnreachable and RPCUnreachable the first probe that failed.
 	// +optional
 	SignalsSince *metav1.Time `json:"signalsSince,omitempty"`
 	// failedAt is, for an automatic failover, when the member became Failed: its signals counted for
@@ -745,7 +747,8 @@ type FailoverRecord struct {
 	// podDeletedAt is when the operator had fenced the node and deleted the pod.
 	// +optional
 	PodDeletedAt *metav1.Time `json:"podDeletedAt,omitempty"`
-	// completedAt is when the replacement pod became ready, or when the fleet was scaled down past the pod.
+	// completedAt is when the replacement pod became ready (for a KamailioCluster, a standby that took over counts),
+	// or when the fleet was scaled down past the pod.
 	// +optional
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
 	// replacementNode is where the replacement pod runs.
@@ -807,8 +810,8 @@ type FreeswitchClusterStatus struct {
 	// +optional
 	LastFailover *FailoverRecord `json:"lastFailover,omitempty"`
 	// conditions: Ready (every member ready and current), Available (at least one member takes calls),
-	// Progressing (a rolling update is under way), Degraded (fewer ready members than replicas) and MembersHealthy
-	// (no member Suspect or Failed).
+	// Progressing (a rolling update is under way), Degraded (fewer ready members than replicas, or a spec the operator
+	// can't apply) and MembersHealthy (no member Suspect or Failed).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

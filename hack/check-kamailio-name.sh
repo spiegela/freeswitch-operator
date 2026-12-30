@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional check of the name Kamailio gives FreeSWITCH (make check-kamailio-name): Kamailio in the pinned image,
+# Functional check of the name Kamailio gives FreeSWITCH (make check-kamailio-name): Kamailio in the edge's image,
 # with a bind address of its own (peers on one Docker network, the FreeSWITCH nodes on another) and the bind
 # address's name on the nodes' side, as start.sh runs it. A node stand-in sends it a new request toward a peer, then
 # an in-dialog one routed to that name. The peer must get both: the first with the address's name in its

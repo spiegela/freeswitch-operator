@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional check of SIPRoutes in Kamailio (make check-kamailio-routes): Kamailio in the pinned image, with the
+# Functional check of SIPRoutes in Kamailio (make check-kamailio-routes): Kamailio in the edge's image, with the
 # two-sets config make check-kamailio-cfg renders and the route and dialplan tables it writes for checkRoutes() (in
 # internal/controller/kamailio_routes_test.go), the client's network as the Peer bench. Two "nodes" (busybox nc, one
 # per dispatcher set: east 1 at .31, west 2 at .32) print what reaches them; the client sends INVITEs.

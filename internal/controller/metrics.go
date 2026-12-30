@@ -352,7 +352,6 @@ func recordCertificate(f fleetRef, tls bool, st *sipv1alpha1.KamailioTLSStatus) 
 	certificateExpiry.WithLabelValues(f.labels()...).Set(float64(st.NotAfter.Unix()))
 }
 
-// recordDestinations replaces the fleet's per-set destination counts.
 // recordPeerDestinations replaces the fleet's freeswitch_operator_peer_destination series with sets' destinations.
 func recordPeerDestinations(f fleetRef, sets []peerSet) {
 	peerDestination.DeletePartialMatch(f.partial())
@@ -363,6 +362,7 @@ func recordPeerDestinations(f fleetRef, sets []peerSet) {
 	}
 }
 
+// recordDestinations replaces the fleet's per-set destination counts.
 func recordDestinations(f fleetRef, bySet map[int32]int) {
 	dispatcherDestinations.DeletePartialMatch(f.partial())
 	for set, n := range bySet {

@@ -34,7 +34,7 @@ spec:
     allocationIDs: [eipalloc-…, eipalloc-…, eipalloc-…]
   # metalLB:                        # Addresses MetalLB announces (L2 or BGP)
   #   ipAddressPool: sip-edge       #   the MetalLB IPAddressPool that holds them
-  #   addresses: [192.168.1.240, …]
+  #   addresses: [192.168.1.240, …] #   IPv4 only
   # static:                         # planned. Routed to the nodes by something else (BGP, keepalived, by hand)
   #   addresses: [198.51.100.10, …]
   # allowAdvisoryFencing: false    # let failover take addresses off a fenced node with Advisory fencing (below)
@@ -236,6 +236,7 @@ Enabling it: install MetalLB with an IPAddressPool holding the addresses and an 
 for it, run MetalLB's speaker on the fleets' nodes (give it their tolerations), and add
 [`config/components/metallb-address-pool`](../config/components/metallb-address-pool/kustomization.yaml) and
 [`config/components/address-agent`](../config/components/address-agent/kustomization.yaml) to `config/default`'s
-components. On kind ([development](development.md#the-edge-on-kind)), MetalLB in L2 mode on the Docker network gives the
-FreeSWITCH fleet its addresses, so the pool, the agent and media to the pooled address are checked in CI.
+components. On kind ([development](development.md#the-edge-on-kind)), MetalLB in L2 mode on the Docker network gives both
+fleets their addresses (a pool each: `edge-media`, and `proxy-signaling`'s one address, which the active Kamailio
+holds), so the pool, the agent and media to the pooled address are checked in CI.
 

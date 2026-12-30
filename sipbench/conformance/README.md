@@ -9,7 +9,7 @@ One file per source:
 
 | File | Source |
 |---|---|
-| `sipbench.yaml` | Cases sipbench checked before this record existed, written for this edge |
+| `sipbench.yaml` | Our own cases, written for this edge |
 | `i3forum.yaml` | i3 Forum, Technical Interoperability Test Plan, Release 2 (2009): carrier-to-carrier interconnect |
 | `etsi-ts-102-027-2.yaml` | ETSI TS 102 027-2: SIP (RFC 3261) conformance test purposes |
 | `rfc4475.yaml` | RFC 4475: SIP torture test messages (parser robustness) |
@@ -36,7 +36,7 @@ cases:
     status: covered                   # covered | partial | planned | not-applicable
     scenarios: [dtmf-both-ways]       # sipbench scenario names (the name: field); required for covered/partial
     gap: ...                          # partial: what the scenarios don't check yet
-    milestone: M5                     # planned: which roadmap feature (below)
+    milestone: M5                     # planned: which piece of work (below)
     impairment: {loss: 3%, jitter: 30ms}   # optional: network conditions the case runs under
     reason: ...                       # not-applicable: why (e.g. registrar behaviour; the edge is no registrar)
 ```
@@ -48,9 +48,9 @@ cases:
 Statuses:
 - **covered**: a scenario checks what `expect` says.
 - **partial**: a scenario checks some of it; `gap` says what's missing.
-- **planned**: worth checking on this edge; `milestone` says which feature on the
-  [roadmap](../../README.md#roadmap) will check it: `M2b` bench tooling, `M3` address pools on AWS, `M4` failover
-  with call recovery, `M5` peers.
+- **planned**: worth checking on this edge; `milestone` says which piece of work will check it, by the labels
+  the roadmap had when the record was written: `M2b` bench tooling, `M3` address pools on AWS, `M4` failover with call
+  recovery, `M5` peers.
 - **not-applicable**: doesn't apply to this edge (a registrar test, an ISUP gateway test); `reason` says why.
 
 Sources' text stays out of this repository: entries carry the source's identifiers and our own paraphrase.

@@ -38,6 +38,7 @@ spec:
       - {name: edge-freeswitch-autoload, path: autoload_configs}
       - {name: edge-freeswitch-dialplan, path: dialplan}
       - {name: edge-freeswitch-profiles, path: sip_profiles}
+      - {name: edge-freeswitch-bin, path: bin}                   # the scripts sipbench's vars.xml and ACLs run
   drain:
     maxDrainSeconds: 7200
   # The event socket's password: a Secret from the cluster's secret store (an ExternalSecret), letters and digits.
@@ -47,6 +48,7 @@ spec:
     setID: 1
     configMapName: edge-dispatcher
     transport: udp
-    # Optional: Kamailio's JSON-RPC endpoint (jsonrpcs over xhttp) for immediate removal and reloads.
-    jsonrpcURL: http://kamailio.telephony.svc:5070/RPC
+    # A KamailioCluster reads this list and drives its own pods. Only a Kamailio you run yourself needs its JSON-RPC
+    # endpoint here (jsonrpcs over xhttp), for immediate removal and reloads:
+    # jsonrpcURL: http://kamailio.telephony.svc:5070/RPC
     reloadDelaySeconds: 75

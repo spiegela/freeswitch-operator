@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -81,7 +83,7 @@ type peerBehaviour struct {
 type peerCredentials struct{ username, password, realm string }
 
 // renderPeerBehaviour builds the peer htable keys, the number rules and the cred htable from the fleet's accepted
-// Peers (oldest first), its dispatched fleets and the Peers' credentials:
+// Peers (by name), its dispatched fleets and the Peers' credentials:
 //
 //	p::<peer>::dpfrom   the dialplan ID that makes the peer's numbers E.164
 //	p::<peer>::dpto     the one that writes E.164 numbers in the peer's format
@@ -228,10 +230,14 @@ func (b peerBehaviour) credTable() (content string, want []string) {
 	return content, want
 }
 
+// secretDigestKey is this process's own, so a logged digest can't be checked against guessed passwords.
+var secretDigestKey = rand.Text()
+
 // secretDigest stands in for a credential value wherever the operator compares or logs it.
 func secretDigest(v string) string {
-	sum := sha256.Sum256([]byte(v))
-	return "sha256:" + hex.EncodeToString(sum[:8])
+	mac := hmac.New(sha256.New, []byte(secretDigestKey))
+	mac.Write([]byte(v))
+	return "hmac:" + hex.EncodeToString(mac.Sum(nil)[:8])
 }
 
 // peerCAsOf reads the CA bundle each accepted TLS Peer's caSecretRef names: its ca.crt, which must hold at least one

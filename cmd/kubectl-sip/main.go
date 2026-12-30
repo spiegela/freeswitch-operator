@@ -135,8 +135,16 @@ func explain(kc *sipv1alpha1.KamailioCluster, tables map[string]string, number, 
 	return b.String(), nil
 }
 
+// suspendedAnswer is what a suspended rule's calls get, either way.
+const suspendedAnswer = "  refused: 403 Route Suspended " +
+	"(the rule's kill switch; the pods' own may differ for an hour)\n"
+
 func explainRule(b *strings.Builder, table map[string]string, dialplan string, fleet map[string]string,
 	id, number string) {
+	if table[siproute.RuleKey(id, "suspended")] != "" {
+		b.WriteString(suspendedAnswer)
+		return
+	}
 	if code := table[siproute.RuleKey(id, "reject")]; code != "" {
 		fmt.Fprintf(b, "  refused: %s %s\n", code, table[siproute.RuleKey(id, "reason")])
 		return
@@ -224,7 +232,7 @@ func explainOut(kc *sipv1alpha1.KamailioCluster, tables map[string]string, numbe
 	fmt.Fprintf(&b, "%s from fleet %s: %s (%s)\n", rest, fleet, id, describeKey(key))
 	switch {
 	case table[siproute.RuleKey(id, "suspended")] != "":
-		b.WriteString("  refused: 403 Route Suspended (the rule's kill switch; the pods' own may differ for an hour)\n")
+		b.WriteString(suspendedAnswer)
 	case table[siproute.RuleKey(id, "reject")] != "":
 		fmt.Fprintf(&b, "  refused: %s %s\n", table[siproute.RuleKey(id, "reject")], table[siproute.RuleKey(id, "reason")])
 	default:

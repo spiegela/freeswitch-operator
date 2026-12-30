@@ -97,12 +97,14 @@ func TestKamailioConfigRenders(t *testing.T) {
 	}
 	if out != "" {
 		// tables: two peers on documentation ranges (and IPv6); tables-open: no peers, every source taken;
+		// tables-refused: every Peer refused, no source taken;
 		// tables-shared: two Peers sharing check-kamailio-trust's client network, one told by a header and one by
 		// the called number.
 		claims, _ := peerClaims([]sipv1alpha1.TrustedPeer{{Name: "carrier", Addresses: []string{"198.51.100.0/30", "203.0.113.8/29"}}},
 			[]sipv1alpha1.Peer{{ObjectMeta: metav1.ObjectMeta{Name: "bench"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"192.0.2.1/32", "2001:db8::/32", "2001:db8:1::1/128"}}}}, nil)
 		writeTables(t, filepath.Join(out, "tables"), claims, nil, nil, peerBehaviour{})
-		writeTables(t, filepath.Join(out, "tables-open"), nil, nil, nil, peerBehaviour{})
+		writeTables(t, filepath.Join(out, "tables-open"), everySource, nil, nil, peerBehaviour{})
+		writeTables(t, filepath.Join(out, "tables-refused"), nil, nil, nil, peerBehaviour{})
 		shared, _ := peerClaims(nil, []sipv1alpha1.Peer{
 			{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}, Spec: sipv1alpha1.PeerSpec{Sources: []string{"172.30.0.0/24"},
 				Match: &sipv1alpha1.PeerMatch{Header: &sipv1alpha1.PeerHeaderMatch{Name: "X-Tenant", Value: "a"}}}},
@@ -137,7 +139,7 @@ func TestKamailioConfigRenders(t *testing.T) {
 		routes, opeers, ofleets, osets, ocred := checkOutbound()
 		ob := renderPeerBehaviour(opeers, ofleets, nil)
 		ob.cred = ocred
-		writeTables(t, filepath.Join(out, "tables-outbound"), nil, routes, ofleets, ob, osets...)
+		writeTables(t, filepath.Join(out, "tables-outbound"), everySource, routes, ofleets, ob, osets...)
 		// tables-srtp: check-kamailio-srtp's Peers, one for each spec.media.encryption (checkSRTP).
 		sroutes, speers, ssets := checkSRTP()
 		east := []dispatchSet{{cluster: "east", setID: 1}}
