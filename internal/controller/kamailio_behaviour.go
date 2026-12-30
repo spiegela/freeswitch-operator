@@ -83,7 +83,7 @@ type peerBehaviour struct {
 type peerCredentials struct{ username, password, realm string }
 
 // renderPeerBehaviour builds the peer htable keys, the number rules and the cred htable from the fleet's accepted
-// Peers (oldest first), its dispatched fleets and the Peers' credentials:
+// Peers (by name), its dispatched fleets and the Peers' credentials:
 //
 //	p::<peer>::dpfrom   the dialplan ID that makes the peer's numbers E.164
 //	p::<peer>::dpto     the one that writes E.164 numbers in the peer's format

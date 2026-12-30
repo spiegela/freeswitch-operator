@@ -57,7 +57,7 @@ cases:
       removes the maddr and any non-default port or transport parameters before relaying.
     status: planned
     milestone: M2b
-    gap: Needs a hand-built Request-URI and a mock that records the Request-URI it receives.
+    gap: A raw message can carry the Request-URI; seeing what Kamailio relays needs a stand-in for the node.
 
   - id: etsi-SIP_CC_PR_MP_RQ_V_020
     ref: SIP_CC_PR_MP_RQ_V_020, SIP_CC_PR_MP_RQ_V_053
@@ -84,7 +84,7 @@ cases:
       loose). The purposes that expect relaying to the next Route fail on purpose; the test pins that policy.
     status: planned
     milestone: M2b
-    gap: Needs preloaded Route headers on the runner's INVITE.
+    gap: A raw message can preload Route headers; no scenario does.
 
   - id: etsi-SIP_CC_PR_MP_RQ_V_027
     ref: SIP_CC_PR_MP_RQ_V_027, SIP_CC_PR_MP_RQ_V_063, SIP_CC_PR_MP_RQ_V_064
@@ -113,7 +113,9 @@ cases:
       Kamailio itself whatever host it names. The peer-side purposes fail on purpose.
     status: planned
     milestone: M2b
-    gap: The node-to-peer direction needs a FreeSWITCH call out through Kamailio to a sipbench peer.
+    gap: >
+      Calls out through Kamailio reach a Peer (outbound-to-peer), but no scenario covers a target Kamailio does
+      not serve.
 
   - id: etsi-SIP_CC_PR_MP_RQ_V_008
     ref: >-
@@ -127,7 +129,9 @@ cases:
       reason) from Kamailio or the node, never an unanswered transaction.
     status: planned
     milestone: M2b
-    gap: Needs a number plan the bench can call that the fleet refuses.
+    gap: >
+      Refused calls out (outbound-no-route, 403) and a stray BYE (raw-stray-requests, 481) are checked as cases
+      of our own; no scenario calls in to a number the edge cannot place.
 
   - id: etsi-SIP_CC_PR_MP_RQ_V_011
     ref: >-
@@ -139,11 +143,11 @@ cases:
     component: proxy
     expect: >
       Kamailio relays INVITE, ACK and BYE with Max-Forwards one lower (1 becomes 0 and is still relayed), and adds
-      the header when absent, with the recommended value 70. The example config now inserts 70 and decrements
+      the header when absent, with the recommended value 70. The edge's config inserts 70 and decrements
       otherwise (verified by hand); no scenario checks it yet.
     status: planned
     milestone: M2b
-    gap: Needs control of Max-Forwards on sent requests and a mock that records the value it receives.
+    gap: A raw message controls Max-Forwards; needs a node stand-in that records the value it receives.
 
   - id: etsi-SIP_CC_PR_MP_RQ_V_018
     ref: >-
@@ -198,7 +202,7 @@ cases:
       from INVITE, ACK, CANCEL and BYE before relaying.
     status: planned
     milestone: M2b
-    gap: Needs a hand-built Request-URI and a mock that records the one it receives.
+    gap: A raw message can carry the Request-URI; seeing what Kamailio relays needs a stand-in for the node.
 
   - id: etsi-SIP_CC_PR_MP_RS_V_001
     ref: >-
@@ -240,7 +244,7 @@ cases:
     component: proxy
     expect: >
       On 503 (or no answer within 5 s) from a FreeSWITCH node Kamailio tries the next node in the set. When none
-      is left, the peer gets 503. Decided: 503, not 500; the example config now turns off tm's remapping of a
+      is left, the peer gets 503. Decided: 503, not 500; the edge's config turns off tm's remapping of a
       relayed 503 to 500 (remap_503_500 0), so a peer sees the same 503 it gets when Kamailio has no active node
       at all and answers itself.
     status: planned
@@ -297,7 +301,7 @@ cases:
     component: proxy
     expect: >
       Over UDP Kamailio resends the INVITE at T1 then doubling, never over TCP; stops once a 100 or 183 arrives;
-      gives up on a silent node and fails over (the example config gives a node 5 s to answer a new INVITE,
+      gives up on a silent node and fails over (the edge's config gives a node 5 s to answer a new INVITE,
       deliberately shorter than 64*T1, while requests relayed to peers or along a dialog get 32 s and fr_inv_timer
       stays 60 s);
       and resends its ACK for each retransmitted final response.
@@ -314,7 +318,7 @@ cases:
     component: proxy
     expect: >
       Over UDP Kamailio resends a relayed BYE at T1, doubling to T2, and keeps resending at T2 after a provisional.
-      It then gives up after 64*T1 (32 s), as these purposes expect: the example config gives every request it
+      It then gives up after 64*T1 (32 s), as these purposes expect: the edge's config gives every request it
       relays to a peer or along a dialog 32 s (it was 5 s); only new calls to nodes and its own probes keep 5 s.
     status: planned
     milestone: M2b
@@ -351,7 +355,7 @@ cases:
       z9hG4bK) gets Kamailio's last response repeated and is not relayed again, until Timer J for BYE.
     status: planned
     milestone: M2b
-    gap: Needs a raw-message sender to retransmit byte-identical requests and requests without RFC 3261 branches.
+    gap: Raw messages are resent only while nothing has come back; needs a resend after the response.
 
   - id: etsi-SIP_CC_PR_TR_SE_V_020
     ref: SIP_CC_PR_TR_SE_V_020, SIP_CC_PR_TR_SE_V_021, SIP_CC_PR_TR_SE_V_022, SIP_CC_PR_TR_SE_V_023
@@ -363,7 +367,7 @@ cases:
       the INVITE ends in 487.
     status: planned
     milestone: M2b
-    gap: Needs a raw-message sender (sipgo always sends RFC 3261 branches).
+    gap: Raw messages run one exchange after another; needs a CANCEL sent while the INVITE is pending.
 
   - id: etsi-SIP_CC_PR_TR_SE_V_024
     ref: >-
@@ -388,9 +392,9 @@ cases:
     component: proxy
     expect: >
       An OPTIONS whose Request-URI is Kamailio's address with no user part gets 200 from Kamailio, with From,
-      Call-ID, CSeq and Via copied and a To tag added (or kept if sent). The example config now answers any
+      Call-ID, CSeq and Via copied and a To tag added (or kept if sent). The edge's config answers any
       OPTIONS with no user part from a peer itself, whatever host it names (the Service name, an unknown address
-      or Kamailio's own IP; verified by hand, Server: kamailio on each), or 503 when no node is active.
+      or Kamailio's own IP; verified by hand), or 503 when no node is active.
     status: partial
     scenarios: [options]
     gap: >
@@ -404,12 +408,12 @@ cases:
     component: proxy
     expect: >
       Recommended only: the 200 carries Allow, Accept, Accept-Encoding, Accept-Language and Supported, and a body
-      unless Accept rules it out. The example config's 200 now carries Allow (INVITE, ACK, BYE, CANCEL, OPTIONS,
+      unless Accept rules it out. The edge's 200 carries Allow (INVITE, ACK, BYE, CANCEL, OPTIONS,
       INFO, UPDATE, REFER, NOTIFY; verified by hand) and none of the others, nor a body: a keepalive answer needs
       no more, and these are only recommended.
     status: planned
     milestone: M2b
-    gap: The runner doesn't record response headers or bodies for OPTIONS.
+    gap: A raw OPTIONS can check the answer's headers, not its body; no scenario does.
 
   - id: etsi-SIP_MG_PR_V_001
     ref: >-
@@ -695,7 +699,7 @@ cases:
       final response (200, 486, with capability headers) counts as an answer.
     status: planned
     milestone: M5
-    gap: Per-peer pinging is M5 config; needs a peer mock that records OPTIONS and their timing.
+    gap: Kamailio, not FreeSWITCH, probes peers (peer-destinations); nothing checks the form or timing of its OPTIONS.
 
   - id: etsi-SIP_MG_OE_V_001
     ref: >-
@@ -751,7 +755,7 @@ cases:
       acceptable syntax but unacceptable session, 488; an unknown Require, 420 with Unsupported.
     status: planned
     milestone: M2b
-    gap: The runner needs hand-set Require, Expires, body headers and Request-URI; some need a raw-message sender.
+    gap: Raw messages can carry these; so far raw-legal-variants checks only a body type (415) and an Accept (406).
 
   - id: etsi-SIP_CC_TE_CE_V_004
     ref: >-
@@ -792,7 +796,7 @@ cases:
       call; the same request arriving by another path (new branch or sent-by) is answered 482.
     status: planned
     milestone: M2b
-    gap: Needs a raw-message sender to retransmit byte-identical and re-branched INVITEs.
+    gap: Raw messages are resent only while nothing has come back, and each exchange has a branch of its own.
 
   - id: etsi-SIP_CC_TE_CE_V_032
     ref: >-
@@ -818,9 +822,11 @@ cases:
     expect: >
       With no ACK, FreeSWITCH resends its 2xx at T1 then 2*T1 and so on, stops after 64*T1, and then ends the call
       with BYE (and the backend leg with it).
-    status: planned
-    milestone: M2b
-    gap: The runner can't withhold the ACK; sipgo's dialog client sends it automatically.
+    status: partial
+    scenarios: [netem-sig-ack-never]
+    gap: >
+      The 200's copies are counted (at least 9 over 32 s) and the BYE timed; the gaps between copies are not
+      checked.
 
   - id: etsi-SIP_CC_TE_CR_V_001
     ref: SIP_CC_TE_CR_V_001, SIP_CC_TE_CR_V_003
@@ -847,7 +853,7 @@ cases:
       Responses copy From, Call-ID, CSeq and Via.
     status: planned
     milestone: M2b
-    gap: Needs hand-built in-dialog BYEs (raw-message sender or sipgo request crafting).
+    gap: Raw messages can carry these outside a call; needs one sent inside an established dialog.
 
   - id: etsi-SIP_CC_TE_CR_V_010
     ref: >-
@@ -887,7 +893,7 @@ cases:
       call; a matching CANCEL with an unknown Require or Proxy-Require still gets 200.
     status: planned
     milestone: M2b
-    gap: Needs a raw-message sender for re-branched and stray CANCELs.
+    gap: Raw messages run one exchange after another; needs a CANCEL sent while the INVITE is pending.
 
   - id: etsi-SIP_CC_TE_SM_V_001
     ref: >-
@@ -924,7 +930,7 @@ cases:
       Accept-Language and Supported, and carries an SDP body unless Accept excludes it.
     status: planned
     milestone: M2b
-    gap: The runner doesn't record OPTIONS response headers or bodies.
+    gap: A raw OPTIONS can check the answer's headers, not its body; no scenario does.
 
   - id: etsi-SIP_MG_TE_V_001
     ref: >-
@@ -949,7 +955,7 @@ cases:
     expect: A request with a method FreeSWITCH doesn't support gets 405 listing the methods it does in Allow.
     status: planned
     milestone: M2b
-    gap: The runner can't send arbitrary methods yet.
+    gap: Behind Kamailio its own 405 answers first (raw-methods-not-allowed); no scenario sends a node one straight.
 
   - id: etsi-SIP_MG_TE_V_014
     ref: SIP_MG_TE_V_014, SIP_MG_TE_V_015, SIP_MG_TE_I_005, SIP_MG_TE_I_007, SIP_MG_TE_I_008
@@ -997,7 +1003,7 @@ cases:
       ends, accepts 200 with the binding list (and a Date), and unregisters with expiry 0.
     status: planned
     milestone: M5
-    gap: Needs a registrar mock (peer mock) that records REGISTERs and grants chosen expiries.
+    gap: The registrar mock keeps bindings, but doesn't record REGISTERs or grant chosen expiries.
 
   - id: etsi-SIP_RG_RT_V_007
     ref: SIP_RG_RT_V_007, SIP_RG_RT_V_018, SIP_RG_RT_V_019, SIP_RG_RT_V_020
@@ -1009,7 +1015,7 @@ cases:
       nonce, digest URI, response) and CSeq one higher.
     status: planned
     milestone: M5
-    gap: Needs a registrar mock that challenges.
+    gap: The registrar mock challenges (peer-mock-challenge); the edge doesn't register with peers yet.
 
   - id: etsi-SIP_RG_RT_TI_001
     ref: >-

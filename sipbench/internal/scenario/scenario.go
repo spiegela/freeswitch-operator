@@ -27,8 +27,8 @@ type Scenario struct {
 	Description string `yaml:"description,omitempty"`
 	// Area groups scenarios in reports, e.g. "basic", "failures", "transfers".
 	Area string `yaml:"area,omitempty"`
-	// Requires lists capabilities the run must provide, or the scenario is skipped: a backend kind ("mock",
-	// "livekit-sip", "runtime"), "esl" (the runner can reach FreeSWITCH's event socket), or an edge feature
+	// Requires lists capabilities the run must provide, or the scenario is skipped: what sits behind the edge ("mock",
+	// "livekit", "ivr"), "esl" (the runner can reach FreeSWITCH's event socket), or an edge feature
 	// such as "codec:g722", "fleet" (the runner can act on the FreeSWITCH fleet and read it; see Actions and
 	// Expect.MediaAddress), or "proxy" (the edge address is Kamailio, not a FreeSWITCH node).
 	Requires []string `yaml:"requires,omitempty"`
@@ -312,7 +312,7 @@ type Call struct {
 	Headers map[string]string `yaml:"headers,omitempty"`
 	// CancelAfterMs sends CANCEL if the call isn't answered within this time.
 	CancelAfterMs int `yaml:"cancelAfterMs,omitempty"`
-	// Steps run after the call is answered: tone, digits, wait, echo, refer, hangup.
+	// Steps run after the call is answered: tone, speech, digits, wait, echo, refer, hangup.
 	Steps []script.Step `yaml:"steps,omitempty"`
 	// DetectHz are the frequencies the caller listens for. Default: every frequency named in expectations,
 	// plus the bench's standard tones.
@@ -1744,8 +1744,8 @@ func validateNameAddresses(n *Name) error {
 	return nil
 }
 
-// NeedsFleet reports whether the scenario needs the runner's fleet: an action acts on it, or a call's media
-// address is checked against it.
+// NeedsFleet reports whether the scenario needs the runner's fleet: an action acts on it, a call's media
+// address is checked against it, it creates Peers, routes or names, or a raw message goes to a node.
 func (s *Scenario) NeedsFleet() bool {
 	for i := range s.Actions {
 		if s.Actions[i].OnFleet() {

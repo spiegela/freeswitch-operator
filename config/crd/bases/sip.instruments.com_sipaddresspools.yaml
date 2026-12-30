@@ -208,7 +208,8 @@ spec:
                         type: object
                       type: array
                     message:
-                      description: message explains a Conflict or Error.
+                      description: message explains a Conflict, Error or Fenced address,
+                        or why a bound one can't be used yet.
                       type: string
                     node:
                       description: node the address is bound to.
@@ -238,8 +239,9 @@ spec:
               conditions:
                 description: |-
                   conditions: Ready (every node running a pod that uses the pool holds one of its addresses, ready to use, and
-                  the provider answered), Degraded (a node is waiting for an address, or an address is in Conflict or Error),
-                  and ProviderAvailable (the pool read its provider on its last pass).
+                  the provider answered), Degraded (the pool isn't Ready: a node is waiting for an address, an address is in
+                  Conflict or Error, or the provider didn't answer), and ProviderAvailable (the pool read its provider on its last
+                  pass).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

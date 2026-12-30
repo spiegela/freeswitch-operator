@@ -1,12 +1,11 @@
-# What the runner may do to the fleet under test, for the scenarios that require "fleet" (drain-mid-call,
-# rolling-update-live-call, bad-config-stops-roll, pool-media-address, node-lost-mid-call, crash-recovers-own-calls,
-# moved-call-in-dialog): read the FreeswitchCluster and roll it, read the KamailioClusters to see whether those
-# dispatching to it hold its list, read its pods' external addresses, evict them or delete them at once, run fs_cli
-# in them, kill a replica of mockivr and read which answered a call (ivr-app-replica-killed), edit the ConfigMaps it
-# reads and put them back, cordon and uncordon nodes, read whether they are ready and unfence them after a failover,
+# What the runner may do to the fleet under test, for the scenarios that require "fleet": read the
+# FreeswitchCluster and roll it, read the KamailioClusters to see whether those dispatching to it hold its list,
+# read its pods' external addresses, evict them or delete them at once, run fs_cli in them, kill a
+# replica of mockivr and read which answered a call (ivr-app-replica-killed), edit the ConfigMaps it reads and put them back, cordon and uncordon nodes, read whether they are ready and unfence them after a failover,
 # and, for "node-blackout", start a pod on an edge node that takes the node off the network for a while (host
 # network, root, NET_ADMIN: a bench-only power, for a namespace that admits privileged pods), read its log and delete
-# it. Only the runner Job uses this account.
+# it; and create and delete the Peers, SIPRoutes, Secrets and DNS names a scenario brings, and renew the edge's
+# certificate. Only the runner Job uses this account.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -87,8 +86,8 @@ subjects:
   - kind: ServiceAccount
     name: sipbench-runner
 ---
-# Nodes are cluster-wide: cordoning one, and reading whether it is ready, are the only cluster-scoped things the
-# runner does.
+# Nodes are cluster-wide: cordoning and unfencing one, and reading whether it is ready, are the only cluster-scoped
+# things the runner does.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

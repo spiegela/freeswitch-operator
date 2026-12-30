@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional check of who Kamailio takes requests from (make check-kamailio-trust): Kamailio in the pinned image, with
+# Functional check of who Kamailio takes requests from (make check-kamailio-trust): Kamailio in the edge's image, with
 # a config make check-kamailio-cfg renders and the permissions address tables it writes beside them, and a client on
 # a Docker network that sends it an OPTIONS keepalive. Any answer (503: there is no FreeSWITCH node) means the source
 # was taken; silence and one log line, that it was dropped.

@@ -222,7 +222,7 @@ type DispatcherNotifier interface {
 	// CloseTLS has Kamailio close its TLS connections to these addresses (ip:port), at route[TLS_PROBE]'s next run:
 	// a Peer's next request then connects with its new profile.
 	CloseTLS(ctx context.Context, addrs []string) error
-	// Suspend turns rules' kill switches on (true) or off at once (htable.seti on kamailioSuspendedTable), ahead of
+	// Suspend turns rules' kill switches on (true) or off at once (htable.sets on kamailioSuspendedTable), ahead of
 	// the route table the kubelet takes a minute or more to update in the pod.
 	Suspend(ctx context.Context, rules map[string]bool) error
 }

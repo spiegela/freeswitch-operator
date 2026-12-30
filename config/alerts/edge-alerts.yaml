@@ -45,8 +45,9 @@ groups:
         annotations:
           summary: "{{ $labels.namespace }}/{{ $labels.fleet }} refuses more than one request a second ({{ $labels.reason }})"
           description: >
-            Malformed requests keep arriving: usually a scanner, sometimes a peer with a broken stack. The Kamailio
-            pods' logs name the sources.
+            Requests keep being refused for one reason: usually a scanner or a peer with a broken stack, sometimes a
+            backend calling numbers no outbound rule allows. docs/metrics.md lists the reasons; the Kamailio pods'
+            logs name the sources.
 
       # Calls out refused at a cap (docs/outbound.md): a fleet's spec.dispatcher.maxOutboundCalls (fleet_limit) or a
       # Peer's spec.maxCalls (peer_limit). A refusal now and then is the cap working; five minutes of them is not.

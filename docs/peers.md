@@ -1,9 +1,11 @@
 # Peers
 
 Built: [what a peer allow-lists](#what-a-peer-allow-lists), [recognising a peer](#recognising-a-peer) by its
-source addresses, and [its destinations](#a-peers-destinations) with their health checks. The rest is the design for the peer features on the [roadmap](../README.md#roadmap), each marked
-planned where it appears. The resources users write for this, and the loop behind them, are in
-[the edge's user API](edge-api.md).
+source addresses, [its destinations](#a-peers-destinations) with their health checks and limits, its
+[number formats, hosts, credentials and REFER handling](#what-48-built), and [TLS](#tls) and [SRTP](#srtp). Not built:
+peers that log in to us (#79), [outbound registrations](#outbound-registrations-planned) (#50) and
+[peers on the inside network](#peers-on-the-inside-network-planned). The resources users write for this, and the loop
+behind them, are in [the edge's user API](edge-api.md).
 
 ## Recognising a peer
 
@@ -35,7 +37,8 @@ spec:
   30 s), so a DNS outage doesn't cut a peer off. sipbench's `peer-by-name` moves a name and checks the Peer follows.
 - **Peers can share sources** when each says how to tell its requests apart, in `spec.match`: a header's value
   (Twilio's tenants, by `X-Twilio-AccountSid`), or prefixes of the called number, the Request-URI user (Zoom's and
-  ElevenLabs' numbers). Headers are checked first, then the longest number prefix. A request from a shared source
+  ElevenLabs' numbers), as the peer writes it: `spec.numbers` applies only once the Peer is known. Headers are
+  checked first, then the longest number prefix. A request from a shared source
   that matches no Peer's rule gets 403 (`rejected_requests_total{reason="unmatched_peer"}`), and keepalives
   (OPTIONS with no user) are still answered. Peers that share must name the same CIDRs: Kamailio takes the first
   subnet a source is in, so a source in two different ones would only ever meet one's rules. sipbench's
@@ -80,18 +83,21 @@ spec:
   priority algorithm: the first one up takes every call, and a `503` or no answer in 5 s moves the call on to the
   next. A conflicted Peer gets none.
 - **Health checks per destination.** Each is probed with OPTIONS every 10 s (flag `8`) unless it says
-  `healthCheck: false`. Two missed probes take it out of rotation, and an answer brings it back. One never probed is
-  never taken out; a call it doesn't answer still moves on to the next.
-- **Probes and calls leave from the address peers allow-list,** Kamailio's public listener (named `public`).
+  `healthCheck: false`. Two missed probes take it out of rotation, and two good answers in a row bring it back (one over
+  TLS): a `2xx`, `403`, `404` or `405`; any other counts as a miss. One never probed is never taken out; a call it
+  doesn't answer still moves on to the next. A TLS Peer's are probed with its own TLS settings
+  ([peers on TLS](tls-srtp.md#peers-on-tls)), and stay inactive until the cluster serves a certificate.
+- **Probes and calls leave from the address peers allow-list,** Kamailio's public listener (named `public`, or
+  `public-tls` for TLS).
 - **`Available`,** in the Peer's `status.parents` entry, says how many destinations are up as Kamailio sees them:
   `2/3 destinations up`, and `False` (`DestinationsDown`) at none. The reconciler reads `dispatcher.list` from each
   active pod every 10 s while the fleet has Peer destinations, and a destination counts as up only if every pod has
   it up. It writes the status only when the count changes, so a flapping destination costs no API writes. The
   operator never probes anything itself.
 - **A gauge per destination.** Kamailio's `kamailio_peer_destination_up{peer,uri}` follows each probed destination,
-  set by the dispatcher's `dst-down` and `dst-up` event routes, and `PeerDestinationsAllDown` fires when all of a
-  Peer's destinations have been down on a pod for a minute ([metrics](metrics.md)); one with an unprobed destination
-  never does.
+  set by the dispatcher's `dst-down` and `dst-up` event routes (a TLS destination's by its own probes), and
+  `PeerDestinationsAllDown` fires when all of a Peer's destinations have been down on a pod for a minute
+  ([metrics](metrics.md)); one with an unprobed destination never does.
 - **Live.** Destinations are rows of the dispatcher list and of the `peer` htable (each Peer's set, each
   destination's Peer), reloaded over JSON-RPC: no restart, no roll.
 - **How a call reaches them:** a SIPRoute rule names the Peer as a backend ([outbound calls](outbound.md)): an
@@ -113,7 +119,7 @@ places:
 
 | | From | Addresses | Ports |
 | --- | --- | --- | --- |
-| Signaling | The active Kamailio, with a standby ready to take its address | `KamailioCluster` `status.signalingAddresses` | `spec.sip.port` (5060), UDP and TCP |
+| Signaling | The active Kamailio, with a standby ready to take its address | `KamailioCluster` `status.signalingAddresses` | `spec.sip.port` (5060), UDP and TCP; with `spec.tls`, `spec.tls.port` (5061), TCP |
 | Media | Each FreeSWITCH node, from its own pool address | `status.media[].addresses`, one entry per fleet in `spec.dispatch` | Each fleet's `spec.rtp` range (16384–32768), UDP |
 
 ```sh
@@ -130,7 +136,9 @@ kubectl get kamailiocluster edge -o jsonpath='{.status.signalingAddresses}{"\n"}
   and keep the old address until each has allowed the new one.
 - **A fleet on node addresses has none to publish.** Its `status.media` entry is empty: its media comes from
   whichever nodes it runs on, which change as nodes are replaced. Put a fleet that peers reach on a pool.
-- **Signaling's name** (the host peers send to, and the name in the certificate) comes with TLS (#53).
+- **Signaling's name,** the host TLS peers send to and the name in the certificate, is the `KamailioCluster`'s
+  `spec.tls.serverName` ([TLS](tls-srtp.md#tls-on-kamailio)). It has to resolve to `status.signalingAddresses`; the
+  operator doesn't manage DNS.
 
 ## Per-peer behaviour
 
@@ -147,12 +155,14 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
 | Logging in to us, or registering to us | `auth` with credentials from a Secret, `registrar` (#79) |
 | A digest challenge the edge answers itself, rather than passing it back to the caller (built) | `uac_auth()` with the peer's credentials, from a Secret |
 | REFER handled at the edge, or passed on to the peer (the flag: built) | Per-peer flag, sent to FreeSWITCH in a header (below) |
-| Reached on the inside network (a VPN), with no NAT | [Inside network](#peers-on-the-inside-network) |
-| Inbound calls only after registering | [Outbound registrations](#outbound-registrations) |
+| Signaling over TLS, with its own CA, name check and ciphers (built) | A `tls` client profile per peer ([below](#tls)) |
+| Calls carrying SRTP (built) | Kamailio shapes the SDP per peer ([below](#srtp)) |
+| Reached on the inside network (a VPN), with no NAT | [Inside network](#peers-on-the-inside-network-planned) (planned) |
+| Inbound calls only after registering | [Outbound registrations](#outbound-registrations-planned) (planned) |
 
-- **Everything reloads live.** Peer data lives in `db_text` tables the operator renders: `permissions` addresses
-  (built), `dialplan` rules, `uac` registrations, and an `htable` for per-peer flags and digest credentials. Each
-  reloads over JSON-RPC, so none of it restarts the fleet.
+- **Everything reloads live.** Peer data lives in `db_text` tables the operator renders: `permissions` addresses,
+  `dialplan` rules, an `htable` each for per-peer flags and digest credentials, and, planned, `uac` registrations.
+  Each reloads over JSON-RPC, as the TLS profiles (`tls.cfg`) do, so none of it restarts the fleet.
   `uac_auth()` reads credentials from AVPs filled from that htable, with no static `credential` parameter. The #44
   spike checked all of this against sipbench's peer mock, and found what the build has to get right
   ([below](#what-the-44-spike-settled)).
@@ -167,6 +177,23 @@ peer. What peers need in practice, and the Kamailio feature that covers each:
   `X-Edge-Refer: edge|pass` (built: on a call from the peer, and on the peer's answer to a call to it).
   FreeSWITCH's dialplan reads them. With `edge`, it places the transfer itself; with `pass`, it passes the REFER on
   to the peer ([transfers](transfers.md)). Toward a peer, Kamailio removes them again.
+
+### TLS
+
+`spec.transport` (`UDP`, `TCP` or `TLS`) is the transport to the peer's destinations; unset, each destination's URI
+decides. With `TLS`, a request from the peer over anything else is refused (`403 TLS Required`), and `spec.tls` says how
+its certificate is checked when the edge connects to it: `serverName`, `caSecretRef`, `verify` (`Full`, the default,
+`ChainOnly` or `None`) and `ciphers`. The `KamailioCluster` needs `spec.tls`, with a certificate, first.
+
+```yaml
+spec:
+  transport: TLS
+  tls:                             # optional: by default, the public roots and the destination's host
+    serverName: sbc.pbx-a.example
+    caSecretRef: {name: pbx-a-ca}
+```
+
+[Peers on TLS](tls-srtp.md#peers-on-tls) has the rest, with the conditions to look for.
 
 ### SRTP
 
@@ -200,12 +227,12 @@ FreeSWITCH config of your own needs.
   them too: `requestURI` in its Refer-To, `from` in its Referred-By, with the Refer-To's headers (an embedded
   `User-to-User`) kept ([transfers](transfers.md#passed-to-the-peer)).
 - **`spec.authSecretRef`**: the operator copies the Secret's `username`, `password` and optional `realm` into the
-  `cred` htable, in the fleet's own Secret (`<kc>-kamailio-credentials`), never its ConfigMap; status and the
-  reload check carry only keyed digests. Kamailio answers the peer's first 401 or 407 to a call, or to a request
-  inside one, with `uac_auth()`; FreeSWITCH never sees it. A missing Secret or key sets `ResolvedRefs` False on
-  the Peer's parent, and the challenge is passed back as before. The operator reads the Secret straight from the
-  API server (its cache holds only the Secrets it labels), and again every minute while a Peer names one: a changed
-  password reaches Kamailio within a minute.
+  `cred` htable, in the fleet's own Secret (`<kc>-kamailio-credentials`), never its ConfigMap; status carries only a
+  hash keyed with the fleet's token, and a failed reload check logs short digests, not passwords. Kamailio answers the
+  peer's first 401 or 407 to a call, or to a request inside one, with `uac_auth()`; FreeSWITCH never sees it. A
+  missing Secret or key sets `ResolvedRefs` False on the Peer's parent, and the challenge is passed back as before.
+  The operator reads the Secret straight from the API server (its cache holds only the Secrets it labels), and again
+  every minute while a Peer names one: a changed password reaches Kamailio within a minute.
 - **`spec.refer`** (`Edge`, the default, or `Pass`) is the `X-Edge-Refer` value above. With `Pass`,
   `spec.referAtEdge.prefixes` lists the E.164 prefixes whose transfers the edge places all the same, for a peer that
   takes a REFER to its own extensions but not to the PSTN.
@@ -217,8 +244,10 @@ FreeSWITCH config of your own needs.
 All of it is table data: adding or changing a Peer, its Secret or a fleet's format reloads the `peer`, `cred` and
 `dialplan` tables with no Kamailio restart. `kubectl sip` doesn't apply a Peer's number format yet: it shows what
 the routes see after it.
-- **FreeSWITCH keeps only its own config:** its profiles and the ACL of who may reach it, reloaded with `reloadxml`
-  and `reloadacl` rather than a roll.
+
+**FreeSWITCH keeps only its own config:** its profiles and dialplan, where an edit rolls the fleet
+([configuration](freeswitch-fleet.md#configuration-from-configmaps)), and the ACLs of who may reach it, which each pod
+reloads in place (`reloadacl`).
 
 ## Outbound registrations (planned)
 

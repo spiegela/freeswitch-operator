@@ -1,5 +1,6 @@
 -- The call tracer's call detail records (docs/cdr.md): one row per call, keyed by its trace ID. The tracer applies
--- this at start (-cdr-postgres-migrate) and records it in cdr_migrations; a DBA can apply it by hand instead.
+-- this before its first write (-cdr-postgres-migrate) and records it in cdr_migrations; a DBA can apply it by hand
+-- instead.
 -- record holds the whole record as docs/cdr.schema.json gives it; the columns beside it are the ones worth an index
 -- or a quick filter.
 CREATE TABLE IF NOT EXISTS cdr (

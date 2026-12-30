@@ -106,8 +106,8 @@ containers:
 ```
 
 Run one replica: a call's messages must all reach the same tracer. Behind a Service, the edge reaches it by name.
-It keeps calls in memory (`-max-calls`, 20,000 by default) and loses those in progress when it restarts, flushing
-them as it stops.
+`-otlp-endpoint` defaults to `$OTLP_TRACES_ENDPOINT`. The tracer keeps calls in memory (`-max-calls`, 20,000 by default)
+and loses those in progress when it restarts, flushing them as it stops.
 
 **Metrics** at `/metrics`: `call_tracer_hep_packets_total{result}`, `call_tracer_sip_messages_total{result}`,
 `call_tracer_webhooks_total{result}`, `call_tracer_calls_total{end}`, `call_tracer_active_calls`,

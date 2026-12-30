@@ -25,8 +25,9 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          SIPRoute picks where calls go by the number dialled, and the Peer they came from: the FreeSWITCH fleet, a rewrite of
-          the number, headers for FreeSWITCH, or a refusal. Shaped like Gateway API's HTTPRoute.
+          SIPRoute picks where calls go by the number dialled, and the Peer or fleet they came from: the FreeSWITCH fleets or,
+          for a fleet's calls out, the Peers, a rewrite of the number, headers for FreeSWITCH, or a refusal. Shaped like
+          Gateway API's HTTPRoute.
         properties:
           apiVersion:
             description: |-
@@ -130,7 +131,7 @@ spec:
                       x-kubernetes-list-type: map
                     filters:
                       description: 'filters, applied in order to a matching call:
-                        RewriteNumber, SetHeader, or Reject (alone).'
+                        RewriteNumber, SetHeader, SetCallerID, or Reject (alone).'
                       items:
                         description: SIPRouteFilter is one step a matching call goes
                           through. The field named by type is set, and only it.

@@ -9,8 +9,9 @@ spec:
   # An active and a standby: two replicas for the one signaling address peers allow-list. The pod that holds it
   # serves; the other waits for it, and takes it over when the active's node is lost (spec.failover).
   replicas: 2
-  # Kamailio 6.0.8, multi-arch, with /bin/sh, wget and nc. Pin by digest.
-  image: ghcr.io/kamailio/kamailio-ci:6.0-alpine@sha256:b3f60a1d3f3dd0602cb750859c2ac1458ae4159d0678ab31b22f6c598f8eca9f
+  # The project's own: Kamailio 6.0.8 (kamailio-ci's image, amd64 and arm64) with the tls module patched to check the
+  # name on a peer's certificate, which spec.tls needs (images/kamailio). Pin by digest.
+  image: ghcr.io/spiegela/kamailio:latest
   nodeSelector:
     node-role.example.com/sip-proxy: "true"
   tolerations:
@@ -35,6 +36,14 @@ spec:
   dispatch:
     - freeswitchCluster: edge
   reloadDelaySeconds: 75
+  # SIP over TLS for peers (docs/tls-srtp.md). The certificate is a kubernetes.io/tls Secret, or cert-manager's, with
+  # an issuer named in this resource's annotations (cert-manager.io/cluster-issuer).
+  # tls:
+  #   serverName: sbc.example.com
+  #   certificateSecretRef: {name: edge-sip-tls}
+  # Refuse Peers without SRTP, unless they say why (spec.media.plainRTPReason).
+  # media:
+  #   minimumEncryption: Required
   # Who may send requests: the Peers that name this cluster in parentRefs (sip_v1alpha1_peer.yaml), and the fleets
   # above. The rest are dropped unanswered. With no Peers every source is taken. (spec.trustedPeers, deprecated, still
   # works: each entry is taken as a Peer of its name would be.)

@@ -5,7 +5,8 @@ sketch in [the edge's user API](edge-api.md#siproute) and follows the pattern th
 typed resources rendered into Kamailio as `db_text` tables, reloaded over JSON-RPC by the table loop, with no route
 block written per route and no FreeSWITCH XML. Built (#31): the resource, its status and admission, the `route` and
 `dialplan` tables, `kubectl sip route`, and the sipbench scenarios, with `FreeswitchCluster` backends. #51 added
-`Peer` backends, per-route credentials and the outbound direction ([outbound calls](outbound.md)).
+`Peer` backends, per-route credentials, `suspended` and the outbound direction ([outbound calls](outbound.md)), and #58
+[IVR applications](ivr.md#sending-a-number-to-an-application) as what a route can name.
 The [review's decisions](#decided-in-review) are recorded at the end.
 
 ## Decisions
@@ -46,7 +47,7 @@ spec:
     - user: {exact: "SUPPORT"}               # a name a customer trunk dials
     filters:
     - type: RewriteNumber
-      rewriteNumber: {regex: '^\+1(\d{10})$', replacement: '+1\1'}
+      rewriteNumber: {regex: '^\+1(\d{10})$', replacement: '1\1'}
     - type: SetHeader
       setHeader: {name: X-Edge-Assistant, value: support}
     backendRefs:                             # in failover order
@@ -75,11 +76,15 @@ status:
 - **`RewriteNumber`** rewrites the Request-URI user once the rule is chosen; matching uses the number before it.
   One per rule. The replacement is the whole new number, with `\1`..`\9` for the regex's groups (Kamailio's
   `dialplan` semantics); a number the regex doesn't match is left as it is. It is the escape hatch for what a Peer's `numbers` enum can't say.
-- **`SetHeader`** adds an `X-Edge-*` header to the request, for the one fixed FreeSWITCH extension (or a peer) to act
-  on: the [driver](#why) is choosing an AI assistant by the number dialled. The edge's own headers (`X-Edge-Peer`,
-  `X-Edge-Route`, and each Peer flag header) can't be set. Kamailio already strips every `X-Edge-*` a peer sends, so
-  a route's header can't be forged.
+- **`SetHeader`** adds an `X-Edge-*` header to the request, for the one fixed FreeSWITCH extension to act on: the
+  [driver](#why) is choosing an AI assistant by the number dialled, and `X-Edge-App` names an [IVR
+  application](ivr.md#sending-a-number-to-an-application). `X-Edge-Peer` and `X-Edge-Route` can't be set, and the
+  edge's other headers (`X-Edge-Refer`, `X-Edge-To-Peer`, `X-Edge-Transfer`) aren't for a route to set either, though
+  admission doesn't refuse them. Kamailio strips every `X-Edge-*` a peer sends, so a route's header can't be forged,
+  and strips them toward peers.
 - **`Reject`** answers with the code (400–699) and nothing else: no backends, no other filters.
+- **`suspended: true`** on a rule is its kill switch: new calls it matches, inbound or outbound, get
+  `403 Route Suspended` ([kill switch](outbound.md#default-deny-dialling-codes-and-the-kill-switch)).
 - **Every routed call carries `X-Edge-Route: <route>/<rule>`,** so FreeSWITCH, call tracking and the logs know
   which rule chose its path.
 
@@ -89,7 +94,7 @@ For one call, the first of these that holds picks the rule:
 
 1. an exact user match over any prefix;
 2. the longer prefix;
-3. a match with `fromPeer` over one without;
+3. a match with `fromPeer` over one without (outbound, `fromBackend` with a `fleet` over one for any fleet);
 4. the older route (creation time, then name); within one route, the earlier rule.
 
 Two matches equal on 1–3 (same direction, same `fromPeer`, same user or prefix) conflict. The one that loses by 4
@@ -105,7 +110,7 @@ Per parent, as Gateway API's route status and the Peer's `status.parents`:
 | Condition | `False` / `True` means |
 | --- | --- |
 | `Accepted` | `False` (reason `NothingRouted`): not one match of the route is in the parent's tables (all conflict, a regex doesn't compile, or every `fromPeer` fails). The message says which. |
-| `ResolvedRefs` | `False` (reason `RefNotResolved`): a `backendRef` or `fromPeer` doesn't resolve: a `FreeswitchCluster` not in the parent's `spec.dispatch` (its nodes aren't in the dispatcher list or `status.media` otherwise), or a `fromPeer` that isn't an accepted Peer or `spec.trustedPeers` entry of the parent. The message names each. |
+| `ResolvedRefs` | `False` (reason `RefNotResolved`): a `backendRef` or `fromPeer` doesn't resolve: a `FreeswitchCluster` not in the parent's `spec.dispatch` (its nodes aren't in the dispatcher list or `status.media` otherwise), a `fromPeer` that isn't an accepted Peer or `spec.trustedPeers` entry of the parent, a `Peer` backend that isn't an accepted Peer of the parent with destinations, a `fromBackend.fleet` that isn't dispatched, or an `authSecretRef` Secret that is missing or lacks a username or password. The message names each. |
 | `Conflicted` | `True`: one or more of its matches lost to another route's. |
 
 - **An unresolved backend is dropped from the failover list, never replaced.** A rule left with no backend answers
@@ -118,11 +123,14 @@ Per parent, as Gateway API's route status and the Peer's `status.parents`:
 
 CRD validation (OpenAPI and CEL, as the existing CRDs do; the project runs no webhook):
 
-- 1–16 `parentRefs`, 1–64 rules, 1–32 matches and 0–8 `backendRefs` per rule; rule names unique and DNS labels.
+- 1–16 `parentRefs`, 1–64 rules, 1–32 matches, 0–8 filters and 0–8 `backendRefs` per rule; rule names unique and DNS
+  labels.
 - A match has exactly one of `number` and `user`. `prefix`: `^\+?[0-9]{1,15}$`. `exact`: `^[A-Za-z0-9+._-]{1,32}$`.
 - A rule has `backendRefs` or a `Reject`, not both; a `Reject` is its only filter; at most one `RewriteNumber`.
 - `SetHeader` name `^X-Edge-[A-Za-z0-9-]{1,32}$` and not a reserved one; value up to 128 characters, no CR or LF.
 - `Reject` code 400–699.
+- A rule's matches are all inbound or all outbound (`fromBackend`), its backends all fleets or all Peers, and an
+  outbound rule has a `SetCallerID` or a `Reject` ([outbound calls](outbound.md#routes-to-peers)).
 
 What CEL can't check, the controller does, and reports in `Accepted`: the regex compiles (with Go's `regexp`,
 RE2, which accepts a subset of what Kamailio's PCRE does, so a regex that passes runs the same in both) and has every
@@ -140,10 +148,15 @@ retry.
 | --- | --- |
 | `in::<peer>::u::<user>`, `in::*::u::<user>` | rule ID: an exact user, from that peer or from any |
 | `in::<peer>::p::<prefix>`, `in::*::p::<prefix>` | rule ID: a prefix |
-| `r::<id>::ds` | the backends as a `ds_select_routes` rule string (`1=4;2=4`): the fleets' sets (the Peers' from #49) |
+| `r::<id>::ds` | the backends as a `ds_select_routes` rule string (`1=4;2=4`): the fleets' sets |
+| `r::<id>::p::<n>` | a `Peer` backend's name, in failover order (#51), in place of `ds` |
 | `r::<id>::reject`, `r::<id>::reason` | the code and reason phrase (`Rejected`, or `No Backend Available` for 503) |
 | `r::<id>::dp` | the rule's `dialplan` ID |
 | `r::<id>::h::<n>` | `Name: value`, one per `SetHeader` |
+| `r::<id>::suspended` | set while the rule is suspended |
+| `out::<set>::u::<user>`, `out::<set>::p::<prefix>` | an outbound match (#51): `<set>` is the fleet's dispatcher set or `*`, then `~<code>` with a dial code |
+| `oc::<set>::<code>` | a dial code that some outbound rule names |
+| `r::<id>::cid::<number>`, `cidd`, `cidv`, `cidx` | `SetCallerID`: each number allowed, the default, and how transfers are treated |
 
 The rule ID is `<route>/<rule>`, which is also the `X-Edge-Route` value. Only the winning match of a conflict gets
 a key, so the table never has to choose.
@@ -161,8 +174,9 @@ back until `dialplan` is loaded everywhere), so a new key never names a `dpid` t
 exact:   $sht(route=>in::$avp(peer)::u::$rU), then in::*::u::$rU
 prefix:  for n = len($rU) down to 1 (at most 16):
              $sht(route=>in::$avp(peer)::p::<first n>), then in::*::p::<first n>
-found:   reject → sl_send_reply; else dp_translate, append the headers and X-Edge-Route,
+found:   suspended or reject → sl_send_reply; else dp_translate, append the headers and X-Edge-Route,
          ds_select_routes($sht(route=>r::<id>::ds), "0") and on into today's failover
+         (a rule to a Peer: X-Edge-To-Peer, and spec.dispatch's sets)
 none:    today's path, spec.dispatch
 ```
 
@@ -182,7 +196,7 @@ A `kubectl` plugin, `kubectl sip route`, that answers from the API before any ca
 ```sh
 go build -o ~/bin/kubectl-sip ./cmd/kubectl-sip
 kubectl sip route edge --number +15550101234 --from carrier-a
-# +15550101234 from carrier-a: support-line/main (number prefix +1555010)
+# +15550101234 from carrier-a: support-line/main (number prefix +1555010 from carrier-a)
 #   number: 15550101234 (^\+1(\d{10})$ -> 1\1)
 #   headers: X-Edge-Route: support-line/main; X-Edge-Assistant: support
 #   backends, in failover order: edge-east, edge-west
@@ -194,6 +208,8 @@ kubectl sip route edge --number +15550101234 --from carrier-a
   `status.tables` tells it whether the pods hold them yet, and `status.sets` names each set's fleet.
 - Anyone who can read the `KamailioCluster` and ConfigMaps in its namespace can run it; it needs no access to the pods.
 - A call that matches nothing gets `no route matches; spec.dispatch: ...`.
+- `--from-fleet <FreeswitchCluster>` in place of `--from` asks about a call a backend places through that fleet
+  ([outbound calls](outbound.md)). `-n`, `--context` and `--kubeconfig` work as `kubectl`'s do.
 
 ## What later stories need from this
 
@@ -203,11 +219,13 @@ kubectl sip route edge --number +15550101234 --from carrier-a
 - **#51 per-route credentials (moved from #48, which built a Peer's own; built):** `authSecretRef` on a Peer `backendRef` renders into the `cred` htable (from the
   Secret) under the rule ID, read before the Peer's own credentials when answering a 401 or 407. The rule ID rides
   in `X-Edge-Route`, which FreeSWITCH's fixed extension copies to its outbound leg, so the edge knows it there.
-- **#52 transfers:** nothing new. A transfer FreeSWITCH places is an outbound call, routed by #51's rules; Refer-To
-  is written in the peer's format by #48.
-- **#49 Peer destinations:** a `Peer` backend needs the Peer's dispatcher set, from 100 up. #31 leaves `kind` in
-  `backendRefs` (its enum `FreeswitchCluster` only), so adding `Peer` is an enum value and a resolver, not an API
-  change. With question 1's answer, "four numbers from one peer to a voice AI peer" also needs #51's outbound path.
+- **#52 transfers (built, [transfers](transfers.md)):** a transfer FreeSWITCH places for a backend is an outbound call,
+  routed by #51's rules, and one a peer's REFER asked for goes by the inbound rules, as a call from that peer;
+  `SetCallerID.transfers` (`Caller`, the default, or `Rule`) says whose number a transfer shows. Refer-To is written
+  in the peer's format by #48.
+- **#49 Peer destinations (built):** a `Peer` backend needs the Peer's dispatcher set, from 100 up. #31 left `kind` in
+  `backendRefs` (its enum `FreeswitchCluster` only), so adding `Peer` was an enum value and a resolver, not an API
+  change. With question 1's answer, "four numbers from one peer to a voice AI peer" also needed #51's outbound path.
 
 ## sipbench
 

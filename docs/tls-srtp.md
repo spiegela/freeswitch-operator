@@ -1,10 +1,11 @@
 # TLS and SRTP
 
-Design for SIP over TLS (#53) and SRTP toward the peers that require it (#54). They are designed together because
-SRTP's keys travel in the SDP, which only TLS keeps private. They are built as two PRs, TLS first
-([below](#how-the-build-splits)). [What the SRTP checks found](#what-the-srtp-checks-found) changed how SRTP is done. This design builds on [Peers](peers.md), [routes](routes.md) and #51's
-[outbound calls](outbound.md) (PR #104, in review), which changed the Peer type, Kamailio's routing and FreeSWITCH's
-backend profile. The review's [decisions](#decided-in-review), with their reasons, are recorded at the end.
+Design for SIP over TLS (#53) and SRTP toward the peers that require it (#54), both built. They were designed together
+because SRTP's keys travel in the SDP, which only TLS keeps private. [What the checks found](#what-the-checks-found)
+changed how each is done. The design builds on [Peers](peers.md), [routes](routes.md) and #51's [outbound
+calls](outbound.md). Not built: the [`sips:` handling](#tls-on-kamailio), the [metric of open TLS
+connections](#status-metrics-and-alerts), and a few [sipbench scenarios](#sipbench). The review's
+[decisions](#decided-in-review), with their reasons, are recorded at the end.
 
 Why now: an enterprise PBX peer that requires both TLS and SRTP is the next trunk to move, and every outside peer
 live on the deployment this edge replaces uses TLS with SRTP. #53 and #54 gate moving any of those trunks. Carrier
@@ -75,13 +76,13 @@ spec:
 - **The Secret is the source.** Any `kubernetes.io/tls` Secret in the cluster's namespace will do: one a person
   writes, a `Certificate` of the deployment's own writes, or the operator's `Certificate` writes when an issuer is
   named ([below](#cert-manager)). The CA is the deployment's choice ([decision 1](#decided-in-review)).
-- **The operator checks the certificate before any pod sees it.** It parses `tls.crt` and `tls.key` and checks that
-  the key matches, that the leaf names `serverName`, that it is in date, and that the chain is complete: every
-  certificate after the leaf signs the one before it, and the last one is issued by a root, not by an intermediate
-  that's missing. Only a certificate that passes is copied into the fleet's Secret (`<name>-kamailio-credentials`,
-  beside the `cred` table), which the pods mount. A bad one sets `CertificateReady=False`, naming the problem, and
-  the pods keep the last good one. So an incomplete chain or a wrong name is never served, even by a pod that
-  restarts.
+- **The operator checks the certificate before any pod sees it.** It parses `tls.crt` and `tls.key` and checks that the
+  key matches, that the leaf names `serverName` and every one of `dnsNames`, that it is in date, and that the chain is
+  complete: every certificate after the leaf signs the one before it, and the last one is issued by a root, not by an
+  intermediate that's missing. Only a certificate that passes is copied into the fleet's Secret
+  (`<name>-kamailio-credentials`, beside the `cred` table), which the pods mount. A bad one sets
+  `CertificateReady=False`, naming the problem, and the pods keep the last good one. So an incomplete chain or a wrong
+  name is never served, even by a pod that restarts.
 - **Rotation drops nothing.** When the Secret changes and passes the checks, the operator writes the new copy. Once
   `reloadDelaySeconds` have passed (the kubelet's time to update the mounted files), it calls `tls.reload` on every
   ready pod over JSON-RPC, and repeats every 10 s until each pod has loaded it, as the table loop does. `tls.reload`
@@ -145,8 +146,8 @@ The certificate's names come from the spec, as an Ingress's come from its `tls.h
 - **A value that fails its check** sets `CertificateReady=False` (reason `InvalidAnnotation`), naming the key and
   value, with a `Warning` event. The operator then leaves its `Certificate` as it was, so a working one keeps renewing
   while the annotation is fixed.
-- **Annotations aren't spec,** so a change to them doesn't bump the cluster's generation. The controller's predicate
-  lets annotation changes through as well as generation changes. CEL can't check annotations, so the controller does.
+- **Annotations aren't spec,** so a change to them doesn't bump the cluster's generation. The controller therefore
+  watches every change to the cluster, not only its generation. CEL can't check annotations, so the controller does.
 - **cert-manager's own shims never act on a `KamailioCluster`,** so there is only ever one `Certificate` maker.
 
 - **With an issuer annotation, the operator creates and owns a `Certificate`** named `<name>-kamailio-tls`, in the
@@ -159,8 +160,9 @@ The certificate's names come from the spec, as an Ingress's come from its `tls.h
   the cluster does. Edits to it are put back on the next reconcile.
 - **The rest of the pipeline doesn't change.** The Secret cert-manager writes goes through the same checks, copy,
   `tls.reload`, expiry watch and `IssuerChanged` event as a Secret written by hand. The `Certificate`'s own `Ready`
-  condition, when false, is copied into `CertificateReady`'s message (an ACME order still pending, an issuer that
-  doesn't exist), so `kubectl get kamailiocluster` says why no certificate has arrived.
+  condition, when false and the Secret has no good certificate, is copied into `CertificateReady`'s message (an ACME
+  order still pending, an issuer that doesn't exist), so `kubectl get kamailiocluster` says why no certificate has
+  arrived.
 - **Without an issuer annotation, it works as before.** The edge reads a Secret someone else writes, and the operator
   creates no `Certificate`. When the annotation is removed, the operator deletes its `Certificate`, and the Secret
   stays (unless
@@ -211,8 +213,8 @@ listen=tls:BIND_ADDR:5061 advertise sbc.example.com:5061 name "public-tls"
 - **No listener until a certificate is served.** Kamailio won't start with a TLS server domain that has no
   certificate, so the `public-tls` listener and the TLS routes are rendered into the config only once the operator
   serves one. Until then a TLS Peer's destinations are listed inactive.
-- **A `sips:` Request-URI** is taken over TLS only. Kamailio rewrites it to `sip:` toward the node, because the hop to
-  FreeSWITCH is UDP.
+- **A `sips:` Request-URI: not built.** The design took one over TLS only and rewrote it to `sip:` toward the node,
+  because the hop to FreeSWITCH is UDP. As built, Kamailio takes one over any transport and leaves the scheme as it is.
 
 ## Peers on TLS
 
@@ -259,11 +261,11 @@ spec:
   destination at the same address and port use one connection, opened with whichever Peer's profile connected first.
   Both Peers get a `TLSConnectionShared` condition naming the address and the other Peer. Give them one Peer, or
   the same TLS settings.
-- **`verify`** checks the certificate the peer presents when the edge connects to it. `Full` checks the chain and
-  the name (`serverName`, or the destination's host). `ChainOnly` checks the chain alone, for a destination given by
-  address whose certificate names something else. `None` skips the check, and the Peer gets a `Warning` condition
-  that says so. A destination whose certificate fails the check can't be connected to, so its probes fail and it
-  goes out of rotation like a dead one: the call fails over to the next destination or Peer, and `Available` and
+- **`verify`** checks the certificate the peer presents when the edge connects to it. `Full` checks the chain and the
+  name (`serverName`, or the destination's host). `ChainOnly` checks the chain alone, for a destination given by address
+  whose certificate names something else. `None` skips the check, and the Peer gets `TLSVerification=False`, which says
+  so. A destination whose certificate fails the check can't be connected to, so its probes fail and it goes out of
+  rotation like a dead one: the call fails over to the next destination or Peer, and `Available` and
   `kamailio_peer_destination_up` show it. This is the "peer with a bad certificate is refused" case.
 - **`caSecretRef`** replaces the public roots for that Peer. A private CA trusts only itself, so a peer that uses
   one is pinned to it. Without it, the Peer trusts the public roots in the image, looked up in their directory
@@ -289,14 +291,13 @@ configurable per peer, and need not be).
   the `KamailioCluster`'s `TLSLegacyCiphers` condition (`True`, with the Peers that asked for it), so it is visible
   and is removed when its last Peer goes ([decision 3](#decided-in-review)).
 - **`AES256-SHA` has no forward secrecy, and that reaches the SRTP keys.** With RSA key exchange, anyone who records
-  that Peer's TLS and later gets the edge's private key can read the SIP, so the SDES keys in it, so the recorded
-  audio. The operator's `Certificate` makes a new key on every renewal (`rotationPolicy: Always`), which bounds a
-  leaked key to the calls of one certificate's life, as long as old keys don't outlive it elsewhere (etcd backups,
-  copies of the Secret; #64's `docs/data-handling.md` lists them). A shorter `cert-manager.io/duration` narrows it
-  further while such a Peer exists. A Peer whose `ciphers` include a suite without forward secrecy and whose
-  `media.encryption` isn't `None` gets `TLSForwardSecrecy=False`, naming the suite, and `TLSLegacyCiphers`'s message
-  says so. The fix is the peer moving to ECDHE. Until then the condition is the record that the risk is known
-  ([decision 17](#decided-in-review)).
+  that Peer's TLS and later gets the edge's private key can read the SIP, so the SDES keys in it, so the recorded audio.
+  The operator's `Certificate` makes a new key on every renewal (`rotationPolicy: Always`), which bounds a leaked key to
+  the calls of one certificate's life, as long as old keys don't outlive it elsewhere (etcd backups, copies of the
+  Secret; #64's `docs/data-handling.md`, not written yet, is to list them). A shorter `cert-manager.io/duration` narrows
+  it further while such a Peer exists. A Peer whose `ciphers` include a suite without forward secrecy and whose
+  `media.encryption` isn't `None` gets `TLSForwardSecrecy=False`, naming the suite. The fix is the peer moving to ECDHE.
+  Until then the condition is the record that the risk is known ([decision 17](#decided-in-review)).
 
 ## Requests back over the peer's connection
 
@@ -305,7 +306,7 @@ back over it. Its Contact names where it listens, which may be a private address
 `;alias` in its Via (RFC 5923), Kamailio's `tcp_accept_aliases` reuses the connection. Several trunks send no
 `;alias`, so the edge can't rely on it:
 
-- **The connection is written into the Contact.** On a request or reply from a TLS or TCP Peer, Kamailio adds the
+- **The connection is written into the Contact.** On a request or reply that came over TLS, Kamailio adds the
   connection it came on to the Contact URI (`nathelper`'s `set_contact_alias()`: `;alias=<ip>~<port>~<proto>`).
   FreeSWITCH stores that Contact as the dialog's remote target. On FreeSWITCH's in-dialog request toward the peer,
   `handle_ruri_alias()` turns it back into the destination, and the request goes over the same connection. This
@@ -407,8 +408,9 @@ across Peers with different settings. So the SDP is shaped where the Peer is kno
 - **In-dialog offers follow the same rule** (re-INVITE, UPDATE, the re-INVITE recovery sends, an offer in a 200). The
   dialog's Peer is in its Record-Route (`;ep=`, as now). FreeSWITCH's later offers in a call have one section, the
   negotiated one, and stay as they are. T.38 fax has no SRTP, so a `Required` Peer's calls can't switch to it.
-- **Counted:** refusals as `rejected_requests_total{reason="srtp_required"}`, and every call per Peer as SRTP or plain
-  in `kamailio_media_calls_total{peer, media}` ([media policy](#media-policy)).
+- **Counted:** refusals as `rejected_requests_total{reason="srtp_required"}` (or `srtp_suite`, for a peer's offer whose
+  keys are all for suites the edge doesn't have: `488 SRTP Suite Not Supported`), and every call per Peer as SRTP or
+  plain in `kamailio_media_calls_total{peer, media}` ([media policy](#media-policy)).
 
 **A FreeSWITCH config of your own needs** that variable on every bridge toward Kamailio: calls backends place, inbound
 rules' calls to a Peer, transfers, and an IVR application's (exported before `httapi`). Without it, `None` Peers work
@@ -433,8 +435,7 @@ Peer's SRTP shaping like any other request from a node.
 - **A Kamailio failover or roll** closes every TLS connection the old pod held. Peers that connect to us reconnect to
   the same address, now on the standby. The edge reconnects to Peers' destinations on its next request. Calls that
   were up keep their media, which never runs through Kamailio, and their in-dialog requests follow
-  [the latest connection](#requests-back-over-the-peers-connection). sipbench's `proxy-node-lost-mid-call` runs over
-  TLS too.
+  [the latest connection](#requests-back-over-the-peers-connection). sipbench's `tls-proxy-node-lost` checks it.
 - **A drain** is unchanged: it waits for transactions, not connections. Connections close when the pod stops, and
   peers reconnect.
 - **Address pools:** `public-tls` is on the pool's bind address, as `public` is. A pool on 1:1 NAT (an Elastic IP)
@@ -449,7 +450,7 @@ Peer's SRTP shaping like any other request from a node.
 - **Stored keys are handled like recorded audio.** A Homer store, and FreeSWITCH's tracked rows (which hold each
   leg's keys for [recovery](#recovery)), can decrypt any SRTP someone captured. They get the access control and
   retention recorded audio would. Tracked rows go when the call ends (#64). A Homer store's retention is the
-  deployment's, and #64's `docs/data-handling.md` lists it with every other place keys are kept
+  deployment's, and #64's `docs/data-handling.md` (not written yet) is to list it with every other place keys are kept
   ([decision 18](#decided-in-review)).
 
 ## What a peer must allow
@@ -468,25 +469,26 @@ On top of [what a peer allow-lists](peers.md#what-a-peer-allow-lists) and
 ## Status, metrics and alerts
 
 - **`KamailioCluster` status:** `status.tls` (`notAfter`, `dnsNames`, and the served chain's subjects, issuers and
-  fingerprints), `CertificateReady` (reasons include `CertManagerMissing`, `InvalidAnnotation`, and the
-  `Certificate`'s own when it isn't `Ready`), `CertificateAnnotations` (`UnsupportedAnnotation`),
-  `CertificateConflict`, `TLSLegacyCiphers`, and `status.tables` gains `tls` (the hash of the `tls.cfg` copy each pod
-  loaded, [below](#what-the-checks-found)).
+  fingerprints), `CertificateReady` (reasons when it's false include `CertManagerMissing`, `InvalidAnnotation`,
+  `SecretNotFound`, `CertificateInvalid`, and `CertificateNotReady` with the `Certificate`'s own reason in the message),
+  `CertificateAnnotations` (`UnsupportedAnnotation`), `CertificateConflict`, `TLSLegacyCiphers`, and `status.tables`
+  gains `tls` (the hash of the `tls.cfg` copy each pod loaded, [below](#what-the-checks-found)).
 - **`KamailioCluster` media status:** `status.plainMediaPeers` (`status.media` is the fleets' media addresses), each Peer that can send plain RTP with its reason.
 - **Peer status:** `ResolvedRefs=False` for a missing `caSecretRef`, `TLSVerification=False` for `verify: None`,
   `TLSConnectionShared=True` when another TLS Peer has a destination at the same address and port,
   `MediaEncrypted`, `TLSForwardSecrecy=False` for an SRTP Peer allowed a suite without forward secrecy, and
   `Accepted=False` with reason `EncryptionBelowMinimum`. `Available` already covers destinations that can't be
   connected to.
-- **Metrics:** TLS connections open per pod (from `tls.info`), handshake failures logged with the remote address,
-  and the SRTP and media counters above.
-- **Alerts:** `EdgeCertificateExpiresSoon` (21 days), `EdgeCertificateNotReady` (the Secret has a certificate the
-  operator won't serve).
+- **Metrics:** the certificate's expiry (`freeswitch_operator_certificate_expiry_timestamp_seconds`), handshake failures
+  logged with the remote address, and the SRTP and media counters above. The design's count of open TLS connections per pod (from `tls.info`) isn't built.
+- **Alerts:** `EdgeCertificateExpiresSoon` (21 days), `EdgeCertificateNotReady` (`CertificateReady` false for 15
+  minutes, whatever the reason).
 
 ## What the build checks first
 
-Like the #44 spike, the TLS PR starts with `make check-kamailio-tls`, which runs Kamailio alone in the pinned image
-and confirms what this design relies on. Anything that fails changes the design before the rest is built:
+Like the #44 spike, the TLS PR started with `make check-kamailio-tls`, which runs Kamailio alone in the pinned image,
+to confirm what this design relied on before the rest was built. The questions, as they stood
+([the answers](#what-the-checks-found) are below):
 
 - the pinned `kamailio-ci` image ships `tls.so` and `nathelper.so`, and the `tls_threads_mode` OpenSSL 3 needs with
   JSON-RPC's and the dispatcher's timer processes;
@@ -501,7 +503,7 @@ and confirms what this design relies on. Anything that fails changes the design 
   restart;
 - `siptrace`'s copies of a TLS hop are in clear;
 
-and the SRTP PR starts with a check of FreeSWITCH 1.11.4 in the project's image:
+and the SRTP PR started with a check of FreeSWITCH 1.11.4 in the project's image:
 
 - whether the `trunks` profile, with `inbound-late-negotiation` off, takes an `RTP/SAVP` offer with nothing set per
   call; if not, late negotiation goes on, and the header sets `rtp_secure_media_inbound`;
@@ -544,7 +546,7 @@ And two things the design had left open:
   name made from its content and the certificate and CA files it names (`tls-<hash>.cfg`), points the module at it
   (`cfg.set_now_string tls config`, which needs `cfg_rpc`), and calls `tls.reload`. A pod whose volume the kubelet
   hasn't updated yet fails to load a file that isn't there, so the reload is retried until it succeeds, as for the
-  other tables, and that file's name is what `status.tables` records.
+  other tables, and a hash of that file's name is what `status.tables` records.
 - **Closing a connection.** `tls.kill` leaves open a connection a TCP reader process holds. The operator marks the
   address in a memory htable (`tlsprobe`, `close::<ip:port>`), and `route[TLS_PROBE]` closes it with `tcpops`'
   `tcp_close_connection()` on its next run.
@@ -583,7 +585,7 @@ table below has a file, but for these:
 
 **cert-manager on kind is part of the cluster** ([decision 8](#decisions)). `hack/kind.sh` installs it with the rest
 of the cluster, before the operator, so every kind run has it. It is pinned to v1.21.3, the release the sandbox
-cluster's baseline runs. The operator's e2e suite (`test/utils`, v1.21.1 today) moves to the same release. The
+cluster's baseline runs. The operator's e2e suite (`test/utils`) uses the same release. The
 cluster setup adds a self-signed `ClusterIssuer` that makes a bench root, and a CA `ClusterIssuer` for it and one
 for an intermediate. The kind `KamailioCluster`'s `cert-manager.io/cluster-issuer` annotation names the
 intermediate's, so the edge's certificate goes from issue to Secret to reload on every run. The mocks' good
@@ -625,7 +627,8 @@ cert-manager won't issue an expired certificate.
 | `srtp-failover-across-peers` | a rule's `Required` Peer is down, so the `None` Peer takes the call, with plain RTP |
 | `srtp-node-lost-mid-call` | `node-lost-mid-call` with an SRTP peer: audio both ways after recovery |
 
-`call-trace-challenged` also runs over TLS, to check the tracer's copy of a TLS hop.
+`call-trace-challenged` was to run over TLS too, to check the tracer's copy of a TLS hop. It doesn't yet;
+`make check-kamailio-tls` checks that the copies are in clear.
 
 **envtest** covers the operator's side of cert-manager. With cert-manager's CRDs loaded (the pinned release's CRD
 file in `testdata`), it checks that the `Certificate` is created from `spec.tls`, updated when `serverName`,
@@ -636,18 +639,18 @@ same Secret is left alone and sets `CertificateConflict`. The existing suite, wi
 
 ## How the build splits
 
-Both PRs stack on #104 until it merges, and rebase after #52 (transfers), which touches the same template.
+Both are merged, after #51 and #52 (transfers), which touch the same template.
 
 1. **TLS (#53, closes it).** `KamailioCluster.spec.tls`, the certificate check and copy, `tls.reload` in the table
    loop, `status.tls` and the alerts. The cert-manager `Certificate` from the issuer annotations, its RBAC and
    envtest, and cert-manager in kind's cluster setup. `Peer.spec.transport` and `spec.tls`, `tls.cfg` rendering, the
    `public-tls` listener and `route[TLS_PROBE]`, the project's Kamailio image, `TLS Required`, `set_contact_alias` and the `conn` fallback, the connection
-   lifetime. `make check-kamailio-tls`, the TLS mocks and the `tls-*` scenarios. Docs: this file's TLS half moves
-   into `kamailio.md` and `peers.md`.
+   lifetime. `make check-kamailio-tls`, the TLS mocks and the `tls-*` scenarios. Docs: a summary
+   in `kamailio.md` and `peers.md`, with the detail kept here.
 2. **SRTP (#54).** `Peer.spec.media.encryption` and `plainRTPReason` (with their CEL rules),
    `KamailioCluster.spec.media.minimumEncryption`, `MediaEncrypted`, `TLSForwardSecrecy`, `status.plainMediaPeers`
    and `kamailio_media_calls_total`, Kamailio's SDP check and per-branch shaping, sipbench's FreeSWITCH config, the
-   recovery patch, and the three checks. The `srtp-*` scenarios follow
+   recovery patch, and the three checks. Six of the eight `srtp-*` scenarios followed
    ([sipbench](#sipbench)).
 
 The PBX peer needs both PRs. Each stands on its own: TLS without SRTP is useful to a peer that wants TLS and plain
@@ -715,7 +718,7 @@ The reasons stay here.
 11. **cert-manager is part of the cluster baseline, "our K8s distro".** Neither the operator nor a scenario installs
     it. `hack/kind.sh` installs it with the rest of the cluster, so every kind run has it, pinned to the release the
     sandbox cluster's baseline runs (v1.21.3). The edge's annotation names the bench CA issuer, and
-    `tls-secret-by-hand` keeps the no-issuer path covered. It should add about a minute (an estimate, not measured) to
+    the operator's tests keep the no-issuer path covered. It should add about a minute (an estimate, not measured) to
     the "Edge on kind" job, which takes about 24 minutes today.
     *Rejected:* a bench CA the runner makes, with no cert-manager on kind.
 
@@ -749,6 +752,6 @@ rule to be closed in the design:
     leak of the edge's key exposes recorded calls, so the key rotates on each renewal and `TLSForwardSecrecy` records
     the risk until the peer moves to ECDHE.
     *Rejected:* refusing SRTP over a suite without forward secrecy (that peer's calls would go plain, which is worse).
-18. **Stored SDES keys are handled like recorded audio:** a Homer store and FreeSWITCH's tracked rows, listed in #64's
-    `docs/data-handling.md` with their retention and who can read them. Stripping keys from the capture stays
+18. **Stored SDES keys are handled like recorded audio:** a Homer store and FreeSWITCH's tracked rows, to be listed in
+    #64's `docs/data-handling.md` with their retention and who can read them. Stripping keys from the capture stays
     rejected, as in question 8.

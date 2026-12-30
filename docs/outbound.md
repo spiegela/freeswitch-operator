@@ -1,14 +1,14 @@
 # Outbound calls
 
-Calls out (#51): calls our backends place (voice agents' callbacks, IVR notifications, eONE's dialers) going out to
-peers through the edge, and inbound calls a route sends on to a Peer. It extends [routes](routes.md) to the other
-direction and builds on [Peers](peers.md): their destinations (#49), number formats, hosts and credentials (#48).
-The [review decisions](#decided-in-review) settled the open questions on 2026-12-04; one of them (dial codes) stays an
+Calls out (#51, built): calls our backends place (voice agents' callbacks, IVR notifications, eONE's dialers) going out
+to peers through the edge, and inbound calls a route sends on to a Peer. It extends [routes](routes.md) to the other
+direction and builds on [Peers](peers.md): their destinations (#49), number formats, hosts and credentials (#48). The
+[review decisions](#decided-in-review) settled the open questions on 2026-12-04; one of them (dial codes) stays an
 assumption until the eONE team confirms it.
 
 Before #51, FreeSWITCH's `backend` context answered every call a backend placed with `403 Outbound not configured`,
 and a FreeSWITCH node reached a peer only through sipbench's `peer+<peer>+<user>` stand-in, which inbound routes to
-a Peer replace.
+a Peer replaced.
 
 ## Decisions
 
@@ -16,7 +16,7 @@ a Peer replace.
    backend's headers kept. Kamailio picks the rule, checks the caller ID, admits the call and picks the peer. Routes
    are data in the existing `route` htable. No FreeSWITCH XML is generated, and no route block is written per route.
 2. **Default deny.** A new call from a FreeSWITCH node that no outbound rule matches is refused with
-   `403 No Route` and counted. That includes the path #49 left open: today a node's request to any other host is
+   `403 No Route` and counted. That closed the path #49 left open, where a node's request to any other host was
    relayed there.
 3. **The edge owns the caller ID.** A rule's `SetCallerID` lists the numbers the deployment owns. The backend may
    pick one of them. Any other number is replaced by the rule's default, or refused when the rule has no default.
@@ -53,8 +53,8 @@ backend ──INVITE sip:+15551230000@node:5080──▶ FreeSWITCH (backend pro
   `Reason` header (the Q.850 cause), whether the call is busy (486), has no answer (480 or 408), or gets a 4xx or 5xx.
   The edge's own refusals carry a `Reason: SIP;cause=<code>;text="<why>"`. The backend context returns the peer's
   code (`proto_specific_hangup_cause`) rather than FreeSWITCH's mapping of it. Without that, a 403 would come back
-  as 603. The capture (HEP) sees both legs. The call record is #32's; this design only makes sure the status and
-  cause reach the backend and the capture.
+  as 603. The capture (HEP) sees both legs. The backend context puts the backend's
+  Call-ID on the leg out as `X-CID`, so both legs are one [call record](cdr.md) (#32).
 - **A backend's transfer takes the same path,** by the same rules ([transfers](transfers.md)).
 
 ## Routes to peers
@@ -144,7 +144,7 @@ platform, the rest to the fleet) is:
   fleet's fixed `trunks` extension (sipbench's `to-peer`) bridges it back through Kamailio to
   `sip:<user>@voice-ai`. This replaced `bench-to-peer` and its `peer+<peer>+<user>` numbers.
 - **Kamailio accepts a node's call to a Peer by name only when the `X-Edge-Route` names an inbound rule with that
-  Peer as a backend.** FreeSWITCH copies that header from the inbound leg, which Kamailio wrote, and the backend
+  Peer as its first backend.** FreeSWITCH copies that header from the inbound leg, which Kamailio wrote, and the backend
   context removes it from backends' calls. Anything else from a node is routed by the outbound rules, or refused.
 - **The caller ID passes through.** It is the real caller's, and `SetCallerID` is outbound only. The Peer's number
   format and hosts apply.
@@ -171,8 +171,9 @@ originating carrier does, and it gives full (A) attestation only when it knows t
   `Privacy`, `Identity` and `Diversion` from a backend's call. These could otherwise carry another number past the
   check. FreeSWITCH would take a backend's `P-Asserted-Identity` number as the caller ID, so the `backend` context sets
   it from the From user: the number checked is the one the backend put in From.
-- **The display name** is removed toward the peer. Carriers show a name from their CNAM lookup of the number, not
-  ours, and a free-text name is one more thing a backend could put on a call.
+- **The display name** is removed toward the peer, unless the Peer has `callerName: Pass`
+  ([#52](transfers.md#decided-in-review), for a PBX that shows it). Carriers show a name from their CNAM lookup of the
+  number, not ours, and a free-text name is one more thing a backend could put on a call.
 - **No anonymous calls in #51.** Withholding the number (`Privacy: id`) needs PAI toward the carrier, and no
   current use case asks for it.
 
@@ -190,6 +191,8 @@ What Kamailio does with a new request from a node, in order:
 | The fleet's outbound limit | `503 Outbound Limit` | `fleet_limit` |
 | Each Peer branch: its destination limits, SRTP keys in the offer if it [requires them](tls-srtp.md#srtp), then its cap | skipped; if none is left, `403 Destination Not Allowed`, `488 SRTP Required` or `503 Peer Limit` | `destination`, `srtp_required`, `peer_limit` |
 
+- **With no destination up,** the answer is `503 No Peer Destination Available`, or `503 No FreeSWITCH Available` when
+  the rule sends the call to an [IVR application](ivr.md). Both are counted as `no_destination`.
 - **OPTIONS from a node** to a Peer by name still go on (keepalives). Other requests outside a dialog get 403.
   Requests inside a dialog follow its route set, unchanged.
 - **The kill switch is `suspended: true` on a rule.** New calls are refused at once, and calls in progress are left
@@ -201,8 +204,8 @@ What Kamailio does with a new request from a node, in order:
 
 ## Admission
 
-Kamailio has no per-call state today. This adds the `dialog` module, for outbound calls only: `dlg_manage()` on an
-admitted call, with the call counted in three profiles.
+Kamailio's `dialog` module tracks outbound calls only: `dlg_manage()` on an admitted call, with the call counted in
+three profiles.
 
 | Profile | Key | Limit | Answer when full |
 | --- | --- | --- | --- |
@@ -260,15 +263,15 @@ user than the carrier's calls do.
 
 - **`authSecretRef` on a `kind: Peer` backendRef,** with the same keys as the Peer's (`username`, `password`,
   optional `realm`). The operator writes them to the `cred` htable in the fleet's Secret, under the rule and Peer
-  (`r::<rule>::<peer>::user`, `::pass`, `::realm`). They never go in a ConfigMap. Status and the reload check carry
-  only keyed digests, as for a Peer's.
+  (`r::<rule>::<peer>::user`, `::pass`, `::realm`). They never go in a ConfigMap. Status carries
+  only a keyed hash and the reload check short digests, as for a Peer's.
 - **They take precedence over the Peer's own.** On a 401 or 407 from that Peer, Kamailio reads the rule's keys
   first, then the Peer's. The rule is known on an outbound call because Kamailio picked it. On an inbound bridge it
   comes from `X-Edge-Route`. For a challenge inside the dialog, Kamailio records the rule in its Record-Route, beside
   the Peer (`;er=`).
-- A missing Secret or key sets `ResolvedRefs=False` on the route's parent, naming it. The challenge then goes back,
-  as for a Peer with none. The operator re-reads the Secret every minute while a route names it, as it does for a
-  Peer's.
+- A missing Secret or key sets `ResolvedRefs=False` on the route's parent, naming it. The Peer's own credentials then
+  answer the challenge; it goes back only when the Peer has none either. The operator re-reads the Secret every minute
+  while a route names it, as it does for a Peer's.
 
 ## The 5080 ACL
 
@@ -291,10 +294,13 @@ spec:
   networks rewrite a pod's address to its node's on the way to another node's address. kind's masquerade does, for
   any destination outside the pod range. AWS's VPC CNI doesn't, inside the VPC. It follows the backends as they
   scale, through the EndpointSlices the operator already watches for its own Services.
-- **`sources`** is for backends outside the cluster (eONE's media servers), resolved and re-resolved like a Peer's,
+- **`sources`** is for backends outside the cluster (eONE's media servers), resolved, and re-resolved every minute,
   with the addresses in `status.backendSources`.
-- **Unset means `none`**: only loopback reaches 5080, so no backend can place a call. Inbound calls are unaffected.
-  The ACL guards new INVITEs only, and the backend's in-dialog requests for an inbound call need that call.
+- **The fleet's own nodes are a second list** (`fleet-nodes`), for INVITEs with `Replaces` only
+  ([attended transfers](transfers.md#a-backends-attended-refer)). Any other call from a node gets `403 Backends Only`.
+- **Unset means `none`**: only loopback and the fleet's nodes reach 5080, so no backend can place a call. Inbound calls
+  are unaffected. The ACL guards new INVITEs only, and the backend's in-dialog requests for an inbound call need that
+  call.
 - No fallback to "the pod network". With VPC CNI, nodes carry no pod range.
 
 ## What a peer must allow
@@ -377,6 +383,6 @@ Aaron approved the recommended answer to each question on 2026-12-04. The reason
    recommended NANP list in these docs.
    *Rejected:* built-in categories (`international`, `premiumRate`), which mean a numbering plan per country inside
    the operator.
-9. **The display name is removed toward peers.** Carriers use CNAM, not our name. A voice AI peer reached by SIP user
-   name sees the number, which is enough to identify the caller.
+9. **The display name is removed toward peers.** (#52 added `callerName: Pass` for the PBXes that show it.) Carriers use
+   CNAM, not our name. A voice AI peer reached by SIP user name sees the number, which is enough to identify the caller.
    *Rejected:* passing it through.

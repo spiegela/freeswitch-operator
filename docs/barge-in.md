@@ -38,12 +38,16 @@ Each detection goes to the agent as a SIP INFO on the backend leg, `Content-Type
 `event` is `speech-started` or `speech-stopped`, `party` is `caller` or `agent`, `probability` is Silero's only,
 and `at` (Unix ms) is when the speech started or stopped, as the detector dates it.
 
-**The exporter sends the INFOs.** The image has no scripting module to do it inside FreeSWITCH, so the metrics
-exporter beside it ([`internal/fsexporter/relay.go`](../internal/fsexporter/relay.go)) subscribes to the detectors'
-events on the event socket and calls `uuid_send_info` on the call's agent leg. (The dialplan names that leg's uuid in
-advance.) So detections are relayed only in a fleet that sets `spec.metrics`. Notes:
+Only a call bridged to the backend gets this: one an [IVR application](ivr.md) takes has no detectors.
 
-- `-barge-in-relay=false` (or `BARGE_IN_RELAY=false`) turns the relay off.
+**The exporter sends the INFOs.** The edge loads no scripting module to do it inside FreeSWITCH (the image has
+`mod_lua`, but with it loaded a dialplan or API caller can run inline Lua), so the metrics exporter beside it
+([`internal/fsexporter/relay.go`](../internal/fsexporter/relay.go)) subscribes to the detectors' events on the event
+socket and calls `uuid_send_info` on the call's agent leg. (The dialplan names that leg's uuid in advance.) So
+detections are relayed only in a fleet that sets `spec.metrics`. Notes:
+
+- `-barge-in-relay=false` (or `BARGE_IN_RELAY=false`) turns the relay off in an exporter you run yourself. A
+  `FreeswitchCluster` has no field for it: its exporter always relays.
 - Its metrics are `freeswitch_barge_in_relay_connected` and `freeswitch_barge_in_detections_total{party,event,result}`,
   where `result` is `relayed`, `no_target` or `failed`.
 - FreeSWITCH sends an INFO only to a far end that says it takes them (`X-FS-Support: send_info`), so the agent leg

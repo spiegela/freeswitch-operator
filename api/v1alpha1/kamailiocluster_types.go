@@ -111,7 +111,8 @@ type KamailioClusterSpec struct {
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
 
-	// image is the Kamailio image (6.0 or later), with kamailio, /bin/sh, wget and nc. Pin it by digest.
+	// image is the Kamailio image (6.0 or later), with kamailio, /bin/sh, wget, nc, pgrep and awk. With tls, its tls
+	// module must have verify_server_name, as the one images/kamailio builds does. Pin it by digest.
 	// +kubebuilder:validation:MinLength=1
 	Image string `json:"image"`
 
@@ -164,7 +165,7 @@ type KamailioClusterSpec struct {
 	Drain KamailioDrainSpec `json:"drain,omitzero"`
 
 	// failover configures how the operator watches each Kamailio pod's health and what it does about one that has
-	// failed. Unset, it reports health only.
+	// failed. Unset, it is mode Detect with every default.
 	// +optional
 	Failover *KamailioFailoverSpec `json:"failover,omitempty"`
 
@@ -373,7 +374,7 @@ type DispatchSet struct {
 
 // KamailioTable is one db_text table the operator renders and has Kamailio reload.
 type KamailioTable struct {
-	// name of the table: dispatcher or permissions.
+	// name of the table: dispatcher, permissions, peer, peermatch, cred, dialplan or route, or tls (tls.cfg).
 	Name string `json:"name"`
 	// hash of the content last written.
 	Hash string `json:"hash"`
@@ -456,8 +457,8 @@ type KamailioClusterStatus struct {
 	PlainMediaPeers []PlainMediaPeer `json:"plainMediaPeers,omitempty"`
 
 	// tables are the db_text tables the operator renders for Kamailio (the dispatcher list, the permissions address
-	// table), each with the hash last written and the hash every ready pod was last confirmed to hold. Only a table
-	// whose two hashes differ is reloaded.
+	// table, the Peers' and routes' tables) and, with tls, tls.cfg, each with the hash last written and the hash every
+	// ready pod was last confirmed to hold. Only a table whose two hashes differ is reloaded.
 	// +listType=map
 	// +listMapKey=name
 	// +optional

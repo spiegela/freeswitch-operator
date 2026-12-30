@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional check of SRTP at the edge (make check-kamailio-srtp): Kamailio in the pinned image, with the one-set config
+# Functional check of SRTP at the edge (make check-kamailio-srtp): Kamailio in the edge's image, with the one-set config
 # make check-kamailio-cfg renders and the tables it writes for checkSRTP() (in
 # internal/controller/kamailio_srtp_test.go), between a FreeSWITCH node (.31) and three Peers, one for each
 # spec.media.encryption: required (.41), optional (.42) and none (.43). check-kamailio-srtp.py plays them all, from one

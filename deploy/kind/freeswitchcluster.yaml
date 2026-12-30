@@ -18,7 +18,7 @@ spec:
   # images/freeswitch (FreeSWITCH 1.11.4, the project's own build), built and loaded into kind by hack/kind.sh.
   image: freeswitch:dev
   imagePullPolicy: IfNotPresent
-  # The image's entrypoint rewrites its own config; run the binary against the assembled one instead.
+  # The image's own command runs its stock config; run the binary against the assembled one instead.
   command: ["/usr/local/freeswitch/bin/freeswitch"]
   args: ["-nonat", "-nf", "-nc", "-conf", "/usr/local/freeswitch/conf", "-log", "/tmp", "-db", "/tmp"]
   env:
@@ -95,6 +95,7 @@ spec:
     setID: 1
     configMapName: edge-dispatcher
     transport: udp
+    # No jsonrpcURL: the KamailioCluster reads this list and drives its own pods.
     # Calls out through the edge at once, fleet-wide (docs/outbound.md), transfer legs included; sipbench's
     # outbound-fleet-limit places a fifth, and moved-call-in-dialog transfers four calls at once.
     maxOutboundCalls: 4
@@ -105,4 +106,3 @@ spec:
     # Short, so sipbench's unanswered transfers don't take the defaults' 30 and 10 s each.
     ringSeconds: 8
     notifySeconds: 5
-    # No jsonrpcURL: the KamailioCluster reads this list and drives its own pods.

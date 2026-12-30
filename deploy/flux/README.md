@@ -11,10 +11,13 @@ apps/telephony/
   kustomization.yaml
   namespace.yaml
   freeswitchcluster.yaml     # the FreeswitchCluster for this cluster
-  # FreeSWITCH config ConfigMaps, and Kamailio with its dispatcher ConfigMap mount, go here too
+  # the FreeSWITCH config ConfigMaps, the KamailioCluster, address pools, Peers and SIPRoutes go here too
+  # (config/samples has one of each resource)
 ```
 
 - **Promotion is a pull request that moves a tag.** QA follows a release candidate tag, production the release tag.
+- **No version is tagged yet.** `v0.1.0` in the example stands for the first one. Until then, name a commit of `main`
+  (`ref: {branch: main, commit: <sha>}`) and its images' tag, `sha-<short commit>`.
 - **The operator goes first.** `telephony.yaml` uses `dependsOn` so the CRDs exist before any `FreeswitchCluster`.
 - **Pin the operator image.** `freeswitch-operator.yaml` sets the manager image with Flux's `images` override, so the
   tag of the manifests and the tag of the image move together.

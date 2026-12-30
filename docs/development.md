@@ -5,10 +5,22 @@ of the tools it needs into `./bin`.
 
 ```sh
 make test            # unit and envtest-based controller tests
+make test-sipbench   # sipbench's own (a separate Go module)
+make lint            # golangci-lint on both modules
 make manifests       # regenerate CRDs and RBAC after changing api/ or markers
 make run             # run the controller against your current kubeconfig
 make docker-build IMG=<registry>/freeswitch-operator:<tag>
 ```
+
+Most `make check-*` targets test Kamailio or FreeSWITCH in Docker, without a cluster (`make help` lists them):
+
+- `check-kamailio-*` run Kamailio against scripted peers, nearly all with the config the operator renders.
+- `check-freeswitch-srtp`, `check-freeswitch-transfers` and `check-srtp-call` run the FreeSWITCH image
+  (`FREESWITCH_IMAGE`, default `freeswitch:dev`).
+- `check-alerts` and `check-dashboards` check the alert rules and the Grafana dashboards.
+
+The [lint workflow](../.github/workflows/lint.yml) runs most of them. Run `check-kamailio-trust`, `check-kamailio-tls`
+and the FreeSWITCH ones yourself: no workflow does.
 
 sipbench has its own instructions in [`sipbench/README.md`](../sipbench/README.md).
 
@@ -25,7 +37,10 @@ sipbench has its own instructions in [`sipbench/README.md`](../sipbench/README.m
   [`images/freeswitch`](../images/freeswitch/Dockerfile), with the metrics exporter beside it. Its media addresses
   come from a MetalLB `SIPAddressPool` (`edge-media`: MetalLB in L2 mode and the address agent, four addresses at
   the top of kind's Docker network; the pool sets `allowAdvisoryFencing`, so a failover takes a fenced node's address back).
-- sipbench's mock backend behind it.
+- sipbench's mock backend and mock [IVR application](ivr.md) behind it.
+- The [call tracer](call-tracing.md) both fleets capture their SIP to
+  ([`call-tracer.yaml`](../deploy/kind/call-tracer.yaml)), writing [call detail records](cdr.md) to a `cdr` database
+  in the PostgreSQL below.
 - A PostgreSQL holding the edge's core db and call tracking ([`deploy/kind/postgres`](../deploy/kind/postgres/postgres.yaml),
   set up as [call tracking](call-tracking.md) describes). `hack/kind.sh` brings it up before the edge, since
   FreeSWITCH with a DSN won't start until the database answers.
@@ -35,7 +50,8 @@ sipbench has its own instructions in [`sipbench/README.md`](../sipbench/README.m
 
 ```sh
 make kind-up         # create the cluster (about 6 GB of Docker memory)
-make kind-deploy     # build and load the images, install MetalLB and the operator, apply deploy/kind, wait for both fleets
+make kind-deploy     # build and load the images, install MetalLB, cert-manager and the operator, apply deploy/kind,
+                     # wait for both fleets
 make kind-bench      # run sipbench through Kamailio; hack/kind.sh bench <regexp> runs a subset, and
                      # SIPBENCH_SHORT=true leaves out the scenarios marked long
 hack/kind.sh livekit # optional: LiveKit behind the edge's lk numbers, for the livekit scenarios (below)
@@ -104,14 +120,16 @@ kubelets sync every 3 s, so its Kamailios reload a changed dispatcher list after
 
 ## FreeSWITCH's build, and what leaving drachtio's cost
 
-[`images/freeswitch-base`](../images/freeswitch-base/Dockerfile) builds stock FreeSWITCH v1.11.4 from SignalWire's
-source. Until #35 the edge ran drachtio's `drachtio/drachtio-freeswitch-mrf:0.9.6` (FreeSWITCH 1.10.10), which carried
-patches of its own. drachtio never published the recipe for 0.9.6; the comparison below is against its last public
-one ([docker-drachtio-freeswitch-mrf](https://github.com/drachtio/docker-drachtio-freeswitch-mrf), archived 2024,
+[`images/freeswitch-base`](../images/freeswitch-base/Dockerfile) builds FreeSWITCH v1.11.4 from SignalWire's source,
+with three patches of our own ([`patches`](../images/freeswitch-base/patches/)): two for [transfers](transfers.md) in
+mod_sofia, and a new SRTP key on [recovery](tls-srtp.md#recovery). Until #35 the edge ran drachtio's
+`drachtio/drachtio-freeswitch-mrf:0.9.6` (FreeSWITCH 1.10.10), which carried patches of its own. drachtio never
+published the recipe for 0.9.6; the comparison below is against its last public one
+([docker-drachtio-freeswitch-mrf](https://github.com/drachtio/docker-drachtio-freeswitch-mrf), archived 2024,
 `files/`), checked against v1.11.4's source, not 0.9.6's binaries.
 
-None of its patches touch mod_sofia, the core database's recovery code or sofia-sip, so what the edge relies on there
-is stock in both builds:
+None of drachtio's patches touch mod_sofia, the core database's recovery code or sofia-sip, so the move changed
+nothing the edge relies on there:
 
 - **`track-calls` and `sofia recover` on PostgreSQL:** unchanged (`sofia_glue_recover`,
   `switch_core_recovery_recover`; the core database only gained ODBC return-code fixes since 1.10.10).

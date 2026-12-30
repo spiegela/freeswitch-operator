@@ -1,5 +1,6 @@
-# The runner answers transfers FreeSWITCH places (TRANSFER_HOST) as sipbench:5090. Headless, so the name resolves
-# to the running Job's pod. Run one runner at a time.
+# The runner answers transfers FreeSWITCH places without a Kamailio (TRANSFER_HOST) as sipbench:5090. Behind one they
+# reach the runner as a Peer's destination, at its own address. Headless, so the name resolves to the running Job's pod.
+# Run one runner at a time.
 apiVersion: v1
 kind: Service
 metadata:

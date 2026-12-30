@@ -10,8 +10,9 @@ import (
 	sipv1alpha1 "github.com/spiegela/freeswitch-operator/api/v1alpha1"
 )
 
-// Kamailio's db_text tables live in one directory per fleet: the operator's ConfigMap (the dispatcher list, the
-// permissions address table and db_text's version table) and, for credential tables, a Secret, projected together.
+// Kamailio's db_text tables live in one directory per fleet: the operator's ConfigMap (the dispatcher list, the other
+// tables, db_text's version table and tls.cfg) and, for credential tables and the edge's certificate, a Secret,
+// projected together.
 const (
 	// addressTableKey is the permissions module's address table, a file in the ConfigMap.
 	addressTableKey = "address"

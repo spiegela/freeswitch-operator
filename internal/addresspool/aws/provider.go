@@ -1,6 +1,7 @@
 // Package aws is the SIPAddressPool provider for AWS Elastic IPs. An Elastic IP is associated with a node's
-// instance (its primary network interface's primary private address), and AWS translates 1:1, so the datapath is
-// NAT; disassociating works whether or not the instance is alive, so fencing is authoritative.
+// instance (its primary network interface's primary private address, or with privateAddress Secondary one assigned for
+// it), and AWS translates 1:1, so the datapath is NAT; disassociating works whether or not the instance is alive, so
+// fencing is authoritative.
 //
 // It needs ec2:DescribeAddresses, ec2:DescribeNetworkInterfaces, ec2:AssociateAddress and ec2:DisassociateAddress,
 // through IRSA or EKS Pod Identity; the default credential chain finds either. A pool with privateAddress Secondary

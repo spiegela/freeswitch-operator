@@ -31,14 +31,15 @@ const (
 	// resolve).
 	SIPRouteReasonNothingRouted = "NothingRouted"
 
-	// SIPRouteResolvedRefs is True when every backendRef and fromPeer resolves.
+	// SIPRouteResolvedRefs is True when every backendRef, fromPeer, fromBackend and authSecretRef resolves.
 	SIPRouteResolvedRefs = "ResolvedRefs"
 	// SIPRouteReasonResolvedRefs: every ref resolves.
 	SIPRouteReasonResolvedRefs = "ResolvedRefs"
-	// SIPRouteReasonRefNotResolved: a backend or a fromPeer doesn't; the message names each.
+	// SIPRouteReasonRefNotResolved: one or more doesn't; the message names each.
 	SIPRouteReasonRefNotResolved = "RefNotResolved"
 
-	// SIPRouteConflicted is True when one or more of the route's matches lost to an older route's identical match.
+	// SIPRouteConflicted is True when one or more of the route's matches lost to an identical match of an older route,
+	// or of an earlier rule of its own.
 	SIPRouteConflicted = "Conflicted"
 	// SIPRouteReasonConflicted: a match lost; the message names it and the route that holds it.
 	SIPRouteReasonConflicted = "Conflicted"
@@ -105,7 +106,7 @@ type SIPRouteRule struct {
 	// +listType=atomic
 	Matches []SIPRouteMatch `json:"matches"`
 
-	// filters, applied in order to a matching call: RewriteNumber, SetHeader, or Reject (alone).
+	// filters, applied in order to a matching call: RewriteNumber, SetHeader, SetCallerID, or Reject (alone).
 	// +kubebuilder:validation:MaxItems=8
 	// +listType=atomic
 	// +optional
@@ -317,8 +318,9 @@ type SIPRouteStatus struct {
 // +kubebuilder:printcolumn:name="Parents",type=string,JSONPath=`.spec.parentRefs[*].name`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// SIPRoute picks where calls go by the number dialled, and the Peer they came from: the FreeSWITCH fleet, a rewrite of
-// the number, headers for FreeSWITCH, or a refusal. Shaped like Gateway API's HTTPRoute.
+// SIPRoute picks where calls go by the number dialled, and the Peer or fleet they came from: the FreeSWITCH fleets or,
+// for a fleet's calls out, the Peers, a rewrite of the number, headers for FreeSWITCH, or a refusal. Shaped like
+// Gateway API's HTTPRoute.
 type SIPRoute struct {
 	metav1.TypeMeta `json:",inline"`
 

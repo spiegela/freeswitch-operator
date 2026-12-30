@@ -13,7 +13,7 @@ import (
 )
 
 // impairments are a scenario's tc impairments in place on the runner's interface. The SIP layer's (drop, match)
-// are applied per call instead (see Runner.tracedDiago).
+// are applied per call instead (see Runner.callerDiago).
 type impairments struct {
 	sh      *netem.Shaper
 	plan    netem.Plan

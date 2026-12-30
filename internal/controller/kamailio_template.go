@@ -17,14 +17,14 @@ var kamailioConfig = template.Must(template.New("kamailio.cfg").Parse(kamailioCo
 
 // kamailioConfigData is what the rendered kamailio.cfg depends on. Anything here is on the restart list: a change
 // rolls the Kamailio pods. Per-pod values (the advertised and private addresses) are passed with -A at start, and
-// the destinations and the peers' sources live in tables, which reload live.
+// the destinations, the Peers and the routes live in tables, which reload live.
 type kamailioConfigData struct {
 	Name           string
 	SIPPort        int32
 	RPCPort        int32
 	MetricsPort    int32
 	DispatcherList string
-	// TablesDir is the db_text directory: the dispatcher list's, with the permissions address table beside it.
+	// TablesDir is the db_text directory: the dispatcher list's, with every other table beside it.
 	TablesDir string
 	// Sets are the dispatcher set IDs in priority order.
 	Sets []int32

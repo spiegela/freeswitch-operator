@@ -28,7 +28,7 @@ checks that need the mock's records are skipped.
 Needs Docker with Compose. No accounts, nothing leaves the machine.
 
 ```sh
-docker compose up -d --build                                   # edge + mock backend
+docker compose up -d --build                                   # edge, mock backend and mock IVR application
 docker compose run --rm --use-aliases sipbench run scenarios   # run every scenario
 docker compose run --rm --use-aliases sipbench run -run 'dtmf|transfer' -json reports/run.json -junit reports/junit.xml scenarios
 docker compose down
@@ -166,7 +166,8 @@ records where each INVITE came from (`source`), which on a cluster is the edge n
 
 ## Scenarios
 
-One YAML file per scenario in `scenarios/`. A full example:
+One YAML file per scenario in `scenarios/`. An example with the common fields (the rest, such as `peers`, `routes` and
+`names`, are in `internal/scenario/scenario.go`):
 
 ```yaml
 name: example
@@ -197,7 +198,7 @@ calls:
     codecs: [pcmu, pcma]         # offered, in order; telephone-event is always offered
     headers: {X-Conversation-Id: 2b9e4c71}
     cancelAfterMs: 0             # >0: CANCEL if not answered by then
-    steps:                       # after answer: tone, speech, digits, wait, echo, hangup
+    steps:                       # after answer: tone, speech, digits, wait, echo, refer, hangup
       - tone: {hz: 600, ms: 7000}
       - hangup: {}
     maxDurationMs: 30000
@@ -268,9 +269,10 @@ SRTP; `tls-legacy`, which negotiates only `AES256-SHA`; or `tls-runner-ca`, `tls
 it), and
 `address-pool` when the FreeswitchCluster under test draws its external address from a SIPAddressPool,
 `chat-unauthenticated` when the edge is one FreeSWITCH whose profiles take SIP MESSAGE without authentication
-(`AUTH_MESSAGES=false`; compose), `barge-in-relay` when an exporter runs beside each FreeSWITCH node to relay its barge-in detections to the
+(`ENABLE_CHAT=true`, `AUTH_MESSAGES=false`; compose), `barge-in-relay` when an exporter runs beside each FreeSWITCH node to relay its barge-in detections to the
 backend as SIP INFO (a fleet with `spec.metrics`; compose has none), `spare-node` when the fleet has an edge node it doesn't use, holding no pool address of its own (see
-`moveFreeswitchOf` below; the kind Job offers it: two FreeSWITCH nodes on three edge nodes), `call-recovery`,
+`moveFreeswitchOf` below; the kind Job offers it: two FreeSWITCH nodes on three edge nodes), `proxy-standby` when the
+edge address is a pool address the active Kamailio holds, with a standby waiting for it (the kind Job), `call-recovery`,
 added with `-fleet` when the FreeswitchCluster's `spec.env` sets `TRACK_CALLS=true` and a `CORE_DB_DSN` and its
 `spec.recovery` is set, so its calls survive a crash in a shared recovery table and come back when FreeSWITCH
 starts again, and
@@ -343,7 +345,8 @@ raw:
 ```
 
 Placeholders: `{{edge}}`, `{{local}}`, `{{localHost}}`, `{{localPort}}`, `{{transport}}`, `{{branch}}`,
-`{{callId}}`, `{{tag}}`, `{{bench}}`, `{{len}}`; any other is an error. Over UDP the message is resent at 500 ms,
+`{{callId}}`, `{{tag}}`, `{{bench}}`, `{{len}}`, `{{target}}` (the runner's transfer target), `{{nul}}` (a zero byte) and
+`{{pad:N}}` (N filler bytes); any other is an error. Over UDP the message is resent at 500 ms,
 1 s and 2 s while nothing has come back, from an unconnected socket, since the edge may answer from another
 address than the one it was sent to. An INVITE answered 2xx is acknowledged and hung up (`hangupAfterMs`, default
 500), and the BYE must get 200; a non-2xx is acknowledged. `port: 5080` sends a message to another port on the
@@ -373,12 +376,22 @@ the RFC 4475 or ETSI texts.
 | `expectRollStuck: {forMs, timeoutMs}` | wait for a roll's first replacement, then fail if the roll goes further within `forMs`, more than one pod stops taking calls, or the replacement takes calls |
 | `blackoutNodeOf: {of, forMs}` | take the call's edge node off the network for `forMs` (at most 10 minutes), as if it had lost power; done once the node is dark |
 | `waitNode: {of, state, timeoutMs}` | wait until the call's node is `Ready` or `NotReady`, as Kubernetes reports it |
+| `waitFailover: {of, timeoutMs}` | wait until the operator has failed the call's pod over: a pod of the same name takes calls on another node |
+| `blackoutProxy: {forMs}` | as `blackoutNodeOf`, for the node of the Kamailio that holds the edge's address. Needs `node-blackout` and `proxy-standby` |
+| `waitProxyTakeover: {timeoutMs}` | wait until another Kamailio than the one `blackoutProxy` took dark holds the edge's address and is ready |
+| `removePeers: {}` | delete the scenario's Peers, and wait until every Kamailio has loaded the change |
+| `moveName: {name, addresses}` | give one of the scenario's `names` new addresses, and wait until every Kamailio has followed it |
+| `downDestination: <endpoint>` | a peer endpoint the runner serves stops answering |
+| `waitPeerAvailable: {peer, message, timeoutMs}` | wait until the Peer's `Available` condition has the message on every KamailioCluster |
+| `suspendRule: {route, rule, suspended}` | set or clear a route rule's kill switch |
+| `renewCertificate: {timeoutMs}` | have cert-manager renew the edge's certificate, and wait until a new connection gets it. Needs `tls` |
 | `hangup: <call>` | the runner hangs the call up |
 
 A call's pod is found from where the mock received the INVITE: the fleet runs on the host network, so that is a
 member's address. Whatever happens, a scenario ends with its cordoned nodes uncordoned and its edited ConfigMaps
 put back. Every action but `hangup` needs the `fleet` capability, and a scenario using them must say
-`requires: [fleet]`; `blackoutNodeOf` also needs `node-blackout`, `crashFreeswitchOf` and `expectRecovered` `call-recovery`,
+`requires: [fleet]`; `blackoutNodeOf` also needs `node-blackout`, `blackoutProxy` that and `proxy-standby`,
+`renewCertificate` `tls`, `crashFreeswitchOf` and `expectRecovered` `call-recovery`,
 `moveFreeswitchOf` both `spare-node` and `call-recovery`, `failOverOf` `spare-node`, and `killAppOf` `ivr`. The runner's access is in
 `k8s/runner-rbac.yaml`.
 Results carry a `timeline` of what each action did and when. A scenario that waits for a failover also gets a
@@ -439,10 +452,10 @@ Two mechanisms, chosen by the knobs:
   privilege, but every request of the call, in-dialog ones included, must leave from that socket, and that needs
   the `sip-trace` capability, as `sip:` expectations do: the edge address must be a node's own. Behind a Service
   VIP (`kamailio-sip` on kind) the ACK and BYE go to the Kamailio pod's own address (its Record-Route), and from
-  the INVITE's socket they collide in conntrack with the VIP's NAT entry and are dropped. So the kind Job's edge
-  address is `proxy-kamailio:5060`, the headless Service, which resolves to each Kamailio node's own address, and
-  it offers `sip-trace`. The Service lists Kamailio pods that aren't ready too (it keeps each pod's DNS name), so a
-  run during a Kamailio roll may reach one that is draining or starting.
+  the INVITE's socket they collide in conntrack with the VIP's NAT entry and are dropped. So on kind
+  `hack/kind.sh bench` makes the edge address the proxies' pool address, which the active Kamailio holds, and the Job
+  offers `sip-trace`. The Job file's own default, for a KamailioCluster without a pool, is `proxy-kamailio:5060`, the
+  headless Service, which resolves to each ready Kamailio node's own address.
 
 tc needs the `netem` capability and `NET_ADMIN`: compose's runner has `cap_add: [NET_ADMIN]`, and the Job in
 `k8s/runner-job.yaml` adds it to the container (it changes the runner pod's network namespace only). The image
@@ -511,6 +524,7 @@ HTTP API (default `:8080`):
 |---|---|
 | `GET /healthz` | 200 when serving |
 | `GET /calls[?benchCall=id]` | call records, oldest first |
+| `GET /bindings[?run=id]` | the registrars' current bindings, by user |
 | `POST /runs/{run}/routes` | add or replace routes for one run's calls only (the runner does this per scenario) |
 | `DELETE /runs/{run}` | forget one run's calls and routes (the runner does this when a scenario ends) |
 | `POST /reset` | forget every call and run; return to the starting config |
@@ -522,7 +536,8 @@ HTTP API (default `:8080`):
 A minimal SBC, deliberately small enough to read in one sitting:
 
 - **Profiles.** `trunks` on 5060 faces far ends (and is where a SIP proxy such as Kamailio dispatches on a
-  cluster). `backend` on 5080 faces the backend. RFC 2833 on both (payload type 101). Codecs PCMU and PCMA.
+  cluster). `backend` on 5080 faces the backend. RFC 2833 on both (payload type 101). Codecs PCMU, PCMA and,
+  last, G.722.
   `sip-options-respond-503-on-busy` makes OPTIONS answer 503 when the node is paused or full, so a dispatcher
   probe takes it out of rotation. On a cluster both run under names of the node's external address
   (`trunks-203-0-113-10`, [`bin/profile-name.sh`](freeswitch/conf/bin/profile-name.sh)), with the plain names as
@@ -556,10 +571,11 @@ A minimal SBC, deliberately small enough to read in one sitting:
   mode in `X-Barge-In-VAD`. The detector is `BARGE_IN_VAD_ENGINE`'s (`silero` or `webrtc`), or the caller's
   `X-Barge-In-VAD-Engine`; both are `mod_speech_detect`'s, which is loaded for it. See [barge-in](../docs/barge-in.md).
 - **Variables** come from the environment at start through `X-PRE-PROCESS cmd="exec-set"` (`bin/env.sh`):
-  `BACKEND_HOST`, `LIVEKIT_HOST`, `TRANSFER_HOST`, `UNREACHABLE_HOST`, `RING_TIMEOUT`, `FALLBACK_TONE_HZ`,
-  `FALLBACK_TONE_MS`, `ESL_LISTEN_IP`, `ESL_PORT`, `ESL_PASSWORD`, `ESL_ACL`, `BARGE_IN_VAD`, `BARGE_IN_VAD_ENGINE`, `BARGE_IN_ECHO_CANCEL`, `AUTH_MESSAGES`
-  (`auth-messages` on both profiles, `true` by default; compose sets `false` so a MESSAGE reaches the chat protocol
-  selector, for `message-api-proto`).
+  `BACKEND_HOST`, `LIVEKIT_HOST`, `IVR_URL`, `TRANSFER_HOST`, `UNREACHABLE_HOST`, `RING_TIMEOUT`, `MEDIA_TIMEOUT_MS`,
+  `MEDIA_HOLD_TIMEOUT_MS`, `CORE_DB_DSN`, `TRACK_CALLS`, `SIP_CAPTURE`, `CAPTURE_SERVER`, `FALLBACK_TONE_HZ`,
+  `FALLBACK_TONE_MS`, `ESL_LISTEN_IP`, `ESL_PORT`, `ESL_PASSWORD`, `ESL_ACL`, `BARGE_IN_VAD`, `BARGE_IN_VAD_ENGINE`,
+  `BARGE_IN_ECHO_CANCEL`, `ENABLE_CHAT` and `AUTH_MESSAGES` (`enable-chat` and `auth-messages` on both profiles, `false` and `true` by
+  default; compose sets the opposite so a MESSAGE reaches the chat protocol selector, for `raw-message-api-proto`).
 - **External address.** `ext-rtp-ip` on `trunks` comes from
   `/etc/freeswitch-operator/podinfo/external-address` (override the path with `FS_EXTERNAL_ADDRESS_FILE`), or this
   host's first IPv4 address when the file is absent (`bin/podinfo.sh`; dual-stack hosts may list IPv6 first). With a
@@ -572,8 +588,9 @@ A minimal SBC, deliberately small enough to read in one sitting:
   address, and their media never arrived.
 - **Who may send SIP.** `trunks` takes requests only from the `kamailio` ACL (`acl.conf.xml`, written by
   `bin/kamailio-acl.sh`): on a cluster, the addresses Kamailio sends from, which the operator lists in
-  `FS_KAMAILIO_SOURCES_FILE`, plus this node and loopback; in compose, the bench network. `backend` takes the
-  `bench` ACL (private ranges).
+  `FS_KAMAILIO_SOURCES_FILE`, plus this node and loopback; in compose, the bench network. `backend` takes them
+  only from the `backend` ACL, the fleet's `spec.backends` (in compose, the bench network), and from `fleet-nodes`, the
+  fleet's own nodes, for attended transfers across nodes.
 - **Event socket** on `ESL_PORT` (8021) with `ESL_PASSWORD` (`ClueCon` when unset, for compose only), taking
   connections only from loopback unless `ESL_ACL` names another list: compose sets `bench` (private ranges) for the
   runner's admission tests. On a cluster the operator sets the port and password from `spec.eventSocket`; also set
@@ -587,8 +604,8 @@ itself, build it first and name it: `docker build -t freeswitch-base:dev ../imag
 `FREESWITCH_BASE=freeswitch-base:dev docker compose up -d --build` (or `make compose-bench FREESWITCH_BASE=build`
 from the repository root, which does both). Compose runs the binary against `freeswitch/conf`.
 
-Until 2026-11 the bench ran on drachtio's public build of 1.10.10 (`drachtio/drachtio-freeswitch-mrf:0.9.6`); the
-results above are from it.
+Until 2026-11 the bench ran on drachtio's public build of 1.10.10 (`drachtio/drachtio-freeswitch-mrf:0.9.6`); its
+results are in this file's history (see [Results](#results)).
 
 ## Conformance record
 
@@ -603,7 +620,7 @@ profiles, and which scenario checks each one. A new scenario needs an entry ther
 - **Early media** has a mock step (`earlyMedia`), but the runner doesn't listen before answer, so no scenario
   asserts it yet.
 - FreeSWITCH adds its own `X-FS-Support` header to legs it originates; a production edge may want to strip it.
-- UDP only; no TLS/SRTP scenarios yet.
+- Calls over TLS can't be impaired by the SIP layer or have their SIP recorded (`sip:`): both work on a UDP socket.
 - The runner's caller drops early media and can't send re-INVITEs (hold/unhold).
 - `sipgo` logs a harmless `UDP ref went negative` warning when the OPTIONS client closes.
 - Runners can share a mock backend, but in compose not a transfer target: FreeSWITCH sends transfers to one address
@@ -617,13 +634,16 @@ profiles, and which scenario checks each one. A new scenario needs an entry ther
 ## Layout
 
 ```
-cmd/sipbench        runner CLI: run, validate
+cmd/sipbench        runner CLI: run, validate, report-card; blackout and send, which the runner starts in pods
 cmd/mockbackend     mock backend
+cmd/mockivr         stand-in IVR application (docs/ivr.md)
 cmd/lkagent         stand-in LiveKit agent: sets up LiveKit SIP's trunk and rule, records its room
+cmd/srtpcall        the far ends of hack/check-srtp-call.sh
 internal/runner     places calls, answers transfers, checks expectations, reports (summary, JSON, JUnit)
 internal/uas        answering side shared by the mock and transfer targets; call records
 internal/script     steps and the media engine (tones, digits, echo; continuous 20 ms RTP)
 internal/tone       tone generator and Goertzel detector
+internal/speech     synthetic speech that voice detectors take for a person
 internal/scenario   scenario files
 internal/fleet      the FreeswitchCluster scenario actions act on (client-go)
 internal/rawsip     hand-written SIP messages over UDP and TCP, and a lenient parser for what comes back
@@ -631,9 +651,10 @@ internal/netem      impairments: the scenario vocabulary, tc plans, and the SIP 
 internal/mock       mock config and HTTP API
 internal/lkagent    the LiveKit agent's records and HTTP API
 internal/esl        minimal FreeSWITCH event socket client
+internal/reportcard the report card, from the runs' JSON reports and the conformance record
 freeswitch/conf     the edge configuration (freeswitch/kustomization.yaml: the same as ConfigMaps)
 backends/mock.yaml  the mock's starting routes
 scenarios/          the scenarios
 conformance/        the conformance record: cases per source and the scenarios that check them
-k8s/                the bench on a cluster: mock backend, transfer Service, runner Job
+k8s/                the bench on a cluster: mock backend, mock IVR application, transfer Service, runner Job
 ```

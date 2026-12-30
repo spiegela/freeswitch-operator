@@ -1,5 +1,5 @@
-// Package mock is the bench's stand-in for whatever sits behind the edge: LiveKit SIP and an agent today, the
-// real thing later. It answers each call by running the script of the route its called user names, records what
+// Package mock is the bench's stand-in for whatever sits behind the edge, and for its peers (see
+// peer.go). It answers each call by running the script of the route its called user names, records what
 // it received, and exposes those records over HTTP so the runner can check them.
 package mock
 
@@ -43,7 +43,7 @@ type Config struct {
 // Route is the script for calls to one user, and how the user behaves as a peer (see peer.go).
 type Route struct {
 	Steps []script.Step `yaml:"steps" json:"steps"`
-	// Require refuses calls whose Request-URI the peer wouldn't take.
+	// Require refuses calls whose Request-URI, To or From the peer wouldn't take.
 	Require *Require `yaml:"require,omitempty" json:"require,omitempty"`
 	// Challenge asks for digest credentials on every call and registration without them.
 	Challenge *Challenge `yaml:"challenge,omitempty" json:"challenge,omitempty"`
@@ -331,6 +331,7 @@ func (s *Server) ReferMiddleware(next sipgo.RequestHandler) sipgo.RequestHandler
 //
 //	GET  /healthz              200 when serving
 //	GET  /calls[?benchCall=id] call records, oldest first
+//	GET  /bindings[?run=id]    the registrars' current bindings, by user
 //	POST /runs/{run}/routes    add or replace routes for one run's calls only (see uas.RunOf)
 //	DELETE /runs/{run}         forget one run's calls and routes
 //	POST /reset                forget every call and run, and return to the starting config

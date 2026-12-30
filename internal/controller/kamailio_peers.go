@@ -122,9 +122,10 @@ func namesParent(p *sipv1alpha1.Peer, kc string) bool {
 }
 
 // writePeerStatus brings the Peer's status up to date: its status.parents entry for the fleet (Accepted, or not for
-// the reason in conflicts or refused (below the fleet's minimumEncryption), while the Peer names the fleet, and no entry once it doesn't), and, while it names the
-// fleet, its resolved names and Resolved condition. setID is its destinations' dispatcher set, if it has one: without
-// one it has no Available condition either. unresolved says why a Peer's authSecretRef gives no credentials, and
+// the reason in conflicts or refused (below the fleet's minimumEncryption), while the Peer names the fleet, and no
+// entry once it doesn't), and, while it names the fleet, its resolved names and its Resolved, TLSVerification and
+// MediaEncrypted conditions. setID is its destinations' dispatcher set, if it has one: without one it has no Available
+// condition either. unresolved says why a Peer's authSecretRef gives no credentials or its caSecretRef no CA, and
 // shared which TLS Peers' destinations share an address (TLSConnectionShared).
 func (r *KamailioClusterReconciler) writePeerStatus(ctx context.Context, p *sipv1alpha1.Peer, kc string, conflicts, refused map[string]string, setID *int32, resolved map[string][]netip.Addr, errs map[string]error, unresolved map[string][]string, shared map[string]string) error {
 	want := p.Status.DeepCopy()

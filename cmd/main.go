@@ -155,8 +155,9 @@ func main() {
 		Metrics:                metricsServerOptions,
 		HealthProbeBindAddress: probeAddr,
 		// The only Leases the operator reads through its cache are the nodes' (NodeLeases). The only Secrets are the
-		// KamailioClusters' JSON-RPC tokens, which it labels itself (kamailioLabels): without the selector it would
-		// cache every Secret in the cluster. ConfigMaps can't be filtered so: users name their own in the specs.
+		// KamailioClusters' own (JSON-RPC token, credentials and certificate), which it labels itself (kamailioLabels):
+		// without the selector it would cache every Secret in the cluster. ConfigMaps can't be filtered so: users name
+		// their own in the specs.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{controller.NodeLeaseNamespace: {}}},
 			&corev1.Secret{}: {Label: labels.SelectorFromSet(labels.Set{

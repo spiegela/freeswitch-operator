@@ -1,8 +1,8 @@
 # The mock backend's starting routes. The Request-URI user picks the route; scenarios can add or replace
 # routes for their own run only (POST /runs/{run}/routes), and POST /reset returns here.
 #
-# Steps run in order. Answering side: ring, reject, earlyMedia, answer. Media (after answer): tone, digits,
-# wait, echo, refer, hangup. After the last step an answered call is held until the other end hangs up or
+# Steps run in order. Answering side: ring, reject, earlyMedia, answer. Media (after answer): tone, speech,
+# digits, wait, echo, refer, hangup. After the last step an answered call is held until the other end hangs up or
 # holdMs passes.
 #
 # Bench tones: 600 Hz far end, 1000 Hz backend, 1400 Hz edge fallback, 1800 Hz transfer target.
@@ -65,7 +65,8 @@ routes:
       - answer: {}
       - echo: {ms: 8000}
 
-  # Speaks, then asks the edge to blind-transfer the caller to user "target" (routed to transfer_host).
+  # Speaks, then asks the edge to blind-transfer the caller to user "target" (through Kamailio by an outbound
+  # rule, or without a Kamailio to transfer_host).
   transfer:
     steps:
       - answer: {}

@@ -56,9 +56,9 @@ const (
 	// spec.tls.caSecretRef names one that doesn't exist or has no certificates in ca.crt (TLS connections to the peer
 	// then fail). Only a Peer with either has it.
 	PeerResolvedRefs = "ResolvedRefs"
-	// PeerReasonResolvedRefs: the Secret holds the credentials.
+	// PeerReasonResolvedRefs: each Secret holds what it is named for (credentials, a CA).
 	PeerReasonResolvedRefs = "ResolvedRefs"
-	// PeerReasonRefNotResolved: the Secret is missing, or lacks a key.
+	// PeerReasonRefNotResolved: a Secret is missing, or lacks a key.
 	PeerReasonRefNotResolved = "RefNotResolved"
 
 	// PeerTLSVerification is False while spec.tls.verify is None: the certificate the peer presents isn't checked.
@@ -135,8 +135,9 @@ type PeerSpec struct {
 
 	// destinations are where calls to the peer go, in failover order: the first that is up takes each call, and a
 	// call it answers with 503, or doesn't answer, goes on to the next. Each is the peer's dispatcher set in its
-	// parents' Kamailio, from set 100 up (status.parents[].setID), reloaded live. A request from one of the parents'
-	// FreeSWITCH nodes whose Request-URI host is the Peer's name goes there, with the destination as its host.
+	// parents' Kamailio, from set 100 up (status.parents[].setID), reloaded live. Calls reach the Peer through a
+	// SIPRoute rule that names it in backendRefs. An OPTIONS from one of the parents' FreeSWITCH nodes whose
+	// Request-URI host is the Peer's name goes there too.
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:XValidation:rule="self.all(d, self.exists_one(e, e.uri == d.uri))",message="each destination is listed once"
 	// +listType=atomic
@@ -263,7 +264,7 @@ const (
 	// PeerTLSVerifyChainOnly checks the chain alone, for a destination given by address whose certificate names
 	// something else.
 	PeerTLSVerifyChainOnly PeerTLSVerify = "ChainOnly"
-	// PeerTLSVerifyNone checks nothing. The Peer's parent entry says so in a TLSVerification condition.
+	// PeerTLSVerifyNone checks nothing. The Peer's status says so in a TLSVerification condition.
 	PeerTLSVerifyNone PeerTLSVerify = "None"
 )
 
@@ -385,7 +386,7 @@ type PeerHosts struct {
 	RequestURI string `json:"requestURI,omitempty"`
 }
 
-// PeerSecretRef names a Secret in the Peer's namespace.
+// PeerSecretRef names a Secret in the namespace of the object that has the reference.
 type PeerSecretRef struct {
 	// name of the Secret.
 	// +kubebuilder:validation:MinLength=1
@@ -436,7 +437,7 @@ type PeerDestination struct {
 	URI string `json:"uri"`
 
 	// healthCheck: Kamailio probes the destination with OPTIONS (every 10 s; two misses take it out of rotation,
-	// and an answer brings it back). False: never probed, and always taken as up. Default true.
+	// and two answers bring it back, or one over TLS). False: never probed, and always taken as up. Default true.
 	// +optional
 	HealthCheck *bool `json:"healthCheck,omitempty"`
 }
@@ -499,8 +500,8 @@ type PeerParentStatus struct {
 	// conditions: Accepted (False with reason Conflicted when an older Peer, or a spec.trustedPeers entry, claims an
 	// overlapping source and spec.match doesn't tell them apart: this one is left out and the older keeps working; or
 	// EncryptionBelowMinimum when the parent requires SRTP and the Peer has neither it nor a plainRTPReason),
-	// Available, for a Peer with destinations ("1/2 destinations up"), and ResolvedRefs, for a Peer with an
-	// authSecretRef.
+	// Available, for a Peer with destinations ("1/2 destinations up"), ResolvedRefs, for a Peer with an authSecretRef
+	// or a tls.caSecretRef, and TLSConnectionShared, while another Peer has the same TLS destination.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

@@ -107,8 +107,7 @@ func endpointURLs(rawURL string, svc *corev1.Service, servicePort int32, endpoin
 		}
 		for _, ep := range s.Endpoints {
 			// An unset Ready means ready (EndpointConditions); a terminating Kamailio needs no news. A Service that
-			// publishes not-ready addresses (Kamailio's, for its pods' DNS names) marks every endpoint Ready: Serving
-			// is then the pod's own readiness.
+			// publishes not-ready addresses marks every endpoint Ready: Serving is then the pod's own readiness.
 			ready := ep.Conditions.Ready
 			if ep.Conditions.Serving != nil {
 				ready = ep.Conditions.Serving

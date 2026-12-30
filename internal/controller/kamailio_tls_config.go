@@ -155,7 +155,7 @@ func tlsLegacyCipherProblem(served *servedCertificate, legacy map[string][]strin
 	return "the certificate has an ECDSA key, so these RSA key exchange suites can't be used, and their Peers can't connect over them: " + strings.Join(rsa, "; ")
 }
 
-// changedTLSPeers are the Peers whose client profile differs between two renders (one only in either counts).
+// changedTLSPeers are the Peers in both renders whose client profile differs between them.
 func changedTLSPeers(was, now map[string]string) []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(now)) {
@@ -184,7 +184,7 @@ func tlsProfilesOf(cfg string, files map[string]string) map[string]string {
 			}
 		}
 		prof := block + "\n"
-		// A Peer's own CA is one of the tables; the system roots (ca-certificates.crt) aren't.
+		// A Peer's own CA is one of the tables; the system roots (a ca_path) aren't.
 		if body, ok := files[ca[strings.LastIndex(ca, "/")+1:]]; ok {
 			prof += "ca=" + contentHash(body)
 		}

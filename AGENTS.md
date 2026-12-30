@@ -2,44 +2,38 @@
 
 ## Project Structure
 
-**Single-group layout (default):**
+This is a single-group Kubebuilder project (group `sip`, `v1alpha1`) with no webhooks and no Helm chart. sipbench, the
+SIP test bench, is a Go module of its own.
+
 ```
-cmd/main.go                    Manager entry (registers controllers/webhooks)
-api/<version>/*_types.go       CRD schemas (+kubebuilder markers)
-api/<version>/zz_generated.*   Auto-generated (DO NOT EDIT)
+cmd/main.go                    Manager entry (registers controllers)
+cmd/address-agent, freeswitch-exporter, freeswitch-fence, call-tracer, kubectl-sip   The other binaries
+api/v1alpha1/*_types.go        CRD schemas (+kubebuilder markers)
+api/v1alpha1/zz_generated.*    Auto-generated (DO NOT EDIT)
 internal/controller/*          Reconciliation logic
-internal/webhook/*             Validation/defaulting (if present)
+internal/controller/kamailio.cfg.tmpl   The Kamailio config every KamailioCluster runs
+internal/addresspool, addressagent, siproute, fence, fsexporter, calltrace   What the binaries are built from
 config/crd/bases/*             Generated CRDs (DO NOT EDIT)
 config/rbac/role.yaml          Generated RBAC (DO NOT EDIT)
 config/samples/*               Example CRs (edit these)
+config/alerts/*                Alert rules and their promtool tests
+config/grafana/*               Generated dashboards (edit hack/dashboards/dashboards.py)
+images/*                       The FreeSWITCH, FreeSWITCH base and Kamailio images
+deploy/kind, hack/kind.sh      The whole edge on kind
+hack/check-*.sh                Functional checks of the Kamailio and FreeSWITCH config, in docker
+sipbench/*                     The test bench (its own go.mod): scenarios, runner, mocks
+docs/*                         Guides, one per feature (README.md lists them)
 Makefile                       Build/test/deploy commands
 PROJECT                        Kubebuilder metadata Auto-generated (DO NOT EDIT)
 ```
-
-**Multi-group layout** (for projects with multiple API groups):
-```
-api/<group>/<version>/*_types.go       CRD schemas by group
-internal/controller/<group>/*          Controllers by group
-internal/webhook/<group>/<version>/*   Webhooks by group and version (if present)
-```
-
-Multi-group layout organizes APIs by group name (e.g., `batch`, `apps`). Check the `PROJECT` file for `multigroup: true`.
-
-**To convert to multi-group layout:**
-1. Run: `kubebuilder edit --multigroup=true`
-2. Move APIs: `mkdir -p api/<group> && mv api/<version> api/<group>/`
-3. Move controllers: `mkdir -p internal/controller/<group> && mv internal/controller/*.go internal/controller/<group>/`
-4. Move webhooks (if present): `mkdir -p internal/webhook/<group> && mv internal/webhook/<version> internal/webhook/<group>/`
-5. Update import paths in all files
-6. Fix `path` in `PROJECT` file for each resource
-7. Update test suite CRD paths (add one more `..` to relative paths)
 
 ## Critical Rules
 
 ### Never Edit These (Auto-Generated)
 - `config/crd/bases/*.yaml` - from `make manifests`
 - `config/rbac/role.yaml` - from `make manifests`
-- `config/webhook/manifests.yaml` - from `make manifests`
+- `config/grafana/*.json` - from `make dashboards`
+- `sipbench/report-card/*` - from `make report-card`
 - `**/zz_generated.*.go` - from `make generate`
 - `PROJECT` - from `kubebuilder [OPTIONS]`
 
@@ -69,6 +63,17 @@ make generate   # Regenerate DeepCopy methods
 make lint-fix   # Auto-fix code style
 make test       # Run unit tests
 ```
+
+**After editing other parts:**
+```
+make check-kamailio-cfg   # kamailio.cfg.tmpl; then the check-kamailio-* target for what changed (needs docker)
+make check-alerts         # config/alerts (needs docker)
+make dashboards           # hack/dashboards/dashboards.py
+make test-sipbench        # sipbench/
+```
+
+A change users can see also changes its page in `docs/`, and the API's field comments, which become the CRDs'
+descriptions.
 
 ## CLI Commands Cheat Sheet
 
@@ -165,7 +170,7 @@ make deploy IMG=$IMG
 kubectl apply -k config/samples/
 
 # 4. Debug
-kubectl logs -n <project>-system deployment/<project>-controller-manager -c manager -f
+kubectl logs -n freeswitch-operator-system deployment/freeswitch-operator-controller-manager -c manager -f
 ```
 
 ### API Design
@@ -268,6 +273,8 @@ kubectl apply -f https://raw.githubusercontent.com/<org>/<repo>/<tag>/dist/insta
 ```
 
 ### Option 2: Helm Chart
+
+Not set up here: the `helm-*` make targets below exist only once the plugin has run.
 
 ```bash
 kubebuilder edit --plugins=helm/v2-alpha                      # Generates dist/chart/ (default)

@@ -1,5 +1,6 @@
 <!--
-  backend: the profile facing what sits behind the edge. The mock backend in the bench; LiveKit SIP later.
+  backend: the profile facing what sits behind the edge. The mock backend in the bench, and LiveKit SIP
+  for "lk" numbers.
   It stays on the private network, so it advertises its local address. Its RTP binds the same address as trunks'
   (bind_address, vars.xml): the pool's address on the node where there is one, which moves with the pod. Recovery
   binds each leg's RTP to the address the leg had, so a call another node takes over needs both legs' to be there.

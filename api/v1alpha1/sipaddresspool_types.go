@@ -150,7 +150,8 @@ const (
 	// PoolAddressConflict means the address is bound to something outside the cluster that the pool didn't bind it
 	// to. The operator leaves it alone.
 	PoolAddressConflict PoolAddressState = "Conflict"
-	// PoolAddressError means the provider couldn't report on the address, or binding or unbinding it failed.
+	// PoolAddressError means the provider couldn't report on the address, binding or unbinding it failed, or another
+	// pool lists it too.
 	PoolAddressError PoolAddressState = "Error"
 )
 
@@ -197,7 +198,7 @@ type PoolAddress struct {
 	// replaced onto a new node) gets the same address when it is free.
 	// +optional
 	LastClaimedBy []AddressClaim `json:"lastClaimedBy,omitempty"`
-	// message explains a Conflict or Error.
+	// message explains a Conflict, Error or Fenced address, or why a bound one can't be used yet.
 	// +optional
 	Message string `json:"message,omitempty"`
 }
@@ -223,8 +224,9 @@ type SIPAddressPoolStatus struct {
 	Addresses []PoolAddress `json:"addresses,omitempty"`
 
 	// conditions: Ready (every node running a pod that uses the pool holds one of its addresses, ready to use, and
-	// the provider answered), Degraded (a node is waiting for an address, or an address is in Conflict or Error),
-	// and ProviderAvailable (the pool read its provider on its last pass).
+	// the provider answered), Degraded (the pool isn't Ready: a node is waiting for an address, an address is in
+	// Conflict or Error, or the provider didn't answer), and ProviderAvailable (the pool read its provider on its last
+	// pass).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional check of a Peer's behaviour at the edge (make check-kamailio-behaviour): Kamailio in the pinned image,
+# Functional check of a Peer's behaviour at the edge (make check-kamailio-behaviour): Kamailio in the edge's image,
 # with the two-sets config make check-kamailio-cfg renders and the tables it writes for checkBehaviour() (in
 # internal/controller/kamailio_template_test.go). The client (172.30.0.20) is the Peer teamup; the peer at .41 is both
 # Peers' destination (check-kamailio-behaviour-peer.py); the nodes are east (set 1, E.164, .31) and west (set 2,

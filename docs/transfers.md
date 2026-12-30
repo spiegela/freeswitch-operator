@@ -106,8 +106,8 @@ Read from mod_sofia at the pinned version (v1.11.4), and run in [the spike](../h
   the backend's leg.
 - A refused REFER leaves only its code in the channel (`sip_refer_status_code`). The same patch keeps its phrase
   (`sip_refer_status_phrase`), which is how the dialplan knows Kamailio's `403 Transfer At Edge` from a peer's `403`.
-- The first build step is a spike that runs this on `freeswitch:dev` against sipbench, before any operator code,
-  as #44 did for Kamailio's modules.
+- A spike ran this on `freeswitch:dev` before any operator code, as #44 did for Kamailio's modules. It is kept as
+  `make check-freeswitch-transfers` ([what it settled](../hack/spike-52/README.md)).
 
 ## Passed to the peer
 
@@ -130,8 +130,8 @@ get the User-to-User they use for screen pops, and it leaves no trunk channels h
 - **A peer that refuses the REFER** (a `4xx` to the REFER itself) is a failed transfer too, with that status.
 - **An attended REFER is never passed,** whatever `refer` says. Its `Replaces` names a dialog between a backend and
   a node, which the peer has never seen ([attended transfers](#attended-transfers-and-replaces)).
-- **The Refer-To's URI headers survive the rebuild.** Kamailio's host substitution today runs to the next `;` or
-  `>`, so it would eat a `?User-to-User=...` part. The build stops it at `?` as well.
+- **The Refer-To's URI headers survive the rebuild.** Kamailio's host substitution stops at `?`, as
+  well as at `;` and `>`, so it leaves a `?User-to-User=...` part alone.
 - **The case behind the wait:** a registering carrier took a passed REFER to a PSTN number with `202`, sent no
   `NOTIFY`, hung up our leg, and never reached the target. A REFER to an extension on the carrier's own PBX worked.
   That leg is lost before the edge can do anything, so it is counted (`no_notify`), and the Peer can have its PSTN
@@ -220,9 +220,9 @@ spec:
   call, in that order. (The embedded one is the most specific: the backend wrote it for this target.)
 - **Each named `X-` header** comes from the REFER if it has one, and otherwise from the caller's original INVITE.
   A voice agent puts its conversation ID on the REFER. The original call already carried it.
-- **Anything else is removed from the transfer leg** by Kamailio, toward the peer:
-  `remove_hf_exp("^X-", "<the fleet's names>")`, with the names in the `peer` htable under the fleet's set. `X-CID`
-  stays, so #32's tracer puts the transfer leg in the same trace as the call.
+- **Anything else is removed from the transfer leg** by Kamailio, toward the peer: `route[TRANSFER_HEADERS]` goes
+  through the `X-` headers and keeps the fleet's names, which are in the `peer` htable under its set
+  (`f::<set>::xh::<name>`). `X-CID` stays, so #32's tracer puts the transfer leg in the same trace as the call.
 - **The REFER's own headers need our FreeSWITCH build to keep them.** The blind-transfer code path copies only
   Refer-To and Referred-By onto the transferee. Its proxy-REFER path copies the REFER's `X-` and User-to-User
   headers with `sofia_glue_set_extra_headers`. The build adds the same call to the blind path, as a patch in
@@ -251,8 +251,9 @@ call. FreeSWITCH bridges the caller straight to the consultation call's far end,
   wait for.
 - **Across nodes** FreeSWITCH sends an INVITE with `Replaces` from the caller's node to the node holding the
   consultation call (its "nightmare transfer"), at the Refer-To's address, which is that node's backend profile. The
-  5080 ACL admits only backends, so the operator adds the fleet's own nodes to the list. The `backend` context
-  refuses a node's INVITE that has no `Replaces` ([decision 8](#decided-in-review)).
+  5080 ACL admits only backends, so the operator lists the fleet's own nodes too, apart from the backends (the
+  `fleet-nodes` ACL). The `backend` context refuses a node's INVITE that has no `Replaces` with `403 Backends Only`,
+  and one whose `Replaces` names no call with `481` ([decision 8](#decided-in-review)).
 - **If the Replaces doesn't match** (the consultation call ended), the backend gets a failure `NOTIFY` and keeps its
   call. FreeSWITCH writes that one itself, as `403`.
 - **Kamailio doesn't count these.** It never sees the REFER's outcome. The call record has them.
@@ -274,8 +275,9 @@ platform has the colleague's phone take the user's place.
   - not found: `481 Call/Transaction Does Not Exist`.
 - **FreeSWITCH replaces the leg itself.** The trunks profile matches the Call-ID and both tags to its dialog, bridges
   the new leg to the backend's leg, and ends the old one. The backend may see a re-INVITE, nothing more. The spike
-  confirms mod_sofia does this with no dialplan extension of ours.
-- **It is recorded as a transfer**, mode `replaces`, peer the sender, outcome `completed` or the refusal.
+  confirmed mod_sofia does this with no dialplan extension of ours.
+- **It is recorded as a transfer**, mode `replaces`, peer the sender, outcome `completed`, or `unroutable` when
+  Kamailio refuses it.
 - **The table lives in the active proxy.** After a failover, calls answered before it can't be replaced (`481`)
   until a re-INVITE from their node records them again. This is the same bounded trade-off as #51's admission counts.
 
@@ -313,8 +315,8 @@ A backend places a call out through a PBX Peer (#51), then transfers it back int
 | `no_answer` | `480`, `408`, or `ringSeconds` ran out | the status, or `480` |
 | `declined` | `603` | `603` |
 | `refused` | Another `4xx`–`6xx` from the target or its peer | the status |
-| `failed` | A `5xx` from the target or its peer | the status |
-| `unroutable` | The edge refused it: scheme, host, no rule, `Reject`, suspended, caller ID | the edge's code |
+| `failed` | A `5xx` from the target or its peer, or no Peer destination up | the status, or `503` |
+| `unroutable` | The edge refused it: scheme, host, no rule, `Reject`, suspended, caller ID, SRTP required | the edge's code |
 | `limited` | An admission limit refused it | `503` or `403` |
 | `rejected` | Pass: the peer refused the REFER itself | the peer's code |
 | `no_notify` | Pass: `202`, then no final `NOTIFY` in `notifySeconds` | `408` |
@@ -322,11 +324,11 @@ A backend places a call out through a PBX Peer (#51), then transfers it back int
 
 - **The backend learns the outcome from its `NOTIFY`.** A SIP stack hands the final status to the code that asked
   for the transfer, which is what a voice agent's fallback needs: it asked, and it hears how it ended.
-- **The call record gets a `transfers` list** (#32, PR #103). The tracer already sees every leg through HEP and links
-  the transfer leg by `X-CID`. Each entry has `mode` (`edge`, `pass`, `peer` or `replaces`), `kind` (`blind` or `attended`),
-  `target` (the Refer-To number), `peer`, `outcome`, `sip_status`, `q850_cause` when one came back, `fallback`
-  (whether the caller went back to the backend), and the leg's `call_id`. The call's own `outcome` is unchanged.
-  The schema change adds fields only. The build follows #103.
+- **The call record gets a `transfers` list** ([call detail records](cdr.md), #32). The tracer already sees every leg
+  through HEP and links the transfer leg by `X-CID`. Each entry has `mode` (`edge`, `pass`, `peer` or `replaces`),
+  `kind` (`blind` or `attended`), `target` (the Refer-To number), `peer`, `outcome`, `sip_status`, `q850_cause` when one
+  came back, `fallback` (whether the caller went back to the backend), and the leg's `call_id`. The call's own `outcome`
+  is unchanged.
 
 ## Metrics and alerts
 
@@ -336,11 +338,11 @@ Kamailio sees every transfer: the transfer leg (edge and peer modes), and the pa
 - `kamailio_transfers_total{peer,mode,outcome}`. `peer` is the Peer that took the transfer leg or the REFER, or
   `none` when the edge refused it before choosing one, or `application` when it went to an
   [IVR application](ivr.md#transferring-a-call-to-an-application). In modes `peer` and `replaces` it's the Peer that sent the REFER or the INVITE.
-- **`no_notify` needs a timer in Kamailio.** On a passed REFER's `202`, Kamailio stores the dialog in an `xfer`
-  htable that expires after `notifySeconds`. A final `NOTIFY` removes it, and
-  `event_route[htable:expired:xfer]` counts what's left.
+- **`no_notify` needs a timer in Kamailio.** As it passes the REFER on, Kamailio stores its Call-ID in an `xfer`
+  htable that expires after `notifySeconds` (not at the `202`, which a `NOTIFY` may overtake). A final `NOTIFY` or the
+  peer's refusal removes it, and `event_route[htable:expired:xfer]` counts what's left, within 5 s of expiring.
 - **A ring-out and a caller's hang-up** both end the leg with a CANCEL (`487`). They're told apart by the CANCEL's
-  `Reason` (cause 19, no answer, which FreeSWITCH sets on its own timeout). The spike checks it does.
+  `Reason` (cause 19, no answer, which FreeSWITCH sets on its own timeout), which Kamailio reads.
 - **`TransferFailuresHigh` (warning):** for 10 minutes, over the last 15 minutes and at least 10 transfers to a
   Peer, more than 20% were `refused`, `failed`, `rejected`, `no_notify` or `unroutable`. `busy`, `no_answer`,
   `declined` and `cancelled` are the callee's choice, and `limited` has its own alerts (#51). Change the thresholds
@@ -375,8 +377,8 @@ On top of [#51's list](outbound.md#what-a-peer-must-allow):
 | `FreeswitchCluster` numbers | `spec.dispatcher.numbers.extensionDigits` |
 | `SIPRoute` | `setCallerID.transfers: Caller \| Rule` |
 | The 5080 ACL | the fleet's own nodes, for attended transfers across nodes |
-| FreeSWITCH config (sipbench's) | `confirm_blind_transfer` on backend legs and peer legs; one `transfers` context for backend and peer legs (edge and pass), and the far-end context; `TRANSFER_HOST` kept only for a fleet without Kamailio |
-| FreeSWITCH build | the patch for the REFER's headers (decision 1) |
+| FreeSWITCH config (sipbench's) | `confirm_blind_transfer` on backend legs and peer legs; one `transfers` context for them all (edge, pass, and a REFER from the far end); `TRANSFER_HOST` kept only for a fleet without Kamailio |
+| FreeSWITCH build | two patches: the REFER's headers (decision 1), and the ack when the transferee's leg ends first ([above](#how-freeswitch-holds-the-backend)) |
 | Kamailio | `X-Edge-Transfer` routing, caller ID for transfers, the Refer-To host (keeping URI headers), extensions, header filtering, `kamailio_transfers_total`, the `xfer` htable, the `replaces` htable and its routing |
 | Call tracer | the record's `transfers` list |
 | Alerts | `TransferFailuresHigh`, with promtool tests |
@@ -444,7 +446,7 @@ which Replaces case the cloud phone platform needs
 9. **`spec.callerName: Remove | Pass` on the Peer,** default `Remove`, for every call to it. A PBX shows the name to
    the person answering; carriers use CNAM whatever we send. The requirement that the IVR's caller name survive
    onto the new leg is met where the receiving Peer is `Pass`: every PBX peer that takes the IVR's transfers sets it,
-   and `transfer-pbx-hairpin` checks the name arrives.
+   and `transfer-headers` checks the name arrives.
    *Rejected:* always removing it; passing it on transfer legs only.
 10. **`extensionDigits` on both number formats,** Peer and fleet, default 0: a user of only digits, no longer than
     that, is never rewritten. It's opt-in, so nothing changes for existing Peers and fleets (0 is today's

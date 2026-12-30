@@ -23,7 +23,8 @@ const (
 	kamailioTokenKey = "token"
 	// kamailioDrainGraceMargin is added to maxDrainSeconds for the termination grace period.
 	kamailioDrainGraceMargin int64 = 10
-	// kamailioProbingFlag marks every destination for probing (ds_probing_mode 3).
+	// kamailioProbingFlag marks a destination for the dispatcher's probes (ds_probing_mode 3). A Peer's TLS
+	// destinations, and those with health checks off, go without it.
 	kamailioProbingFlag = "8"
 )
 
@@ -118,7 +119,8 @@ func kamailioDispatcherName(kc *sipv1alpha1.KamailioCluster) string {
 // first).
 const kamailioTablesVolume = "dispatcher"
 
-// kamailioCredentialsName is the Secret holding the fleet's credential tables, beside the ConfigMap's.
+// kamailioCredentialsName is the Secret holding the fleet's credential tables and served certificate, beside the
+// ConfigMap's tables.
 func kamailioCredentialsName(kc *sipv1alpha1.KamailioCluster) string {
 	return kc.Name + "-kamailio-credentials"
 }
@@ -349,10 +351,9 @@ func buildKamailioStatefulSet(kc *sipv1alpha1.KamailioCluster, configName, confi
 		{Name: volumeConfig, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: configName},
 		}}},
-		// The db_text directory: the operator's tables (dispatcher list, permissions, version) from its ConfigMap, and
-		// credential tables from a Secret, in one directory. A directory mount, so the kubelet updates the files in
-		// place; never subPath. Both optional: the operator writes the ConfigMap in the same reconcile, and the Secret
-		// only once a peer has credentials.
+		// The db_text directory: the operator's tables from its ConfigMap, and credential tables and the served
+		// certificate from a Secret, in one directory. A directory mount, so the kubelet updates the files in place;
+		// never subPath. Both optional: the operator writes them in the same reconcile.
 		{Name: kamailioTablesVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
 			{ConfigMap: &corev1.ConfigMapProjection{
 				LocalObjectReference: corev1.LocalObjectReference{Name: kamailioDispatcherName(kc)},

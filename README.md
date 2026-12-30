@@ -5,7 +5,7 @@ A Kubernetes operator for running a fleet of FreeSWITCH nodes as a SIP edge (an 
 
 > **Status: early.** The API is `v1alpha1` and will change. [Features](#features) lists what works today, and the
 > [roadmap](#roadmap) what's still to come. The [sipbench report card](sipbench/report-card/README.md) shows how the
-> edge did in the latest release's bench runs.
+> edge did in the bench runs of the commit it names.
 
 ## Why this exists
 
@@ -49,12 +49,21 @@ the same pieces by hand:
 - Dispatcher membership reloaded live on every Kamailio pod, and checked until each one holds the list.
 - Peers (`Peer`): a source allow-list for signaling (CIDRs or DNS names, followed at their TTL), live, that tells
   FreeSWITCH which peer each call is from, including tenants sharing one platform's addresses (told apart by a
-  header or the called number).
+  header or the called number). Each has its own number format, hosts, digest credentials and REFER handling, and
+  destinations health-checked one by one ([details](docs/peers.md)).
 - Routes (`SIPRoute`): where a call goes by the number or name dialled and the peer it came from, live: backends in
   failover order, number rewrites, `X-Edge-*` headers, refusals; `kubectl sip route` says which rule a call would
   take before it is placed ([details](docs/routes.md)).
+- Outbound calls: backends call peers through the same routes, refused unless a rule allows them, with a caller ID
+  policy, limits and a kill switch ([details](docs/outbound.md)).
+- Transfers: a backend's REFER bridged at the edge, with the caller kept if the target doesn't answer, or passed to the
+  peer; attended transfers and REFERs from the far end ([details](docs/transfers.md)).
+- SIP over TLS, with a certificate from a Secret or cert-manager reloaded live, and SRTP toward the peers that need it
+  ([details](docs/tls-srtp.md)).
+- IVR applications: a number routed to an HTTP service that drives the call ([details](docs/ivr.md)).
 - Refusal of malformed requests that FreeSWITCH would silently drop.
 - Authenticated JSON-RPC, and short drains that send new calls to another Kamailio.
+- An active and a standby on one pool address: the standby takes the address over when the active's node is lost.
 
 **Fixed public addresses** (`SIPAddressPool`, [details](docs/address-pools.md))
 - Each node advertises a fixed public address: its own external IP, or one from a pool.
@@ -69,8 +78,8 @@ the same pieces by hand:
   before its pod turns ready, after a crash or in a pod failed over to a spare with the same address. In-dialog SIP
   follows a call recovered on another node.
 - `ghcr.io/spiegela/freeswitch` ([`images/freeswitch`](images/freeswitch/Dockerfile)): FreeSWITCH 1.11.4, built
-  from source ([`images/freeswitch-base`](images/freeswitch-base/Dockerfile)) with `mod_pgsql`, G.722, `mod_lua` and
-  `mod_opusfile`, plus the project's own speech detector, cut down to what the edge runs (154 MB).
+  from source with a few patches ([`images/freeswitch-base`](images/freeswitch-base/Dockerfile)), with `mod_pgsql`,
+  G.722, `mod_lua` and `mod_opusfile`, plus the project's own speech detector, cut down to what the edge runs (154 MB).
 
 **Barge-in voice detection** ([details](docs/barge-in.md))
 - A per-call switch between detecting the caller's speech at the edge and leaving it to the agent behind LiveKit.
@@ -80,7 +89,8 @@ the same pieces by hand:
 **Metrics and alerts** ([details](docs/metrics.md))
 - Prometheus metrics from Kamailio, FreeSWITCH (an exporter in each pod) and the operator, for an OpenTelemetry
   Collector to scrape.
-- Alert rules with promtool tests: silent drops, nodes not answering, stalled rolls and drains, address pool trouble.
+- Alert rules with promtool tests: silent drops, nodes not answering, stalled rolls and drains, peers down, failing
+  transfers, certificates about to expire, address pool trouble.
 - Grafana dashboards for Kamailio, the FreeSWITCH fleet and the operator ([screenshots](docs/dashboards.md)).
 
 **Call tracing** ([details](docs/call-tracing.md))
@@ -92,10 +102,12 @@ the same pieces by hand:
   leg's final SIP status and the backend's own conversation id.
 
 **sipbench** ([details](sipbench/README.md))
-- 61 scenarios through the real edge configuration, with mocks behind it: basic calls, failures and fallbacks,
-  headers, transfers, keypad tones, codecs, raw-message conformance, network impairments, barge-in.
-- Fleet drills on a cluster: a drain mid-call, a rolling update with a live call, a bad config, a node lost mid-call.
-- A report card regenerated on every release.
+- 132 scenarios through the real edge configuration, with mocks around it: basic calls, failures and fallbacks,
+  headers, peers, routes, outbound calls, transfers, TLS and SRTP, IVR applications, keypad tones, codecs, raw-message
+  conformance, network impairments, barge-in, traces and call records.
+- Fleet drills on a cluster: a drain mid-call, a rolling update with a live call, a bad config, a FreeSWITCH or a
+  Kamailio node lost mid-call.
+- A [report card](sipbench/report-card/README.md) of the bench's results, written in CI.
 
 ## Architecture
 
@@ -109,10 +121,10 @@ flowchart LR
   B["SIP targets<br/>LiveKit SIP"]
   PG[("PostgreSQL<br/>call tracking")]
   OP["freeswitch-operator"]
-  Peers -->|SIP| K
-  K -->|dispatcher| F
+  Peers <-->|SIP| K
+  K <-->|dispatcher, routes| F
   Peers <-.->|RTP| F
-  F -->|calls| B
+  F <-->|calls| B
   F <-->|live calls| PG
   OP -.->|runs both fleets| Edge
 ```
@@ -126,8 +138,8 @@ flowchart LR
   calls: a small in-cluster instance, or a managed service such as Aurora PostgreSQL.
 - **The operator** owns both fleets and everything around them: the headless Services, the dispatcher list, each
   node's public address, drains and rolling updates, member health and failover.
-- **Behind the edge**, FreeSWITCH bridges calls to a SIP target. In the bench that is sipbench's mock backend; in
-  production, LiveKit SIP and through it the agent runtime.
+- **Behind the edge**, FreeSWITCH bridges calls to a SIP target, and takes the calls it places outward.
+  In the bench that is sipbench's mock backend; in production, LiveKit SIP and through it the agent runtime.
 
 ## Documentation
 
@@ -142,9 +154,9 @@ flowchart LR
 | [Dashboards](docs/dashboards.md) | The Grafana dashboards for Kamailio, FreeSWITCH and the operator, with screenshots |
 | [Call tracing](docs/call-tracing.md) | One trace per call from HEP captures and LiveKit webhooks: setup, nesting, running the tracer |
 | [Call detail records](docs/cdr.md) | One record per call from the call tracer: fields, schema, sinks, limits |
-| [Peers](docs/peers.md) | Recognising a peer by source, DNS name or shared-source rule; the design for the rest of per-peer behaviour, outbound registrations and inside-network peers |
+| [Peers](docs/peers.md) | The `Peer` resource: recognising a peer by source, DNS name or shared-source rule, its destinations and per-peer behaviour, what a peer allow-lists; the design for outbound registrations and inside-network peers |
 | [Routes](docs/routes.md) | The `SIPRoute` resource: matches, filters, backends, precedence and conflicts, status, `kubectl sip route` |
-| [TLS and SRTP](docs/tls-srtp.md) | Design for #53 and #54: the edge's certificate and its rotation, TLS on Kamailio and per Peer, requests over a peer's connection, SRTP per Peer and the media policy, failover and capture, open questions |
+| [TLS and SRTP](docs/tls-srtp.md) | The edge's certificate and its rotation, TLS on Kamailio and per Peer, requests over a peer's connection, SRTP per Peer and the media policy, failover and capture |
 | [Outbound calls](docs/outbound.md) | Calls backends place (#51): routes to peers, caller ID policy, default deny, dial codes, the kill switch, admission, PBX peers, per-route credentials, the backend ACL |
 | [Transfers](docs/transfers.md) | Bridged transfers with fallback, REFERs passed to peers, header carriage, attended and far-end transfers, outcomes and alarms |
 | [IVR applications](docs/ivr.md) | Calls an application drives over HTTP (#58): routing a number to one, its side of the contract, transfers, failures |
@@ -183,19 +195,24 @@ Features still to come, each with the stories that make it up.
 - Add more providers: plain routed addresses (`static`), and other clouds' reserved addresses.
 
 **Peers** ([design](docs/peers.md))
-- Typed peer resources, rendered into Kamailio as data that reloads live: recognising a peer by source address, by
-  a DNS name, and among a shared platform's tenants by a header or the called number (built, as are the tables and
-  the loop beneath them), or by its login (#79); Request-URI and number rewrites, answering digest challenges, REFER at the edge or passed on, per-destination
-  health checks.
-- sipbench peer mocks: one that rejects a wrong Request-URI host or a non-E.164 number, one that challenges each
-  call, and registrars that try every contact, keep only the latest, or reject the second.
-- Outbound registrations, when the first peer needs them.
-- Peers on the inside network (over a VPN, no NAT).
+- Peers that log in to us: digest challenges, and a registrar for peer PBXs (#79).
+- Outbound registrations, when the first peer needs them (#50), with registrar mocks on the bench that try every
+  contact, keep only the latest, or reject the second (#47).
+- Per-peer call handling: session timers, offers, redirects, UPDATE and quiet media (#80).
+- Peers on the inside network (over a VPN, no NAT) (#61), and media from one address for peers that can allow only
+  one (#82).
+
+**Calls**
+- Call screening: an HTTP decision on each inbound call (#56).
+- An origination endpoint for applications, with answering-machine detection (#59, #78).
+- DTMF interworking between methods, and digits kept out of logs (#55). Fax (#60).
+
+**Kamailio hardening** (#57)
+- Rate limiting of scanners (`pike`).
 - Refusing a source whose requests the nodes keep discarding, with known peers exempt.
 
-**Kamailio hardening**
-- TLS for signaling.
-- Rate limiting of scanners (`pike`).
+**Standby region** (#67, #69 to #72)
+- A second edge that takes traffic only when promoted, with failover and failback drilled on the bench.
 
 **Fleet**
 - Set `karpenter.sh/do-not-disrupt` on pods with live calls, once checked against EKS Auto Mode.
@@ -217,7 +234,7 @@ Features still to come, each with the stories that make it up.
 2. **No media relay for now: each FreeSWITCH node advertises its own fixed public address.** rtpengine is the usual
    choice when FreeSWITCH must stay on private addresses or media needs per-direction control. FreeSWITCH already
    anchors media, so it only needs a routable address it can advertise (`ext-rtp-ip`). rtpengine may be added later.
-3. **Registrations will live on Kamailio**, whose address is fixed, with the mode chosen per peer. **Per-peer
+3. **Registrations will live on Kamailio** (not built yet), whose address is fixed, with the mode chosen per peer. **Per-peer
    behaviour is data in one Kamailio fleet**; a second fleet is for isolation only ([peers](docs/peers.md)).
 4. **The project publishes its own images, on GHCR.** Every image the edge needs is built from this repository on
    each release and published for amd64 and arm64 ([`publish.yml`](.github/workflows/publish.yml)):
@@ -226,14 +243,17 @@ Features still to come, each with the stories that make it up.
    | --- | --- |
    | `ghcr.io/spiegela/freeswitch-operator` | The operator, and the address agent |
    | `ghcr.io/spiegela/freeswitch-exporter` | The FreeSWITCH metrics exporter, versioned apart so an operator upgrade never rolls a fleet |
+   | `ghcr.io/spiegela/call-tracer` | The call tracer: traces and call detail records |
+   | `ghcr.io/spiegela/kamailio` | Kamailio 6.0 with its TLS module patched to check the name on a peer's certificate ([`images/kamailio`](images/kamailio/Dockerfile)) |
    | `ghcr.io/spiegela/freeswitch-base` | FreeSWITCH 1.11.4 built from source, with its compilers and headers: what the image below builds on ([`images/freeswitch-base`](images/freeswitch-base/Dockerfile)) |
    | `ghcr.io/spiegela/freeswitch` | FreeSWITCH 1.11.4 with `mod_pgsql` for call tracking and `mod_speech_detect` for barge-in, cut down for an edge ([`images/freeswitch`](images/freeswitch/Dockerfile)) |
-   | `ghcr.io/spiegela/sipbench` | The test bench: the runner, the mock backend and the stand-in LiveKit agent |
+   | `ghcr.io/spiegela/sipbench` | The test bench: the runner, the mock backend, the mock IVR application and the stand-in LiveKit agent |
 
    A release is tagged `latest` and `sha-<commit>`, and a `v*` git tag adds its version. FreeSWITCH is the project's
    own build: the base image compiles FreeSWITCH 1.11.4 from SignalWire's source on Debian bookworm, with sofia-sip,
    spandsp and libfvad from theirs, each pinned by tag and commit. It builds only the modules an edge uses, plus G.722
-   (`mod_spandsp`), `mod_lua` and `mod_opusfile`, and leaves out video. The edge's image compiles the barge-in
+   (`mod_spandsp`), `mod_lua` and `mod_opusfile`, and `mod_httapi` and `mod_avmd` for IVR applications, and leaves out
+   video. The edge's image compiles the barge-in
    detectors against it (`mod_speech_detect`, Apache-2.0, on Silero VAD and ONNX Runtime, both MIT) and strips what
    it keeps: 154 MB, which every node pulls on install, upgrade and failover. The base is built natively for each
    platform (it compiles FreeSWITCH, too slow emulated), and only rebuilds when it changes.

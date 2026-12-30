@@ -276,6 +276,9 @@ call's backend sends a REFER and every caller hangs up, and each of those reques
 on now. A pod replaced onto a spare keeps its address only when the spare holds none of its own (the pool's rule);
 one that kept an idle address from an earlier pod gives the moved pod that one, and its calls' rows stay put.
 
+**A recovered SRTP leg gets a new key.** The re-INVITE offers it, and the stream has a new SSRC. FreeSWITCH alone
+would reuse both; the project's image is patched for it ([TLS and SRTP](tls-srtp.md#recovery)).
+
 **A recovered call keeps its old Via, received and rport included.** For each outbound leg (the backend's, here)
 FreeSWITCH saves the Via the far end sent back, with the `received` and `rport` the far end stamped on it
 (`sip_recover_via`), and sends that Via again with the re-INVITE recovery sends. A far end that follows RFC 3581

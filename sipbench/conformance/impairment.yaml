@@ -22,7 +22,8 @@
 # media_hold_timeout 30 min (on hold), set on every call and its backend and transfer legs.
 #
 # MOS figures are E-model estimates (ITU-T G.107, default R0 93.2, G.711 with no packet loss concealment at the
-# receiver: Ie 0, Bpl 4.3 per G.113 Appendix I), computed by the runner from measured loss, burstiness and delay.
+# receiver: Ie 0, Bpl 4.3 per G.113 Appendix I), to be computed from measured loss, burstiness and delay: the runner
+# doesn't compute them yet.
 
 source:
   id: impairment
@@ -239,8 +240,11 @@ cases:
       then marks it inactive and dispatches to the next: the call is answered with setup time no more than 5.5 s
       over baseline, never a 408 or 503 to the caller, and one leg at the backend. Calls placed afterwards skip
       the node with no added delay; it returns to rotation within 25 s of the link coming back.
-    status: planned
-    milestone: M2b
+    status: partial
+    scenarios: [node-lost-mid-call, cdr-failover]
+    gap: >
+      The whole node goes dark there, not the link alone. Setup is bounded at 7 s rather than 5.5 s over baseline;
+      the 100 to the caller and the return to rotation within 25 s are not checked.
 
   - id: imp-node-slow
     ref: "kamailio tm fr_timer; RFC 3261 17.2.1"
@@ -665,10 +669,11 @@ cases:
       address, or by re-INVITE from the edge) and audio is back both ways within the recovery target (to be set
       in M4, under 5 s); the backend leg is kept or re-established with the same X- headers; the caller sees no
       BYE.
-    status: planned
-    milestone: M4
-    # The node-lost-mid-call scenario already takes the node dark (sipbench blackout) on this timeline and records
-    # the call's audio gap and ending without checking them; M4 adds the recovery expectations to it.
+    status: partial
+    scenarios: [node-lost-mid-call]
+    gap: >
+      Audio back both ways is bounded at 20 s after the node goes dark (15 s after the failover starts), not 5 s. The
+      X- headers after the recovery are not checked.
 
   - id: imp-node-partition-fencing
     ref: "kubernetes node lease; RFC 3261 16"
@@ -697,7 +702,7 @@ cases:
       silence without a hold is still timed out at 60 s.
     status: planned
     milestone: M5
-    gap: The runner cannot send re-INVITEs yet; needs the M5 peer mocks.
+    gap: The runner and the mock cannot send re-INVITEs yet.
 
   - id: imp-peer-session-refresh-lost
     ref: "rtpbench:timer; RFC 4028 10"
@@ -711,4 +716,4 @@ cases:
       session interval minus the RFC 4028 margin. The edge has timers off today, so this is per-peer config.
     status: planned
     milestone: M5
-    gap: The runner cannot send re-INVITEs yet; needs the M5 peer mocks.
+    gap: The runner and the mock cannot send re-INVITEs yet.

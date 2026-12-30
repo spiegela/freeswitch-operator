@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Functional check of outbound calls at the edge (make check-kamailio-outbound): Kamailio in the pinned image, with
+# Functional check of outbound calls at the edge (make check-kamailio-outbound): Kamailio in the edge's image, with
 # the two-sets config make check-kamailio-cfg renders and the tables it writes for checkOutbound() (in
 # internal/controller/kamailio_outbound_test.go). The nodes are east (set 1, E.164, .31, at most one outbound call)
 # and west (set 2, E.164 without +, .32); the peers are scripted (check-kamailio-outbound-peer.py) at .41 (carrier-a,
