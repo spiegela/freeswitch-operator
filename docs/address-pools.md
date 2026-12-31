@@ -141,7 +141,7 @@ Kamailio dispatches to it there, and peers only ever signal through Kamailio.
   was replaced elsewhere routes back through the replacement ([Kamailio](kamailio.md#routing)).
   `make check-kamailio-name` checks it.
 - **The address agent** ([`config/components/address-agent`](../config/components/address-agent/kustomization.yaml)), a
-  DaemonSet in the manager's image with host networking and `NET_ADMIN`, puts each bind address its node is given on
+  DaemonSet in the manager's image with host networking, `NET_ADMIN` and `NET_RAW`, puts each bind address its node is given on
   the interface that holds the node's own address (a /32 labelled `<interface>:sip`) and reports what its node has on
   its own pod (`sip.instruments.com/bind-addresses`). Whether an address needs it is the provider's to say: it reports
   a bind address for the binding, and the agent and the pool need to know nothing else about the provider. The pool
@@ -231,6 +231,13 @@ before then has no owner and still holds its address, so a new pool listing it r
 The address agent (above) puts the address on the node's interface while it is bound there, so the node delivers
 every port locally and the pods bind it; unbinding deletes the Service and the agent takes the address off. Fencing
 is `Advisory`: a node cut off from the cluster keeps the address on its interface.
+
+A node that comes back after its address moved still claims it: MetalLB there broadcasts so by ARP from a stale cache,
+the other nodes believe it, and MetalLB on the new node doesn't answer back. Left alone, their SIP went to the wrong
+node for up to 50 s. So an agent whose node holds a MetalLB address reads the pools from the API server every second,
+past its own cache: it takes an address that moved off within seconds of coming back, and otherwise announces it (a
+gratuitous ARP), which puts the neighbours right. While it can't reach the API server it keeps the address and
+announces nothing. Until the returned node has let go, some requests can still reach it.
 
 Enabling it: install MetalLB with an IPAddressPool holding the addresses and an L2Advertisement or BGPAdvertisement
 for it, run MetalLB's speaker on the fleets' nodes (give it their tolerations), and add

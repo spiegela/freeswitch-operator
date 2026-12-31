@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -26,6 +27,9 @@ import (
 // labelSuffix marks the addresses the agent adds (the IPv4 address label <interface>:sip), so it only ever removes
 // its own.
 const labelSuffix = ":sip"
+
+// liveTimeout bounds the read of the pools past the cache, which a node cut off from the cluster waits out each pass.
+const liveTimeout = 2 * time.Second
 
 // Addr is an IPv4 address on an interface.
 type Addr struct {
@@ -47,12 +51,16 @@ type Links interface {
 	Add(link Link, ip netip.Addr, label string) error
 	// Del takes ip off the interface.
 	Del(link Link, ip netip.Addr) error
+	// Announce broadcasts that this node holds ip (a gratuitous ARP), so its neighbours send to it.
+	Announce(link Link, ip netip.Addr) error
 }
 
 // Agent keeps one node's bind addresses on its interface.
 type Agent struct {
 	Client client.Client
-	Links  Links
+	// Live reads the pools from the API server, past Client's cache.
+	Live  client.Reader
+	Links Links
 	// Node is the node's name; HostIP its own address.
 	Node   string
 	HostIP netip.Addr
@@ -66,11 +74,29 @@ type Agent struct {
 // It never removes an address a pool that can't read its provider names anywhere in its status, so a provider
 // outage never takes an address off a node with calls on it, while other pools' moved addresses still leave. Deleting
 // a pool does take its addresses off the nodes' interfaces: delete one only when no fleet uses it.
-func (a *Agent) Sync(ctx context.Context) error {
+//
+// It says whether the node holds a MetalLB pool's address, which wants another pass soon. A node that was cut off
+// while its address moved comes back claiming it: MetalLB there broadcasts so from its stale cache, the neighbours
+// believe it, and nothing corrects them once it lets go. So a holder reads the pools from the API server, not from a
+// cache that may take a while to reconnect, and announces its address as long as they say it is this node's.
+func (a *Agent) Sync(ctx context.Context) (bool, error) {
 	log := logf.FromContext(ctx)
 	var pools sipv1alpha1.SIPAddressPoolList
 	if err := a.Client.List(ctx, &pools); err != nil {
-		return err
+		return false, err
+	}
+	holds, live := len(a.announced(pools.Items)) > 0, false
+	if holds {
+		lctx, cancel := context.WithTimeout(ctx, liveTimeout)
+		var now sipv1alpha1.SIPAddressPoolList
+		err := a.Live.List(lctx, &now)
+		cancel()
+		if err != nil {
+			// Cut off, or the API server is down: keep the address, but don't claim it.
+			log.V(1).Info("could not read the pools from the API server", "error", err.Error())
+		} else {
+			pools, live = now, true
+		}
 	}
 	want := map[netip.Addr]bool{}
 	keep := map[netip.Addr]bool{} // named by a pool whose status may be stale
@@ -94,12 +120,12 @@ func (a *Agent) Sync(ctx context.Context) error {
 
 	link, all, err := a.Links.Interface(a.HostIP)
 	if err != nil {
-		return err
+		return holds, err
 	}
 	iface := link.Name
 	label := iface + labelSuffix
 	if len(label) > 15 {
-		return fmt.Errorf("interface name %q is too long for the address label %q (15 characters at most)", iface, label)
+		return holds, fmt.Errorf("interface name %q is too long for the address label %q (15 characters at most)", iface, label)
 	}
 	have := map[netip.Addr]Addr{}
 	for _, ad := range all {
@@ -111,7 +137,7 @@ func (a *Agent) Sync(ctx context.Context) error {
 		}
 		log.Info("adding bind address", "address", ip, "interface", iface)
 		if err := a.Links.Add(link, ip, label); err != nil {
-			return fmt.Errorf("adding %s to %s: %w", ip, iface, err)
+			return holds, fmt.Errorf("adding %s to %s: %w", ip, iface, err)
 		}
 		have[ip] = Addr{IP: ip, Label: label}
 	}
@@ -121,9 +147,17 @@ func (a *Agent) Sync(ctx context.Context) error {
 		}
 		log.Info("removing bind address no pool gives this node", "address", ip, "interface", iface)
 		if err := a.Links.Del(link, ip); err != nil {
-			return fmt.Errorf("removing %s from %s: %w", ip, iface, err)
+			return holds, fmt.Errorf("removing %s from %s: %w", ip, iface, err)
 		}
 		delete(have, ip)
+	}
+
+	if live {
+		for _, ip := range a.announced(pools.Items) {
+			if err := a.Links.Announce(link, ip); err != nil {
+				log.Error(err, "announcing a bind address", "address", ip, "interface", iface)
+			}
+		}
 	}
 
 	var present []string
@@ -133,7 +167,23 @@ func (a *Agent) Sync(ctx context.Context) error {
 		}
 	}
 	slices.Sort(present)
-	return a.report(ctx, strings.Join(present, ","))
+	return holds, a.report(ctx, strings.Join(present, ","))
+}
+
+// announced is the addresses MetalLB pools give this node.
+func (a *Agent) announced(pools []sipv1alpha1.SIPAddressPool) []netip.Addr {
+	var out []netip.Addr
+	for i := range pools {
+		if pools[i].Spec.MetalLB == nil {
+			continue
+		}
+		for _, s := range addresspool.NodeBindAddresses(&pools[i].Status, a.Node) {
+			if ip, err := netip.ParseAddr(s); err == nil && ip.Is4() {
+				out = append(out, ip)
+			}
+		}
+	}
+	return out
 }
 
 func (a *Agent) report(ctx context.Context, value string) error {

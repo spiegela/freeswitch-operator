@@ -1,6 +1,6 @@
 //go:build linux
 
-// The address agent: one per node (a DaemonSet with host networking and NET_ADMIN), it puts the bind addresses
+// The address agent: one per node (a DaemonSet with host networking, NET_ADMIN and NET_RAW), it puts the bind addresses
 // SIPAddressPools give its node on the node's interface and reports them on its own pod. See internal/addressagent.
 package main
 
@@ -30,6 +30,10 @@ import (
 
 // resync repairs an address something else took off the interface.
 const resync = 30 * time.Second
+
+// holderResync is the resync of a node that holds a MetalLB pool's address: how soon it lets go of one that moved
+// while it was cut off, and how often it announces one that is its own.
+const holderResync = time.Second
 
 func main() {
 	var probeAddr string
@@ -67,7 +71,7 @@ func main() {
 		os.Exit(1)
 	}
 	agent := &addressagent.Agent{
-		Client: mgr.GetClient(), Links: addressagent.Netlink{},
+		Client: mgr.GetClient(), Live: mgr.GetAPIReader(), Links: addressagent.Netlink{},
 		Node: node, HostIP: hostIP, Pod: types.NamespacedName{Namespace: ns, Name: name},
 	}
 	one := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
@@ -77,7 +81,11 @@ func main() {
 		Named("addressagent").
 		Watches(&sipv1alpha1.SIPAddressPool{}, one).
 		Complete(reconcile.Func(func(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
-			return reconcile.Result{RequeueAfter: resync}, agent.Sync(ctx)
+			holds, err := agent.Sync(ctx)
+			if holds {
+				return reconcile.Result{RequeueAfter: holderResync}, err
+			}
+			return reconcile.Result{RequeueAfter: resync}, err
 		}))
 	if err != nil {
 		log.Error(err, "unable to create controller")
