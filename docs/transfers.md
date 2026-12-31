@@ -253,6 +253,10 @@ call. FreeSWITCH bridges the caller straight to the consultation call's far end,
   consultation call (its "nightmare transfer"), at the Refer-To's address, which is that node's backend profile. The
   5080 ACL admits only backends, so the operator adds the fleet's own nodes to the list. The `backend` context
   refuses a node's INVITE that has no `Replaces` ([decision 8](#decided-in-review)).
+- **The nodes must reach each other's RTP address untranslated.** The call's audio then runs between the two nodes,
+  from and to the addresses they bind RTP to. If the network rewrites the source (kind's masquerade does), each
+  FreeSWITCH moves to the address it sees, and when both do so at once neither accepts the other's audio: the
+  transfer reports `200` and both parties hear nothing. `hack/kind.sh deploy` exempts traffic to the nodes.
 - **If the Replaces doesn't match** (the consultation call ended), the backend gets a failure `NOTIFY` and keeps its
   call. FreeSWITCH writes that one itself, as `403`.
 - **Kamailio doesn't count these.** It never sees the REFER's outcome. The call record has them.

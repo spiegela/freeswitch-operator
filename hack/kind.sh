@@ -149,18 +149,19 @@ EOT
 # leaves a conntrack entry from the backend's node address, and FreeSWITCH's next call to that backend then clashes
 # with it, so conntrack moves FreeSWITCH's source port (5080 becomes, say, 39557) and the backend stamps that port
 # in the Via. FreeSWITCH keeps the stamped Via (sip_recover_via) and resends it with a call it recovers, and the
-# backend answers that call's re-INVITE at the old port, which nothing holds any more: the call is lost. So let pod
-# traffic reach the nodes unmasqueraded, ahead of kind's masquerade agent (after kube-proxy's own rules, which
-# masquerade only what they mark). Idempotent; a node restarted by docker needs it again (deploy reapplies it).
+# backend answers that call's re-INVITE at the old port, which nothing holds any more: the call is lost. It also
+# masquerades what a node sends from a pool address, RTP between two edge nodes (an attended transfer across nodes)
+# included: each FreeSWITCH takes the other's rewritten address for its RTP source, that changes what the other one
+# sees, and when both do it at once each drops all the other sends. So let all traffic reach the nodes unmasqueraded,
+# ahead of kind's masquerade agent (after kube-proxy's own rules, which masquerade only what they mark). Idempotent;
+# a node restarted by docker needs it again (deploy reapplies it).
 nodes_unmasqueraded() {
-  local pods nodes node
-  pods=$("${KUBECTL[@]}" -n kube-system get configmap kube-proxy -o jsonpath='{.data.config\.conf}' \
-    | awk '$1 == "clusterCIDR:" {print $2}')
+  local nodes node
   nodes=$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -v : | head -1)
-  [ -n "$pods" ] && [ -n "$nodes" ] || { echo "could not read the pod and node networks" >&2; return 1; }
+  [ -n "$nodes" ] || { echo "could not read the node network" >&2; return 1; }
   for node in $("$KIND" get nodes --name "$CLUSTER"); do
-    docker exec "$node" sh -c "iptables -t nat -C POSTROUTING -s $pods -d $nodes -j RETURN 2>/dev/null \
-      || iptables -t nat -I POSTROUTING 2 -s $pods -d $nodes -j RETURN"
+    docker exec "$node" sh -c "iptables -t nat -C POSTROUTING -d $nodes -j RETURN 2>/dev/null \
+      || iptables -t nat -I POSTROUTING 2 -d $nodes -j RETURN"
   done
 }
 
