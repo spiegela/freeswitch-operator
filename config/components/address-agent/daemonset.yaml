@@ -37,15 +37,16 @@ spec:
             - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
             - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
           securityContext:
-            # Root for netlink in the host's network namespace, with NET_ADMIN and nothing else. Stopping the agent
-            # leaves the addresses where they are: they may be carrying calls.
+            # Root for netlink in the host's network namespace, with NET_ADMIN, and NET_RAW to announce an
+            # address by ARP, and nothing else. Stopping the agent leaves the addresses where they are: they may be
+            # carrying calls.
             runAsUser: 0
             runAsNonRoot: false
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-              add: ["NET_ADMIN"]
+              add: ["NET_ADMIN", "NET_RAW"]
             seccompProfile:
               type: RuntimeDefault
           resources:

@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"syscall"
 
 	"github.com/vishvananda/netlink"
 )
 
-// Netlink is Links on the host's network namespace (the agent runs with host networking and NET_ADMIN).
+// Netlink is Links on the host's network namespace (the agent runs with host networking, NET_ADMIN, and NET_RAW for
+// Announce).
 type Netlink struct{}
 
 func (Netlink) Interface(hostIP netip.Addr) (Link, []Addr, error) {
@@ -51,4 +53,21 @@ func (Netlink) Add(l Link, ip netip.Addr, label string) error {
 
 func (Netlink) Del(l Link, ip netip.Addr) error {
 	return netlink.AddrDel(device(l), &netlink.Addr{IPNet: &net.IPNet{IP: ip.AsSlice(), Mask: net.CIDRMask(32, 32)}})
+}
+
+// Announce sends a gratuitous ARP request: ip asking for itself, from the interface's own hardware address.
+func (Netlink) Announce(l Link, ip netip.Addr) error {
+	iface, err := net.InterfaceByIndex(l.Index)
+	if err != nil {
+		return err
+	}
+	if len(iface.HardwareAddr) != 6 {
+		return nil // no Ethernet, no ARP
+	}
+	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("opening a packet socket: %w", err)
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	return syscall.Sendto(fd, gratuitousARP(iface.HardwareAddr, ip), 0, &syscall.SockaddrLinklayer{Ifindex: l.Index})
 }

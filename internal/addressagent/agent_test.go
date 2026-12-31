@@ -2,6 +2,9 @@ package addressagent
 
 import (
 	"context"
+	"encoding/hex"
+	"errors"
+	"net"
 	"net/netip"
 	"slices"
 	"testing"
@@ -13,13 +16,20 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sipv1alpha1 "github.com/spiegela/freeswitch-operator/api/v1alpha1"
 )
 
 type fakeLinks struct {
-	addrs []Addr
-	calls []string
+	addrs     []Addr
+	calls     []string
+	announced []string
+}
+
+func (f *fakeLinks) Announce(_ Link, ip netip.Addr) error {
+	f.announced = append(f.announced, ip.String())
+	return nil
 }
 
 func (f *fakeLinks) Interface(netip.Addr) (Link, []Addr, error) {
@@ -63,7 +73,7 @@ func setup(t *testing.T, objs ...client.Object) (*Agent, *fakeLinks, client.Clie
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "agent-x", Namespace: "ops"}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, pod)...).WithStatusSubresource(&sipv1alpha1.SIPAddressPool{}).Build()
 	links := &fakeLinks{addrs: []Addr{{IP: netip.MustParseAddr("10.0.1.10"), Label: "ens5"}}}
-	return &Agent{Client: c, Links: links, Node: "node-a", HostIP: netip.MustParseAddr("10.0.1.10"), Pod: types.NamespacedName{Namespace: "ops", Name: "agent-x"}}, links, c
+	return &Agent{Client: c, Live: c, Links: links, Node: "node-a", HostIP: netip.MustParseAddr("10.0.1.10"), Pod: types.NamespacedName{Namespace: "ops", Name: "agent-x"}}, links, c
 }
 
 func reported(t *testing.T, c client.Client) string {
@@ -82,7 +92,7 @@ func TestSyncAddsReportsAndRemoves(t *testing.T) {
 	pool := secondaryPool(true, bound, elsewhere)
 	a, links, c := setup(t, pool)
 
-	if err := a.Sync(ctx); err != nil {
+	if _, err := a.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(links.calls, []string{"add 10.0.9.7 ens5:sip"}) {
@@ -98,7 +108,7 @@ func TestSyncAddsReportsAndRemoves(t *testing.T) {
 		t.Fatal(err)
 	}
 	links.calls = nil
-	if err := a.Sync(ctx); err != nil {
+	if _, err := a.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(links.calls, []string{"del 10.0.9.7"}) {
@@ -117,7 +127,7 @@ func TestSyncKeepsAddressesWhileAPoolIsUnsettled(t *testing.T) {
 	a, links, _ := setup(t, secondaryPool(false, stale))
 	links.addrs = append(links.addrs,
 		Addr{IP: netip.MustParseAddr("10.0.9.7"), Label: "ens5:sip"}, Addr{IP: netip.MustParseAddr("10.0.9.9"), Label: "ens5:sip"})
-	if err := a.Sync(ctx); err != nil {
+	if _, err := a.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(links.calls, []string{"del 10.0.9.9"}) {
@@ -130,7 +140,7 @@ func TestSyncReportsAnAddressAlreadyThere(t *testing.T) {
 	ctx := context.Background()
 	own := sipv1alpha1.PoolAddress{ID: "eipalloc-1", State: sipv1alpha1.PoolAddressBound, Node: "node-a", BindAddress: "10.0.1.10"}
 	a, links, c := setup(t, secondaryPool(true, own))
-	if err := a.Sync(ctx); err != nil {
+	if _, err := a.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(links.calls) != 0 || reported(t, c) != "10.0.1.10" {
@@ -146,7 +156,7 @@ func TestSyncIgnoresPoolsWithoutBindAddresses(t *testing.T) {
 	p.Spec.AWSElasticIP.PrivateAddress = sipv1alpha1.AWSPrivateAddressPrimary
 	a, links, _ := setup(t, p)
 	links.addrs = append(links.addrs, Addr{IP: netip.MustParseAddr("10.0.9.7"), Label: "ens5:sip"})
-	if err := a.Sync(ctx); err != nil {
+	if _, err := a.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(links.calls, []string{"del 10.0.9.7"}) {
@@ -165,5 +175,51 @@ func TestHostIPv4(t *testing.T) {
 		if (tc.want == "" && err == nil) || (tc.want != "" && (err != nil || got.String() != tc.want)) {
 			t.Errorf("HostIPv4(%q, %q) = %v, %v; want %s", tc.ips, tc.ip, got, err, tc.want)
 		}
+	}
+}
+
+// A node cut off while its MetalLB address moved: its cache still gives it the address, the API server doesn't.
+func TestSyncHolderReadsPastTheCache(t *testing.T) {
+	ctx := context.Background()
+	pool := secondaryPool(true, sipv1alpha1.PoolAddress{ID: "10.0.9.7", State: sipv1alpha1.PoolAddressBound, Node: "node-a", BindAddress: "10.0.9.7"})
+	pool.Spec = sipv1alpha1.SIPAddressPoolSpec{MetalLB: &sipv1alpha1.MetalLBPool{Addresses: []string{"10.0.9.7"}}}
+	a, links, c := setup(t, pool)
+	sync := func(wantHolds bool) {
+		t.Helper()
+		links.calls, links.announced = nil, nil
+		if holds, err := a.Sync(ctx); err != nil || holds != wantHolds {
+			t.Fatalf("Sync = %v, %v; want %v", holds, err, wantHolds)
+		}
+	}
+
+	sync(true)
+	if !slices.Equal(links.calls, []string{"add 10.0.9.7 ens5:sip"}) || !slices.Equal(links.announced, []string{"10.0.9.7"}) {
+		t.Errorf("holding: calls = %v, announced %v", links.calls, links.announced)
+	}
+
+	a.Live = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("cut off")
+		},
+	})
+	sync(true)
+	if len(links.calls) != 0 || len(links.announced) != 0 {
+		t.Errorf("cut off: calls = %v, announced %v; want the address kept and not claimed", links.calls, links.announced)
+	}
+
+	moved := pool.DeepCopy()
+	moved.Status.Addresses[0].Node = "node-b"
+	_, _, a.Live = setup(t, moved)
+	sync(true)
+	if !slices.Equal(links.calls, []string{"del 10.0.9.7"}) || len(links.announced) != 0 || reported(t, c) != "" {
+		t.Errorf("moved: calls = %v, announced %v, reported %q", links.calls, links.announced, reported(t, c))
+	}
+}
+
+func TestGratuitousARP(t *testing.T) {
+	got := hex.EncodeToString(gratuitousARP(net.HardwareAddr{2, 0, 0, 0, 0, 1}, netip.MustParseAddr("10.0.9.7")))
+	want := "ffffffffffff" + "020000000001" + "0806" + "0001080006040001" + "020000000001" + "0a000907" + "000000000000" + "0a000907"
+	if got != want {
+		t.Errorf("frame = %s\n want  %s", got, want)
 	}
 }
