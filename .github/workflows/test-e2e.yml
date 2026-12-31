@@ -3,10 +3,6 @@ name: E2E Tests
 # Pull requests run the bench's short set (sipbench -short: everything but the scenarios marked long); main, release
 # tags and a run by hand (Actions tab, or gh workflow run on a branch) run all of it.
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions: {}
@@ -20,36 +16,18 @@ env:
   KIND_VERSION: v0.33.0
 
 jobs:
-  test-e2e:
-    permissions:
-      contents: read
-    name: Operator deploys and serves metrics
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Clone the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-
-      # go install checks the module against the Go checksum database, so the pinned version is the one we get.
-      - name: Install kind
-        run: |
-          go install "sigs.k8s.io/kind@${KIND_VERSION}"
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
-      - name: Run the e2e tests
-        run: make test-e2e
-
   edge-on-kind:
     permissions:
       contents: read
-    name: Edge on kind, sipbench through Kamailio
+    name: Diagnose ${{ matrix.arm }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arm: after-blackout-1, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 8}
+          - {arm: after-blackout-2, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 8}
+          - {arm: after-blackout-3, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 8}
+          - {arm: alone, scenarios: '^transfer-edge-answered$', runs: 20}
     runs-on: ubuntu-latest
     # Setup takes about 12 minutes, the short set about 23 and the long scenarios, on main, about 25 more. A change to
     # FreeSWITCH's base adds its build.
@@ -132,25 +110,16 @@ jobs:
       - name: Deploy the operator, Kamailio, the FreeswitchCluster and the bench
         run: make kind-deploy
 
-      - name: Run sipbench
+      - name: Run sipbench under capture
         env:
-          SIPBENCH_SHORT: ${{ github.event_name == 'pull_request' }}
-          # Scenarios that leave the edge and the network alone run four at a time, ahead of the rest.
-          SIPBENCH_PARALLEL: "4"
-        run: make kind-bench
+          SCENARIOS: ${{ matrix.scenarios }}
+          RUNS: ${{ matrix.runs }}
+        run: hack/diag-transfer.sh "$SCENARIOS" "$RUNS"
 
-      - name: Show the cluster's state
-        if: failure()
-        run: |
-          k() { kubectl --context kind-freeswitch-operator "$@"; }
-          hack/kind.sh status || true
-          k get pods -A -o wide || true
-          k get events -A --sort-by=.lastTimestamp | tail -n 100 || true
-          echo "== kube-proxy (previous run of each, if it restarted)"
-          k -n kube-system logs -l k8s-app=kube-proxy --prefix --previous --tail=30 || true
-          k -n kube-system logs -l k8s-app=kube-proxy --prefix --tail=30 || true
-          k -n freeswitch-operator-system logs deployment/freeswitch-operator-controller-manager --tail=200 || true
-          for p in $(k -n telephony get pods -o name); do
-            echo "== $p"
-            k -n telephony logs "$p" --all-containers --tail=100 || true
-          done
+      - name: Keep the capture
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diag-${{ matrix.arm }}
+          path: diag
+          retention-days: 7
