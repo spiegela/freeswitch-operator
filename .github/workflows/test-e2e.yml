@@ -24,10 +24,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {arm: after-blackout-1, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 8}
-          - {arm: after-blackout-2, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 8}
-          - {arm: after-blackout-3, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 8}
-          - {arm: alone, scenarios: '^transfer-edge-answered$', runs: 20}
+          - {arm: after-blackout-1, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 7}
+          - {arm: after-blackout-2, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 7}
+          - {arm: after-blackout-3, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 7}
+          - {arm: after-blackout-4, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 7}
+          - {arm: after-blackout-5, scenarios: '^(tls-proxy-node-lost|transfer-edge-answered)$', runs: 7}
     runs-on: ubuntu-latest
     # Setup takes about 12 minutes, the short set about 23 and the long scenarios, on main, about 25 more. A change to
     # FreeSWITCH's base adds its build.
