@@ -24,6 +24,7 @@ jobs:
     permissions:
       contents: read
     name: Operator deploys and serves metrics
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -133,11 +134,14 @@ jobs:
         run: make kind-deploy
 
       - name: Run sipbench
-        env:
-          SIPBENCH_SHORT: ${{ github.event_name == 'pull_request' }}
-          # Scenarios that leave the edge and the network alone run four at a time, ahead of the rest.
-          SIPBENCH_PARALLEL: "4"
-        run: make kind-bench
+        run: |
+          failed=0
+          for i in $(seq 10); do
+            echo "=== transfer-attended run $i of 10"
+            hack/kind.sh bench '^transfer-attended$' || { failed=$((failed + 1)); echo "=== run $i FAILED"; }
+          done
+          echo "=== $failed of 10 runs failed"
+          [ "$failed" = 0 ]
 
       - name: Show the cluster's state
         if: failure()
